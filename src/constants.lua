@@ -9,11 +9,6 @@ return {
   --- @type number
   HIDE_PROPERTY = 1,
 
-  --- Encoders and decoders the static AV connections cover. Must match MATRIX_SIZE
-  --- in tools/generator/gen-connections.lua (test_generated.lua checks).
-  --- @type integer
-  MATRIX_SIZE = 64,
-
   --- The AV switch proxy binding.
   --- @type integer
   AVSWITCH_BINDING = 5001,

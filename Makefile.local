@@ -2,16 +2,18 @@
 # template-managed Makefile so `copier update` never touches them. Pulled in by the
 # `-include Makefile.local` line at the end of the Makefile.
 
-# Regenerate the static AV switch connections spliced into driver.xml. Kept out of
-# `build` so the fragment stays reviewable source; test/test_generated.lua fails
-# when the committed fragment no longer matches the generator.
-CONNECTIONS := drivers/orei_tovi/generated/connections.xml
-
+# Regenerate the static AV switch connections each driver size splices into its
+# driver.xml, one fragment per size in drivers/orei_tovi/variants.json. Kept out of
+# `build` so the fragments stay reviewable source; test/test_generated.lua fails
+# when a committed fragment no longer matches the generator.
 .PHONY: generate
-generate: ## Regenerate drivers/orei_tovi/generated/connections.xml
-	@mkdir -p $(dir $(CONNECTIONS))
-	luajit -e "local f = assert(io.open('$(CONNECTIONS)', 'w')); f:write(dofile('tools/generator/gen-connections.lua').render()); f:close()"
-	@echo "Wrote $(CONNECTIONS)"
+generate: ## Regenerate drivers/orei_tovi/generated/connections_<size>.xml
+	@mkdir -p drivers/orei_tovi/generated
+	@luajit -e "local g = dofile('tools/generator/gen-connections.lua'); \
+		for _, s in ipairs(g.sizes()) do \
+			local f = assert(io.open(g.fragmentPath(s.size), 'w')); f:write(g.render(s.encoders, s.decoders)); f:close(); \
+			print('Wrote ' .. g.fragmentPath(s.size)) \
+		end"
 
 # The ToVi controller emulator (test/emulator), for exercising the driver on a
 # real Control4 controller without OREI hardware. See test/live/README.md.

@@ -1,0 +1,12 @@
+{
+  "pdf": "OREI ToVi Matrix",
+  "variants": [
+    { "suffix": "4x4", "SIZE": "4x4", "ENCODERS": "4", "DECODERS": "4" },
+    { "suffix": "8x8", "SIZE": "8x8", "ENCODERS": "8", "DECODERS": "8" },
+    { "suffix": "16x16", "SIZE": "16x16", "ENCODERS": "16", "DECODERS": "16" },
+    { "suffix": "32x32", "SIZE": "32x32", "ENCODERS": "32", "DECODERS": "32" },
+    { "suffix": "64x64", "SIZE": "64x64", "ENCODERS": "64", "DECODERS": "64" },
+    { "suffix": "64x128", "SIZE": "64x128", "ENCODERS": "64", "DECODERS": "128" },
+    { "suffix": "128x128", "SIZE": "128x128", "ENCODERS": "128", "DECODERS": "128" }
+  ]
+}

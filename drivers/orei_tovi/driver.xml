@@ -1,8 +1,8 @@
 <devicedata>
-  <name>OREI ToVi Matrix</name>
+  <name>OREI ToVi Matrix (__SIZE__)</name>
   <version/>
   <manufacturer>Finite Labs</manufacturer>
-  <model>ToVi X4UH-CB</model>
+  <model>ToVi X4UH-CB (__SIZE__)</model>
   <creator>Derek Miller</creator>
   <small image_source="c4z">icons/device_sm.png</small>
   <large image_source="c4z">icons/device_lg.png</large>
@@ -754,8 +754,8 @@
     <has_toad_input_select>False</has_toad_input_select>
     <can_upclass>False</can_upclass>
     <can_downclass>False</can_downclass>
-    <video_consumer_count>64</video_consumer_count>
-    <video_provider_count>64</video_provider_count>
+    <video_consumer_count>__ENCODERS__</video_consumer_count>
+    <video_provider_count>__DECODERS__</video_provider_count>
     <audio_consumer_count>0</audio_consumer_count>
     <audio_provider_count>0</audio_provider_count>
     <has_discrete_volume_control>False</has_discrete_volume_control>
@@ -807,6 +807,6 @@
         </class>
       </classes>
     </connection>
-    <!-- #embed generated/connections.xml -->
+    <!-- #embed generated/connections___SIZE__.xml -->
   </connections>
 </devicedata>

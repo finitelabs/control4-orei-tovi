@@ -541,10 +541,12 @@ function Fixtures.loadProperties(overrides)
 end
 
 --- Loads the driver and runs it through init against an emulator.
---- @param opts table|nil { properties = {...}, emulator = {...}, network = {...}, connect = bool }
+--- @param opts table|nil { properties = {...}, emulator = {...}, network = {...}, connect = bool,
+---   avSize = { encoders, decoders } (the driver size; 64x64 by default) }
 --- @return table harness { emu, net, Local }
 function Fixtures.boot(opts)
   opts = opts or {}
+  Local.avSize = opts.avSize or { encoders = 64, decoders = 64 }
   -- The source driver.lua runs both preprocessor arms; the DriverCentral client
   -- is not under test.
   package.loaded["cloud-client-byte"] = true

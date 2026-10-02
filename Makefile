@@ -2,7 +2,7 @@
 # Run `make help` for available targets.
 
 DISTRIBUTIONS := drivercentral oss
-README_DRIVER := orei_tovi
+README_DRIVER := orei_tovi_64x64
 README_BUILD  := oss
 
 # Paths

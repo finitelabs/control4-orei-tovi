@@ -7,7 +7,8 @@
 --    Local.advance(ms) fires due timers in order; os.time() follows the clock.
 --  * Recording for proxy notifies, serial writes, fired events, and property
 --    writes (written through to Properties, as Director would).
---  * The driver config values CheckMinimumVersion and OPC.Driver_Version read.
+--  * The driver config values CheckMinimumVersion and OPC.Driver_Version read, and
+--    the AV switch capabilities a driver size declares (Local.avSize).
 
 require("c4_shim")
 
@@ -126,12 +127,22 @@ function C4:GetDevicesByC4iName()
   return {}
 end
 
+--- The driver size whose capabilities GetDriverConfigInfo("capabilities") returns.
+--- The source driver.xml holds placeholders until the build expands variants.json.
+Local.avSize = { encoders = 64, decoders = 64 }
+
 local realConfigInfo = C4.GetDriverConfigInfo
 function C4:GetDriverConfigInfo(section)
   if section == "version" then
     return "20261002"
   elseif section == "minimum_os_version" then
     return "3.3.0"
+  elseif section == "capabilities" then
+    return string.format(
+      "<video_consumer_count>%d</video_consumer_count><video_provider_count>%d</video_provider_count>",
+      Local.avSize.encoders,
+      Local.avSize.decoders
+    )
   end
   return realConfigInfo(self, section)
 end

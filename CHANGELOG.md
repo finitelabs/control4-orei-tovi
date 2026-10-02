@@ -25,10 +25,10 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
 - Added the OREI ToVi Matrix driver for the X4UH-CB controller, with the control
   method (Telnet over the network or the controller's RS-232 port) chosen in the
   `Control Method` property.
-- Added matrix switching through the Control4 AV switch proxy for encoder and
-  decoder IDs 1 to 64, with separate video and audio legs,
-  `Audio Follows Video`, the USB, IR, RS-232, and CEC follow-video options, and
-  a `Room Off Action` choice.
+- Added matrix switching through the Control4 AV switch proxy, with separate
+  video and audio legs, `Audio Follows Video`, the USB, IR, RS-232, and CEC
+  follow-video options, and a `Room Off Action` choice, in seven driver sizes
+  from 4x4 to 128x128 (one `.c4z` each).
 - Added IR and RS-232 connections for every encoder and decoder, so IR and
   serial device drivers control equipment through the endpoints, including IR
   hold, alternate toggle codes, repeat counts, the bound driver's serial

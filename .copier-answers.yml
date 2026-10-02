@@ -8,5 +8,5 @@ project_description: Integrate OREI ToVi AV-over-IP matrix systems (X4UH-CB) int
     Control4
 project_name: control4-orei-tovi
 readme_build: oss
-readme_driver_slug: orei_tovi
+readme_driver_slug: orei_tovi_64x64
 vendor_modules: ''

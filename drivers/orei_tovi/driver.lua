@@ -3,7 +3,9 @@
 -- One driver for the whole system. It talks to the controller's TOV command line
 -- over Telnet or the controller's rear RS-232 port (src/tovi/controller.lua) and:
 --   * routes video and audio for the AV switch proxy. Static connections encode
---     the OREI endpoint id: encoder N is connection 999 + N, decoder N is 1999 + N;
+--     the OREI endpoint id: encoder N is connection 999 + N, decoder N is 1999 + N.
+--     Control4 cannot add AV connections at runtime, so the driver ships in fixed
+--     sizes (variants.json), each declaring its own count of them;
 --   * polls TOV GET STATUS for routes and endpoint health, and exposes health as
 --     variables, events (including "offline for N minutes", for power-cycling a
 --     PoE port from programming), and conditionals;
@@ -16,11 +18,11 @@
 --#ifdef DRIVERCENTRAL
 DC_PID = 0 -- TODO: Assign DriverCentral product ID
 DC_X = nil
-DC_FILENAME = "orei_tovi.c4z"
+DC_FILENAME = "orei_tovi___SIZE__.c4z"
 --#else
 DRIVER_GITHUB_REPO = "finitelabs/control4-orei-tovi"
 DRIVER_FILENAMES = {
-  "orei_tovi.c4z",
+  -- #variant-filenames orei_tovi
 }
 --#endif
 
@@ -122,6 +124,8 @@ local outputTurnedOff = {}
 local quietUntil = {}
 --- Whether at least one endpoint was offline at the last count (for All Endpoints Online).
 local anyOffline = false
+--- Encoder inputs and decoder outputs this size of the driver declares.
+local encoderSlots, decoderSlots = 0, 0
 --- Endpoints waiting for their bindings and programming, in discovery order.
 --- @type { kind: EndpointKind, id: integer }[]
 local registrationQueue = {}
@@ -266,17 +270,25 @@ local function connectionEncoder(connection)
   return connection % 1000 + 1
 end
 
+--- Reads this size's encoder input and decoder output counts from its AV switch
+--- capabilities, so routes beyond them are not reported to the proxy.
+local function readAvSlots()
+  local capabilities = tostring(C4:GetDriverConfigInfo("capabilities") or "")
+  encoderSlots = tointeger(capabilities:match("<video_consumer_count>(%d+)</video_consumer_count>")) or 0
+  decoderSlots = tointeger(capabilities:match("<video_provider_count>(%d+)</video_provider_count>")) or 0
+end
+
 --- Tells the proxy which input feeds an output, only when it changed.
 --- @param decoder integer The decoder id.
 --- @param encoder integer|nil The encoder id; 0 or nil for none.
 --- @param leg string "VIDEO" or "AUDIO".
 local function notifyRoute(decoder, encoder, leg)
-  if decoder < 1 or decoder > constants.MATRIX_SIZE then
+  if decoder < 1 or decoder > decoderSlots then
     return
   end
   local output = constants.DECODER_CONNECTION_BASE + decoder
   local input = -1
-  if encoder and encoder >= 1 and encoder <= constants.MATRIX_SIZE then
+  if encoder and encoder >= 1 and encoder <= encoderSlots then
     input = constants.ENCODER_CONNECTION_BASE + encoder
   end
   local key = output .. ":" .. leg
@@ -1150,6 +1162,7 @@ function OnDriverInit()
   log:setLogLevel(Properties["Log Level"])
   log:setLogMode(Properties["Log Mode"])
   log:trace("OnDriverInit()")
+  readAvSlots()
 
   values:setWriteBehind(REGISTRATION_WRITE_BEHIND_MS)
   events:setWriteBehind(REGISTRATION_WRITE_BEHIND_MS)

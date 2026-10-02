@@ -29,6 +29,7 @@ when it has been offline for five minutes.
 - [System Requirements](#system-requirements)
 - [Features](#features)
 - [Compatibility](#compatibility)
+  - [Driver Sizes](#driver-sizes)
 - [Installer Setup](#installer-setup)
   - [Driver Installation](#driver-installation)
   - [Connecting to the Controller](#connecting-to-the-controller)
@@ -70,7 +71,7 @@ when it has been offline for five minutes.
   chosen in a property
 - Native Control4 matrix switching: encoders are source inputs and decoders are
   outputs, so room source selection, room off, and the Connections tab work as
-  they do for any matrix
+  they do for any matrix, in sizes from 4x4 to 128x128
 - Separate video and audio switching, with properties to have audio, USB (KVM),
   IR, RS-232, and CEC follow video
 - A choice of what room off does: turn the decoder's output off, disconnect the
@@ -106,13 +107,38 @@ documented Telnet and RS-232 command set (firmware 1.10.03):
 
 </div>
 
-The driver's matrix connections cover encoder and decoder IDs 1 to 64. Endpoints
-with higher IDs still get IR, RS-232, and programming, but cannot be selected as
-room sources or outputs.
-
 If you have a ToVi model that works and is not listed, please
 [open an issue](https://github.com/finitelabs/control4-orei-tovi/issues/new) so
 it can be added.
+
+## Driver Sizes
+
+Control4 matrix drivers have a fixed number of room connections, so the driver
+comes in sizes. Every size has the same features; the size sets which encoder
+and decoder IDs have connections for room source selection:
+
+<div style="font-size: small">
+
+| Size    | File                    | Encoder IDs | Decoder IDs |
+| ------- | ----------------------- | ----------- | ----------- |
+| 4x4     | `orei_tovi_4x4.c4z`     | 1 - 4       | 1 - 4       |
+| 8x8     | `orei_tovi_8x8.c4z`     | 1 - 8       | 1 - 8       |
+| 16x16   | `orei_tovi_16x16.c4z`   | 1 - 16      | 1 - 16      |
+| 32x32   | `orei_tovi_32x32.c4z`   | 1 - 32      | 1 - 32      |
+| 64x64   | `orei_tovi_64x64.c4z`   | 1 - 64      | 1 - 64      |
+| 64x128  | `orei_tovi_64x128.c4z`  | 1 - 64      | 1 - 128     |
+| 128x128 | `orei_tovi_128x128.c4z` | 1 - 128     | 1 - 128     |
+
+</div>
+
+Choose the smallest size that covers the highest encoder ID and the highest
+decoder ID in the system. The IDs are shown in OREI's web interface, or by the
+[Print Endpoint Report](#print-endpoint-report) action. Endpoints with higher
+IDs still get IR, RS-232, and programming, but cannot be selected as room
+sources or outputs; renumber them in OREI's web interface, or use a larger size.
+
+> **Note:** A driver cannot change size in place. Moving to a larger size means
+> adding the larger driver and making its connections and programming again.
 
 # <span style="color:#D03B34">Installer Setup</span>
 
@@ -129,10 +155,10 @@ is an outline of the basic steps for your convenience.
 
 1. Extract and
    [install](https://www.control4.com/help/c4/software/cpro/dealer-composer-help/content/composerpro_userguide/adding_drivers_manually.htm)
-   the `orei_tovi.c4z` file.
+   the `.c4z` file for the system's size (see [Driver Sizes](#driver-sizes)).
 
-1. Use the "Search" tab to find the "OREI ToVi Matrix" driver and add it to the
-   room where the equipment rack is.
+1. Use the "Search" tab to find the "OREI ToVi Matrix" driver of that size and
+   add it to the room where the equipment rack is.
    <br><img alt="Search Drivers" src="./images/search-drivers.png" width="250"/>
 
 1. Connect the driver to the controller as described in
@@ -409,14 +435,15 @@ discovers the endpoints from scratch.
 The matrix switch proxy that rooms use for source selection. It is created with
 the driver and needs no setup.
 
-### Encoder 1 to Encoder 64 (consumer)
+### Encoder 1 to Encoder N (consumer)
 
-One per encoder ID. Bind each to the source device plugged into that encoder.
+One per encoder ID, up to the driver's size. Bind each to the source device
+plugged into that encoder.
 
-### Decoder 1 to Decoder 64 (provider)
+### Decoder 1 to Decoder N (provider)
 
-One per decoder ID. Bind each to the display or receiver plugged into that
-decoder.
+One per decoder ID, up to the driver's size. Bind each to the display or
+receiver plugged into that decoder.
 
 ### Controller RS-232 (consumer)
 
@@ -586,10 +613,10 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
 - Added the OREI ToVi Matrix driver for the X4UH-CB controller, with the control
   method (Telnet over the network or the controller's RS-232 port) chosen in the
   `Control Method` property.
-- Added matrix switching through the Control4 AV switch proxy for encoder and
-  decoder IDs 1 to 64, with separate video and audio legs,
-  `Audio Follows Video`, the USB, IR, RS-232, and CEC follow-video options, and
-  a `Room Off Action` choice.
+- Added matrix switching through the Control4 AV switch proxy, with separate
+  video and audio legs, `Audio Follows Video`, the USB, IR, RS-232, and CEC
+  follow-video options, and a `Room Off Action` choice, in seven driver sizes
+  from 4x4 to 128x128 (one `.c4z` each).
 - Added IR and RS-232 connections for every encoder and decoder, so IR and
   serial device drivers control equipment through the endpoints, including IR
   hold, alternate toggle codes, repeat counts, the bound driver's serial
