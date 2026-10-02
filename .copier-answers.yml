@@ -9,5 +9,5 @@ project_description: Control4 driver for OREI ToVi integration. Connect your Con
     pass IR and RS-232 through its encoders and decoders, and monitor endpoint health.
 project_name: control4-orei-tovi
 readme_build: oss
-readme_driver_slug: orei_tovi
+readme_driver_slug: orei_tovi_64x64
 vendor_modules: ''
