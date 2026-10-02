@@ -1,0 +1,19 @@
+================================================================
+              Search Device Result Info
+
+==New Encoder
+None
+
+==System Control Encoder
+Index   IP               MAC                ID
+001     169.254.010.004  18:66:96:00:F3:35  004
+002     169.254.010.002  6C:DF:FB:05:96:54  002
+
+==New Decoder
+None
+
+==System Control Decoder
+Index   IP               MAC                ID
+001     169.254.020.003  6C:DF:FB:09:80:B5  003
+002     169.254.020.005  6C:DF:FB:00:F3:37  005
+================================================================

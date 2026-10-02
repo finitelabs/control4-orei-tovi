@@ -21,7 +21,6 @@
 ---
 --- Migrations are loaded automatically on the first `get()` call via `pcall(require, "migrations")`.
 --- Each migration runs once per key, transforms the value, persists the result, and removes itself.
---- A key that is not stored has nothing to migrate: its migration is dropped without running.
 --- If no `migrations.lua` file exists, persist operates normally with no migrations.
 ---
 --- ## Write-behind
@@ -31,13 +30,23 @@
 --- once and reach storage at most once per interval. Writes outside `defer()`, and
 --- deletes, still go out at once; `flush()` writes whatever is pending. The scope
 --- covers everything `defer()` runs synchronously, including promise callbacks it
---- resolves, so a write there that must be durable needs a `flush()`.
+--- resolves, so a write there that must be durable needs a `flush()`, or a
+--- `durable()`, which writes it when the outermost scope closes instead, so a batch
+--- of such writes still reaches storage once.
 ---
 --- ```lua
 --- persist:setWriteBehind("Readings", 60000)
 --- persist:defer(handleFrame, frame) -- sets of "Readings" in here wait
 --- persist:flush() -- e.g. from OnDriverDestroyed
 --- ```
+---
+--- ## Reading without a copy
+---
+--- `get()` returns a copy of a stored table, so callers can change it freely. Code
+--- that keeps a large table here and reads it often can use `peek()`, which returns
+--- the stored table itself, and `commit()`, which stores a table without copying
+--- it. A table from `peek()` must only be changed when it is handed straight back
+--- to `commit()`.
 
 local log = require("lib.logging")
 
@@ -51,10 +60,11 @@ require("lib.utils")
 --- @field _pending table<string, boolean> The encrypted flag per key with a write waiting for a flush.
 --- @field _armed table<string, boolean> Keys whose flush timer is running.
 --- @field _deferDepth integer How many `defer()` calls are running.
+--- @field _durable table<string, boolean> Keys to flush when the outermost `defer()` closes.
 local Persist = {}
 Persist.__index = Persist
 
---- Cached for a key that is not stored, so a later read does not ask Director again.
+--- Sentinel representing an empty value in the persistence store.
 --- @type table
 local EMPTY = {}
 
@@ -83,6 +93,7 @@ function Persist:new()
   instance._pending = {}
   instance._armed = {}
   instance._deferDepth = 0
+  instance._durable = {}
   return instance
 end
 
@@ -108,25 +119,39 @@ end
 --- and removes itself. A table holding a string that is not UTF-8 text reads back with each
 --- byte JSON:decode rejects as its Latin-1 character.
 --- @param key string The key to retrieve the value for.
---- @param default? any The value to return if the key isn't stored (optional). It is this call's alone.
+--- @param default? any The default value to return if the key doesn't exist (optional).
 --- @param encrypted? boolean Whether the value is encrypted (optional).
---- @return any value The retrieved value, or the default (nil without one) if the key isn't stored.
+--- @return any value The retrieved value, or the default if the key doesn't exist.
 function Persist:get(key, default, encrypted)
   log:trace("Persist:get(%s, %s, %s)", key, default, encrypted)
   loadMigrations()
   local value = self:_get(key, default, encrypted)
+  if type(value) == "table" and value == self._persist[key] then
+    value = TableDeepCopy(value)
+  end
 
   if type(MIGRATIONS[key]) == "function" then
-    -- A key that is not stored has nothing to migrate, and a default handed back would be stored.
-    if self._persist[key] ~= EMPTY then
-      self:set(key, MIGRATIONS[key](value), encrypted)
-      -- Read again: a migration that deletes the key leaves this call its default.
-      value = self:_get(key, default, encrypted)
-    end
+    value = MIGRATIONS[key](value)
     MIGRATIONS[key] = nil
+    self:set(key, value, encrypted)
   end
 
   return value
+end
+
+--- Like `get()`, but a stored table comes back as the table itself, not a copy.
+--- Change it only to hand it straight back to `commit()`.
+--- @param key string The key to retrieve the value for.
+--- @param default? any The value to return if the key doesn't exist (optional).
+--- @param encrypted? boolean Whether the value is encrypted (optional).
+--- @return any value The stored value, or the default if the key doesn't exist.
+function Persist:peek(key, default, encrypted)
+  log:trace("Persist:peek(%s, %s, %s)", key, default, encrypted)
+  loadMigrations()
+  if type(MIGRATIONS[key]) == "function" then
+    self:get(key, default, encrypted) -- runs the migration once
+  end
+  return self:_get(key, default, encrypted)
 end
 
 --- JSON text with each byte that is not part of a UTF-8 character written as \u00XX, which
@@ -162,7 +187,8 @@ local function salvage(key, stored)
   return nil
 end
 
---- Internal get implementation with caching.
+--- Internal get implementation with caching. A stored table comes back as the
+--- cached table itself.
 --- @private
 --- @param key string The key to retrieve.
 --- @param default any The default value if key is not found.
@@ -170,6 +196,9 @@ end
 --- @return any value The retrieved value or default.
 function Persist:_get(key, default, encrypted)
   log:trace("Persist:_get(%s, %s, %s)", key, default, encrypted)
+  if default == nil then
+    default = EMPTY
+  end
   local value = self._persist[key]
 
   if value == nil then
@@ -184,16 +213,13 @@ function Persist:_get(key, default, encrypted)
       value = salvage(key, stored) or value
     end
     if value == nil then
-      value = EMPTY
+      value = default
     end
     self._persist[key] = value
   end
 
-  if value == EMPTY then
-    value = default
-  end
-  if type(value) == "table" then
-    return TableDeepCopy(value)
+  if value == EMPTY or value == nil then
+    return default
   end
   return value
 end
@@ -206,13 +232,36 @@ end
 --- @return void
 function Persist:set(key, value, encrypted)
   log:trace("Persist:set(%s, %s, %s)", key, value, encrypted)
+  self:_store(key, value, encrypted, true)
+end
+
+--- Like `set()`, but stores a table itself instead of a copy, so the caller must
+--- not change it afterwards except to commit it again. For a table read with
+--- `peek()` and changed in place.
+--- @param key string The key to set the value for.
+--- @param value any The value to store. If nil, "" or NaN, the key will be deleted.
+--- @param encrypted? boolean Whether to encrypt the value (optional).
+--- @return void
+function Persist:commit(key, value, encrypted)
+  log:trace("Persist:commit(%s, %s, %s)", key, value, encrypted)
+  self:_store(key, value, encrypted, false)
+end
+
+--- Caches and writes a value.
+--- @private
+--- @param key string The key.
+--- @param value any The value; nil, "" or NaN deletes the key.
+--- @param encrypted? boolean Whether to encrypt the value.
+--- @param copy boolean Whether a table is cached as a copy.
+--- @return void
+function Persist:_store(key, value, encrypted, copy)
   -- Director ignores an encrypted "", which would leave the old value, and stores a NaN as STORED_NAN.
   if value == nil or value == "" or value ~= value then
     self._persist[key] = EMPTY
     self._pending[key] = nil -- a later flush must not bring the key back
     PersistDeleteValue(key)
   else
-    if type(value) == "table" then
+    if type(value) == "table" and copy then
       self._persist[key] = TableDeepCopy(value)
     else
       self._persist[key] = value
@@ -238,10 +287,18 @@ function Persist:setWriteBehind(key, ms)
   self._writeBehind[key] = ms
 end
 
---- Closes a `defer()` scope, then returns or rethrows what pcall gave it.
+--- Closes a `defer()` scope, then returns or rethrows what pcall gave it. Closing
+--- the outermost scope writes the keys `durable()` asked for, error or not.
 --- @private
 local function leaveDefer(self, ok, ...)
   self._deferDepth = self._deferDepth - 1
+  if self._deferDepth == 0 and next(self._durable) ~= nil then
+    local keys = self._durable
+    self._durable = {}
+    for key in pairs(keys) do
+      self:flush(key)
+    end
+  end
   if not ok then
     error((...), 0)
   end
@@ -269,6 +326,20 @@ function Persist:flush(key)
       self._pending[pendingKey] = nil
       PersistSetValue(pendingKey, Serialize(self._persist[pendingKey]), encrypted)
     end
+  end
+end
+
+--- Makes sure a key's pending write reaches storage before the outermost `defer()`
+--- scope closes, or at once outside one. For a write that must survive a restart,
+--- made in a batch that should still reach storage once.
+--- @param key string The key.
+--- @return void
+function Persist:durable(key)
+  log:trace("Persist:durable(%s)", key)
+  if self._deferDepth > 0 then
+    self._durable[key] = true
+  else
+    self:flush(key)
   end
 end
 

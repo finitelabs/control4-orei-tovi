@@ -1,0 +1,1782 @@
+-- OREI ToVi AV-over-IP matrix driver (X4UH-CB controller).
+--
+-- One driver for the whole system. It talks to the controller's TOV command line
+-- over Telnet or the controller's rear RS-232 port (src/tovi/controller.lua) and:
+--   * routes video and audio for the AV switch proxy. Static connections encode
+--     the OREI endpoint id: encoder N is connection 999 + N, decoder N is 1999 + N;
+--   * polls TOV GET STATUS for routes and endpoint health, and exposes health as
+--     variables, events (including "offline for N minutes", for power-cycling a
+--     PoE port from programming), and conditionals;
+--   * gives every discovered encoder and decoder an IR_OUT and an RS_232 provider
+--     binding, so ordinary Control4 IR and serial device drivers (TVs, Apple TV,
+--     receivers) bind straight to the endpoint the device is wired to.
+-- The controller pushes nothing, so everything it does not report on its own
+-- comes from polling; the API reference this is built against is FW 1.10.03.
+
+--#ifdef DRIVERCENTRAL
+DC_PID = 0 -- TODO: Assign DriverCentral product ID
+DC_X = nil
+DC_FILENAME = "orei_tovi.c4z"
+--#else
+DRIVER_GITHUB_REPO = "finitelabs/control4-orei-tovi"
+DRIVER_FILENAMES = {
+  "orei_tovi.c4z",
+}
+--#endif
+
+require("lib.utils")
+require("drivers-common-public.global.handlers")
+require("drivers-common-public.global.lib")
+require("drivers-common-public.global.timer")
+
+JSON = require("JSON")
+
+local constants = require("constants")
+local log = require("lib.logging")
+local persist = require("lib.persist")
+local values = require("lib.values")
+local events = require("lib.events")
+local conditionals = require("lib.conditionals")
+local bindings = require("lib.bindings")
+local Controller = require("tovi.controller")
+local IrEmitter = require("tovi.ir")
+local Protocol = require("tovi.protocol")
+local SerialPort = require("tovi.serial")
+local Session = require("tovi.session")
+local System = require("tovi.system")
+--#ifndef DRIVERCENTRAL
+local githubUpdater = require("lib.github-updater")
+--#endif
+
+gInitialized = false
+
+local ENC = Protocol.Kind.ENCODER
+local DEC = Protocol.Kind.DECODER
+local HIGH = Session.Priority.HIGH
+local NORMAL = Session.Priority.NORMAL
+local LOW = Session.Priority.LOW
+
+--- Status blocks grow with the endpoint count; give them room.
+local STATUS_TIMEOUT_MS = 15 * ONE_SECOND
+
+--- IR sends are short single commands; failing fast keeps a lost send from
+--- holding up the rest of that emitter's queue.
+local IR_SEND_TIMEOUT_MS = 3 * ONE_SECOND
+
+--- Shortest status poll interval, matching the property's minimum in driver.xml.
+local MIN_POLL_INTERVAL_S = 5
+
+--- How often offline durations and offline alerts are re-evaluated.
+local HEALTH_CHECK_INTERVAL_MS = 30 * ONE_SECOND
+
+--- A room-off DISCONNECT_OUTPUT waits this long, so a source change that briefly
+--- disconnects and reconnects the output does not blank the screen.
+local ROOM_OFF_DELAY_MS = 1500
+
+--- A DISCONNECT_OUTPUT this soon after a selection on the same output is the
+--- proxy's known spurious disconnect (Watch to Listen, before OS 3.4) and is ignored.
+local SELECTION_GUARD_MS = 1500
+
+--- After the driver reboots an endpoint, its outage is expected: offline and
+--- alert events for it are held back for this long.
+local REBOOT_GRACE_S = 3 * 60
+
+--- CEC frames for display power, sent from the decoder (logical address 4,
+--- Playback Device 1) to the TV (0): Image View On, and Standby.
+local CEC_DISPLAY_ON = "40 04"
+local CEC_DISPLAY_OFF = "40 36"
+
+--- Endpoints are registered one per tick, this far apart, so a large discovery
+--- never holds IR, serial, or room selections for long.
+local REGISTRATION_TICK_MS = 20
+
+--- The libraries save their whole table for every record they add. Inside
+--- persist:defer() those saves are held and go out at most this often.
+local REGISTRATION_WRITE_BEHIND_MS = 5 * ONE_SECOND
+
+--- @type Controller
+local controller
+--- @type System
+local system
+--- binding id -> IR emitter for that binding.
+--- @type table<integer, IrEmitter>
+local irEmitters = {}
+--- binding id -> serial port for that binding.
+--- @type table<integer, SerialPort>
+local serialPorts = {}
+--- Whether a status poll is waiting for its reply.
+local pollInFlight = false
+--- Whether the controller was connected at the last state change (edge detection).
+local wasConnected = false
+--- "output:leg" -> input connection last reported to the proxy.
+--- @type table<string, integer>
+local reportedRoutes = {}
+--- decoder id -> true while a selection on it is recent (see SELECTION_GUARD_MS).
+--- @type table<integer, boolean>
+local recentSelection = {}
+--- decoder id -> true when room off turned the decoder's output off.
+--- @type table<integer, boolean>
+local outputTurnedOff = {}
+--- endpoint key -> os.time() until which its outage events are held back.
+--- @type table<string, integer>
+local quietUntil = {}
+--- Whether at least one endpoint was offline at the last count (for All Endpoints Online).
+local anyOffline = false
+--- Endpoints waiting for their bindings and programming, in discovery order.
+--- @type { kind: EndpointKind, id: integer }[]
+local registrationQueue = {}
+--- endpoint key -> true while the endpoint is in registrationQueue.
+--- @type table<string, boolean>
+local registrationQueued = {}
+
+--------------------------------------------------------------------------------
+-- Endpoint naming
+--------------------------------------------------------------------------------
+
+--- "Encoder 3" / "Decoder 3".
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+--- @return string label The label.
+local function endpointLabel(kind, id)
+  return (kind == ENC and "Encoder " or "Decoder ") .. tostring(id)
+end
+
+--- "Decoder 3 - Living Room TV", for programming lists and reports.
+--- @param endpoint Endpoint The endpoint.
+--- @return string choice The display string.
+local function endpointChoice(endpoint)
+  local label = endpointLabel(endpoint.kind, endpoint.id)
+  if IsEmpty(endpoint.name) then
+    return label
+  end
+  return label .. " - " .. endpoint.name
+end
+
+--- Reads an endpoint back from a programming choice ("Decoder 3 - ...").
+--- @param choice string|nil The chosen value.
+--- @return EndpointKind|nil kind The endpoint kind.
+--- @return integer|nil id The endpoint id.
+local function parseEndpointChoice(choice)
+  local word, id = tostring(choice or ""):match("^%s*(%a+)%s+(%d+)")
+  if word == "Encoder" then
+    return ENC, tonumber(id)
+  elseif word == "Decoder" then
+    return DEC, tonumber(id)
+  end
+  return nil, nil
+end
+
+--- Programming choices for endpoints of one kind (or both).
+--- @param kind EndpointKind|nil The kind, or nil for encoders then decoders.
+--- @return string[] choices The choices.
+local function endpointChoices(kind)
+  local choices = {}
+  for _, k in ipairs({ ENC, DEC }) do
+    if kind == nil or kind == k then
+      for _, endpoint in ipairs(system:list(k)) do
+        choices[#choices + 1] = endpointChoice(endpoint)
+      end
+    end
+  end
+  return choices
+end
+
+--- Variable name for one of an endpoint's readings ("Decoder 3 Online").
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+--- @param reading string The reading.
+--- @return string name The variable name.
+local function variableName(kind, id, reading)
+  return endpointLabel(kind, id) .. " " .. reading
+end
+
+--------------------------------------------------------------------------------
+-- Status reporting
+--------------------------------------------------------------------------------
+
+--- Writes the Driver Status line.
+--- @param text string The status.
+local function setStatus(text)
+  C4:UpdateProperty("Driver Status", text)
+end
+
+--- Refreshes the Endpoints summary and the Driver Status while connected.
+local function updateSummary()
+  local encoders, decoders = #system:list(ENC), #system:list(DEC)
+  local offline = system:offlineCount()
+  local summary = string.format(
+    "%d encoder%s, %d decoder%s",
+    encoders,
+    encoders == 1 and "" or "s",
+    decoders,
+    decoders == 1 and "" or "s"
+  )
+  if offline > 0 then
+    summary = summary .. string.format(" (%d offline)", offline)
+  end
+  UpdateProperty("Endpoints", summary)
+  values:update("Offline Endpoints", offline, "NUMBER")
+  if controller and controller:getState() == Controller.State.CONNECTED then
+    setStatus(offline > 0 and string.format("Connected (%d offline)", offline) or "Connected")
+  end
+  if system.firmware then
+    UpdateProperty("Controller Firmware", system.firmware)
+  end
+  -- Edge-detect "everything is back" so the event means something.
+  if offline == 0 and anyOffline then
+    C4:FireEvent("All Endpoints Online")
+  end
+  anyOffline = offline > 0
+end
+
+--------------------------------------------------------------------------------
+-- Proxy route notifications
+--------------------------------------------------------------------------------
+
+--- Maps a proxy connection id to the decoder it stands for.
+--- @param connection integer|nil The connection id (2000+, 4000+, or 7000+).
+--- @return integer|nil decoder The decoder id.
+local function connectionDecoder(connection)
+  connection = tonumber(connection)
+  if not connection then
+    return nil
+  end
+  local group = math.floor(connection / 1000)
+  if group ~= 2 and group ~= 4 and group ~= 7 then
+    return nil
+  end
+  return connection % 1000 + 1
+end
+
+--- Maps a proxy connection id to the encoder it stands for.
+--- @param connection integer|nil The connection id (1000+ or 3000+).
+--- @return integer|nil encoder The encoder id; 0 for "no input" (-1 or 0).
+local function connectionEncoder(connection)
+  connection = tonumber(connection)
+  if not connection then
+    return nil
+  end
+  if connection <= 0 then
+    return 0
+  end
+  local group = math.floor(connection / 1000)
+  if group ~= 1 and group ~= 3 then
+    return nil
+  end
+  return connection % 1000 + 1
+end
+
+--- Tells the proxy which input feeds an output, only when it changed.
+--- @param decoder integer The decoder id.
+--- @param encoder integer|nil The encoder id; 0 or nil for none.
+--- @param leg string "VIDEO" or "AUDIO".
+local function notifyRoute(decoder, encoder, leg)
+  if decoder < 1 or decoder > constants.MATRIX_SIZE then
+    return
+  end
+  local output = constants.DECODER_CONNECTION_BASE + decoder
+  local input = -1
+  if encoder and encoder >= 1 and encoder <= constants.MATRIX_SIZE then
+    input = constants.ENCODER_CONNECTION_BASE + encoder
+  end
+  local key = output .. ":" .. leg
+  if reportedRoutes[key] == input then
+    return
+  end
+  reportedRoutes[key] = input
+  SendToProxy(constants.AVSWITCH_BINDING, "INPUT_OUTPUT_CHANGED", {
+    INPUT = tostring(input),
+    OUTPUT = tostring(output),
+    AUDIO = leg == "AUDIO" and "True" or "False",
+    VIDEO = leg == "VIDEO" and "True" or "False",
+  }, "NOTIFY")
+end
+
+--------------------------------------------------------------------------------
+-- Per-endpoint IR and serial bindings
+--------------------------------------------------------------------------------
+
+--- Whether two-way serial is configured and possible.
+--- @return string|nil host Controller host when two-way serial should run.
+--- @return integer|nil port Controller Telnet port.
+local function twoWayTarget()
+  if Properties["Serial Pass-Through"] ~= "Two-Way" or Properties["Control Method"] == "Serial" then
+    return nil, nil
+  end
+  local host = tostring(Properties["IP Address"] or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  if host == "" then
+    return nil, nil
+  end
+  return host, tointeger(Properties["Port"]) or 23
+end
+
+--- The device bound to one of our provider bindings.
+--- @param bindingId integer The binding id.
+--- @param hint integer|nil The device id OnBindingChanged supplied.
+--- @return integer|nil deviceId The bound device, if any.
+local function boundConsumer(bindingId, hint)
+  if tonumber(hint) and tonumber(hint) ~= 0 then
+    return tonumber(hint)
+  end
+  local devices = C4:GetBoundConsumerDevices(C4:GetDeviceID(), bindingId) or {}
+  for deviceId, _ in pairs(devices) do
+    return tonumber(deviceId)
+  end
+  return nil
+end
+
+--- Pushes the bound device driver's serial settings to the endpoint's port and
+--- starts or stops two-way mode to match.
+--- @param bindingId integer The RS_232 binding id.
+--- @param deviceId integer|nil The bound device, if known.
+local function syncSerialBinding(bindingId, deviceId)
+  local port = serialPorts[bindingId]
+  if not port then
+    return
+  end
+  local consumer = boundConsumer(bindingId, deviceId)
+  if not consumer then
+    port:stop()
+    return
+  end
+  local settings = Protocol.parseSerialSettings(C4:GetDeviceData(consumer, "serialsettings"))
+  if settings then
+    port:applySettings(settings)
+  else
+    log:info("%s: bound device %s declares no serial settings; leaving the port as configured", port._name, consumer)
+  end
+  port:setTwoWay(twoWayTarget())
+end
+
+--- Re-applies serial settings and two-way mode for every bound RS_232 binding
+--- (after a reconnect, or when the pass-through mode changes).
+local function syncAllSerialBindings()
+  for bindingId, _ in pairs(serialPorts) do
+    syncSerialBinding(bindingId, nil)
+  end
+end
+
+--- Creates (or re-attaches handlers to) an endpoint's IR and RS_232 bindings.
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+local function attachEndpointBindings(kind, id)
+  local key = System.key(kind, id)
+  local label = endpointLabel(kind, id)
+
+  local irBinding = bindings:getOrAddDynamicBinding(constants.NS_IR, key, "CONTROL", true, label .. " IR", "IR_OUT")
+  if irBinding then
+    local emitter = irEmitters[irBinding.bindingId]
+      or IrEmitter:new({
+        name = label .. " IR",
+        send = function(words)
+          return controller:request(
+            Protocol.irSend(kind, id, words),
+            { priority = HIGH, timeoutMs = IR_SEND_TIMEOUT_MS }
+          )
+        end,
+        honorRepeat = function()
+          return Properties["Honor IR Repeat Count"] ~= "No"
+        end,
+      })
+    irEmitters[irBinding.bindingId] = emitter
+    RFP[irBinding.bindingId] = function(_idBinding, strCommand, tParams)
+      emitter:handle(strCommand, Select(tParams, "data"))
+    end
+    OBC[irBinding.bindingId] = function(_idBinding, _strClass, bIsBound)
+      if not bIsBound then
+        emitter:stop()
+      end
+    end
+  end
+
+  local serialBinding =
+    bindings:getOrAddDynamicBinding(constants.NS_SERIAL, key, "CONTROL", true, label .. " RS-232", "RS_232")
+  if serialBinding then
+    local bindingId = serialBinding.bindingId
+    local port = serialPorts[bindingId]
+      or SerialPort:new({
+        name = label .. " RS-232",
+        kind = kind,
+        id = id,
+        request = function(command, opts)
+          return controller:request(command, opts)
+        end,
+        deliver = function(bytes)
+          SendToProxy(bindingId, "SERIAL_DATA", C4:Base64Encode(bytes), "NOTIFY")
+        end,
+      })
+    serialPorts[bindingId] = port
+    RFP[bindingId] = function(_idBinding, strCommand, tParams)
+      if strCommand == "SEND" then
+        local data = Select(tParams, "data")
+        if not IsEmpty(data) then
+          port:send(C4:Base64Decode(data))
+        end
+      end
+    end
+    OBC[bindingId] = function(_idBinding, _strClass, bIsBound, otherDeviceId)
+      if bIsBound then
+        syncSerialBinding(bindingId, otherDeviceId)
+      else
+        port:stop()
+      end
+    end
+  end
+end
+
+--- Removes an endpoint's bindings and stops their workers.
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+local function detachEndpointBindings(kind, id)
+  local key = System.key(kind, id)
+  local irBinding = bindings:getDynamicBinding(constants.NS_IR, key)
+  if irBinding and irEmitters[irBinding.bindingId] then
+    irEmitters[irBinding.bindingId]:stop()
+    irEmitters[irBinding.bindingId] = nil
+  end
+  local serialBinding = bindings:getDynamicBinding(constants.NS_SERIAL, key)
+  if serialBinding and serialPorts[serialBinding.bindingId] then
+    serialPorts[serialBinding.bindingId]:stop()
+    serialPorts[serialBinding.bindingId] = nil
+  end
+  bindings:deleteBinding(constants.NS_IR, key)
+  bindings:deleteBinding(constants.NS_SERIAL, key)
+end
+
+--------------------------------------------------------------------------------
+-- Per-endpoint programming (variables, events, conditionals)
+--------------------------------------------------------------------------------
+
+--- Event definitions per endpoint kind: key suffix, name suffix, description.
+local EVENT_DEFINITIONS = {
+  [ENC] = {
+    { "offline", "Offline", "goes offline" },
+    { "online", "Online", "comes back online" },
+    { "alert", "Offline Alert", "has been offline for the Offline Alert time" },
+    { "signal_lost", "Signal Lost", "loses its input signal" },
+    { "signal_detected", "Signal Detected", "detects an input signal" },
+  },
+  [DEC] = {
+    { "offline", "Offline", "goes offline" },
+    { "online", "Online", "comes back online" },
+    { "alert", "Offline Alert", "has been offline for the Offline Alert time" },
+    { "display_disconnected", "Display Disconnected", "loses its display (hot-plug)" },
+    { "display_connected", "Display Connected", "detects its display (hot-plug)" },
+  },
+}
+
+--- Fires one of an endpoint's events.
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+--- @param suffix string The event key suffix (see EVENT_DEFINITIONS).
+local function fireEndpointEvent(kind, id, suffix)
+  log:debug("Firing %s %s event", endpointLabel(kind, id), suffix)
+  events:fire(constants.NS_ENDPOINT, System.key(kind, id) .. ":" .. suffix)
+end
+
+--- Builds a BOOL conditional test over a live endpoint reading.
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+--- @param trueText string The true_text of the conditional.
+--- @param read fun(endpoint: Endpoint): boolean Reads the state.
+--- @return fun(strConditionName: string, tParams: table): boolean test The test.
+local function conditionTest(kind, id, trueText, read)
+  return function(_strConditionName, tParams)
+    local endpoint = system:get(kind, id)
+    local state = endpoint ~= nil and read(endpoint) == true
+    local test = Select(tParams, "VALUE") == trueText
+    if Select(tParams, "LOGIC") == "NOT_EQUAL" then
+      return test ~= state
+    end
+    return test == state
+  end
+end
+
+--- Creates an endpoint's variables (with current values), events, and
+--- conditionals. Idempotent; run for every known endpoint on each start because
+--- conditional test functions live only in memory.
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+local function registerEndpointProgramming(kind, id)
+  local endpoint = system:get(kind, id)
+  if not endpoint then
+    return
+  end
+  local label = endpointLabel(kind, id)
+  local key = System.key(kind, id)
+  local now = os.time()
+
+  values:update(variableName(kind, id, "Online"), endpoint.online == true, "BOOL")
+  values:update(variableName(kind, id, "Offline Minutes"), System.offlineMinutes(endpoint, now), "NUMBER")
+  if kind == ENC then
+    values:update(variableName(kind, id, "Signal"), endpoint.signal == true, "BOOL")
+  else
+    values:update(variableName(kind, id, "Display Connected"), endpoint.hdmi == true, "BOOL")
+    values:update(variableName(kind, id, "Source"), endpoint.source or 0, "NUMBER")
+  end
+
+  for _, definition in ipairs(EVENT_DEFINITIONS[kind]) do
+    local suffix, name, description = definition[1], definition[2], definition[3]
+    events:getOrAddEvent(
+      constants.NS_ENDPOINT,
+      key .. ":" .. suffix,
+      label .. " " .. name,
+      "When " .. string.lower(label) .. " " .. description
+    )
+  end
+
+  conditionals:upsertConditional(
+    constants.NS_ENDPOINT,
+    key .. ":online",
+    {
+      type = "BOOL",
+      condition_statement = label .. " online",
+      description = "NAME " .. string.lower(label) .. " is STRING",
+      true_text = "Online",
+      false_text = "Offline",
+    },
+    conditionTest(kind, id, "Online", function(e)
+      return e.online
+    end)
+  )
+  if kind == ENC then
+    conditionals:upsertConditional(
+      constants.NS_ENDPOINT,
+      key .. ":signal",
+      {
+        type = "BOOL",
+        condition_statement = label .. " input signal",
+        description = "NAME " .. string.lower(label) .. " input signal is STRING",
+        true_text = "Present",
+        false_text = "Absent",
+      },
+      conditionTest(kind, id, "Present", function(e)
+        return e.signal
+      end)
+    )
+  else
+    conditionals:upsertConditional(
+      constants.NS_ENDPOINT,
+      key .. ":display",
+      {
+        type = "BOOL",
+        condition_statement = label .. " display",
+        description = "NAME " .. string.lower(label) .. " display is STRING",
+        true_text = "Connected",
+        false_text = "Disconnected",
+      },
+      conditionTest(kind, id, "Connected", function(e)
+        return e.hdmi
+      end)
+    )
+  end
+end
+
+--- Deletes an endpoint's variables, events, and conditionals.
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+local function unregisterEndpointProgramming(kind, id)
+  local key = System.key(kind, id)
+  local readings = kind == ENC and { "Online", "Offline Minutes", "Signal" }
+    or { "Online", "Offline Minutes", "Display Connected", "Source" }
+  for _, reading in ipairs(readings) do
+    values:delete(variableName(kind, id, reading))
+  end
+  for _, definition in ipairs(EVENT_DEFINITIONS[kind]) do
+    events:deleteEvent(constants.NS_ENDPOINT, key .. ":" .. definition[1])
+  end
+  for _, suffix in ipairs({ "online", "signal", "display" }) do
+    conditionals:deleteConditional(constants.NS_ENDPOINT, key .. ":" .. suffix)
+  end
+end
+
+--- Registers the next queued endpoint, then yields to Director before the next.
+local function registerNextEndpoint()
+  local nextEndpoint = table.remove(registrationQueue, 1)
+  if nextEndpoint then
+    local kind, id = nextEndpoint.kind, nextEndpoint.id
+    registrationQueued[System.key(kind, id)] = nil
+    if system:get(kind, id) then
+      local ok, err = pcall(persist.defer, persist, function()
+        attachEndpointBindings(kind, id)
+        registerEndpointProgramming(kind, id)
+      end)
+      if not ok then
+        log:error("Could not register %s: %s", endpointLabel(kind, id), err)
+      end
+    end
+  end
+  if #registrationQueue > 0 then
+    SetTimer("Registration", REGISTRATION_TICK_MS, registerNextEndpoint)
+  else
+    persist:flush()
+  end
+end
+
+--- Queues an endpoint's bindings and programming for registration.
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+local function queueRegistration(kind, id)
+  local key = System.key(kind, id)
+  if registrationQueued[key] then
+    return
+  end
+  registrationQueued[key] = true
+  registrationQueue[#registrationQueue + 1] = { kind = kind, id = id }
+  if #registrationQueue == 1 then
+    SetTimer("Registration", REGISTRATION_TICK_MS, registerNextEndpoint)
+  end
+end
+
+--------------------------------------------------------------------------------
+-- Health
+--------------------------------------------------------------------------------
+
+--- Whether an endpoint's outage events are being held back after a reboot.
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+--- @return boolean quiet True while the reboot grace period runs.
+local function isQuiet(kind, id)
+  local untilTime = quietUntil[System.key(kind, id)]
+  return untilTime ~= nil and os.time() < untilTime
+end
+
+--- Updates offline durations and fires offline alerts that are due.
+local function checkHealth()
+  if not system then
+    return
+  end
+  local now = os.time()
+  for _, kind in ipairs({ ENC, DEC }) do
+    for _, endpoint in ipairs(system:list(kind)) do
+      -- An online endpoint's minutes are zeroed when it comes back; skipping it keeps
+      -- this cheap on a large system.
+      if not endpoint.online then
+        values:update(
+          variableName(kind, endpoint.id, "Offline Minutes"),
+          System.offlineMinutes(endpoint, now),
+          "NUMBER"
+        )
+      end
+    end
+  end
+  local thresholdS = (tointeger(Properties["Offline Alert (Minutes)"]) or 5) * 60
+  local repeatS = (tointeger(Properties["Offline Alert Repeat (Minutes)"]) or 0) * 60
+  for _, endpoint in ipairs(system:dueAlerts(now, thresholdS, repeatS)) do
+    if isQuiet(endpoint.kind, endpoint.id) then
+      log:info("%s is still offline after a reboot; holding back its alert", endpointLabel(endpoint.kind, endpoint.id))
+    else
+      log:warn(
+        "%s has been offline for %d minute(s)",
+        endpointLabel(endpoint.kind, endpoint.id),
+        System.offlineMinutes(endpoint, now)
+      )
+      fireEndpointEvent(endpoint.kind, endpoint.id, "alert")
+    end
+  end
+end
+
+--- Requests one endpoint's detail block (name, firmware, per-signal routes).
+--- Defined below handleChanges, which both uses it and is used by its reply.
+local requestDetail
+
+--- Turns system changes into variables, events, and proxy notifications.
+--- @param changes SystemChange[] The changes.
+local function handleChanges(changes)
+  for _, change in ipairs(changes) do
+    local kind, id, value = change.kind, change.id, change.value
+    local label = endpointLabel(kind, id)
+    if change.type == "added" then
+      log:info("Discovered %s", label)
+      queueRegistration(kind, id)
+      requestDetail(kind, id)
+    elseif change.type == "online" then
+      log:info("%s is back online", label)
+      values:update(variableName(kind, id, "Online"), true, "BOOL")
+      values:update(variableName(kind, id, "Offline Minutes"), 0, "NUMBER")
+      if not isQuiet(kind, id) then
+        fireEndpointEvent(kind, id, "online")
+      end
+    elseif change.type == "offline" then
+      log:warn("%s is offline", label)
+      values:update(variableName(kind, id, "Online"), false, "BOOL")
+      if not isQuiet(kind, id) then
+        fireEndpointEvent(kind, id, "offline")
+        C4:FireEvent("Any Endpoint Offline")
+      end
+    elseif change.type == "signal" then
+      values:update(variableName(kind, id, "Signal"), value, "BOOL")
+      fireEndpointEvent(kind, id, value and "signal_detected" or "signal_lost")
+    elseif change.type == "display" then
+      values:update(variableName(kind, id, "Display Connected"), value, "BOOL")
+      fireEndpointEvent(kind, id, value and "display_connected" or "display_disconnected")
+    elseif change.type == "source" then
+      values:update(variableName(kind, id, "Source"), value or 0, "NUMBER")
+      notifyRoute(id, value, "VIDEO")
+    elseif change.type == "audio" then
+      notifyRoute(id, value, "AUDIO")
+    elseif change.type == "name" then
+      log:info("%s is named '%s'", label, value)
+    elseif change.type == "mode" then
+      log:info("%s is in %s mode", label, value == "VW" and "video wall" or "matrix")
+    end
+  end
+end
+
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+requestDetail = function(kind, id)
+  controller
+    :request(Protocol.getEndpointStatus(kind, id), {
+      priority = LOW,
+      key = "Detail:" .. System.key(kind, id),
+    })
+    :next(function(lines)
+      handleChanges(system:applyDetail(kind, Protocol.parseEndpointStatus(kind, lines)))
+    end, function(err)
+      log:debug("No detail for %s: %s", endpointLabel(kind, id), err)
+    end)
+end
+
+--- Endpoint keys still to refresh in the background detail sweep.
+--- @type { kind: EndpointKind, id: integer }[]
+local detailSweep = {}
+
+--- Refreshes one endpoint's detail per poll, cycling through every endpoint.
+local function sweepNextDetail()
+  if #detailSweep == 0 then
+    for _, kind in ipairs({ DEC, ENC }) do
+      for _, endpoint in ipairs(system:list(kind)) do
+        if endpoint.present then
+          detailSweep[#detailSweep + 1] = { kind = kind, id = endpoint.id }
+        end
+      end
+    end
+  end
+  local nextEndpoint = table.remove(detailSweep, 1)
+  if nextEndpoint then
+    requestDetail(nextEndpoint.kind, nextEndpoint.id)
+  end
+end
+
+--- Requests every endpoint's detail now (first connect, Refresh Status).
+local function requestAllDetails()
+  for _, kind in ipairs({ DEC, ENC }) do
+    for _, endpoint in ipairs(system:list(kind)) do
+      if endpoint.present then
+        requestDetail(kind, endpoint.id)
+      end
+    end
+  end
+end
+
+--- Reads the system status and applies it.
+local function poll()
+  if not controller:isReady() or pollInFlight then
+    return
+  end
+  pollInFlight = true
+  controller
+    :request(Protocol.getStatus(), { priority = LOW, key = "StatusPoll", timeoutMs = STATUS_TIMEOUT_MS })
+    :next(function(lines)
+      pollInFlight = false
+      local status = Protocol.parseStatus(lines)
+      if not status then
+        log:warn("Unexpected reply to %s: %s", Protocol.getStatus(), lines)
+        return
+      end
+      handleChanges(system:applyStatus(status, os.time()))
+      updateSummary()
+      checkHealth()
+      sweepNextDetail()
+    end, function(err)
+      pollInFlight = false
+      log:warn("Status poll failed: %s", err)
+    end)
+end
+
+--- (Re)starts the status poll timer at the configured interval.
+local function restartPolling()
+  local intervalS = tointeger(Properties["Poll Interval (Seconds)"]) or 10
+  SetTimer("StatusPoll", math.max(MIN_POLL_INTERVAL_S, intervalS) * ONE_SECOND, poll, true)
+  SetTimer("HealthCheck", HEALTH_CHECK_INTERVAL_MS, checkHealth, true)
+end
+
+--------------------------------------------------------------------------------
+-- Routing
+--------------------------------------------------------------------------------
+
+--- Signals routed along with video, from the "... Follows Video" properties.
+--- @return Signal[] signals The extra signals.
+local function followSignals()
+  local signals = {}
+  if Properties["USB Follows Video"] == "Yes" then
+    signals[#signals + 1] = Protocol.Signal.USB
+  end
+  if Properties["IR Follows Video"] == "Yes" then
+    signals[#signals + 1] = Protocol.Signal.IR
+  end
+  if Properties["RS-232 Follows Video"] == "Yes" then
+    signals[#signals + 1] = Protocol.Signal.RS232
+  end
+  if Properties["CEC Follows Video"] == "Yes" then
+    signals[#signals + 1] = Protocol.Signal.CEC
+  end
+  return signals
+end
+
+--- Routes one signal and reports the result to the proxy and variables.
+--- @param decoder integer The decoder id (0 for every decoder).
+--- @param encoder integer The encoder id (0 for no source).
+--- @param signal Signal The signal.
+--- @return Deferred result The controller's reply.
+local function routeSignal(decoder, encoder, signal)
+  local command = Protocol.switch(decoder, encoder, signal)
+  return controller
+    :request(command, { priority = HIGH, key = "Route:" .. decoder .. ":" .. signal })
+    :next(function(lines)
+      local video = signal == Protocol.Signal.VIDEO or signal == Protocol.Signal.ALL
+      local audio = signal == Protocol.Signal.AUDIO or signal == Protocol.Signal.ALL
+      local decoders = {}
+      if decoder == 0 then
+        for _, endpoint in ipairs(system:list(DEC)) do
+          decoders[#decoders + 1] = endpoint.id
+        end
+      else
+        decoders[1] = decoder
+      end
+      for _, target in ipairs(decoders) do
+        system:noteRoute(target, signal, encoder)
+        if video then
+          values:update(variableName(DEC, target, "Source"), encoder, "NUMBER")
+          notifyRoute(target, encoder, "VIDEO")
+        end
+        if audio then
+          notifyRoute(target, encoder, "AUDIO")
+        end
+      end
+      return lines
+    end, function(err)
+      log:warn("'%s' failed: %s", command, err)
+      return reject(err)
+    end)
+end
+
+--- Turns a decoder's HDMI output on or off. Every output write goes through
+--- here, so the next room selection always sees the driver's last write.
+--- @param decoder integer The decoder id.
+--- @param on boolean True to turn the output on.
+--- @param onDone fun()|nil Called after the controller accepts the command.
+local function setDecoderOutput(decoder, on, onDone)
+  controller
+    :request(Protocol.decoderOutput(decoder, on), { priority = HIGH, key = "Output:" .. decoder })
+    :next(function()
+      system:noteOutput(decoder, on)
+      outputTurnedOff[decoder] = nil
+      if onDone then
+        onDone()
+      end
+    end, function(err)
+      log:warn("Could not turn decoder %d output %s: %s", decoder, on and "on" or "off", err)
+    end)
+end
+
+--- Turns a decoder's output back on if room off or programming turned it off.
+--- @param decoder integer The decoder id.
+local function restoreOutput(decoder)
+  local endpoint = system:get(DEC, decoder)
+  if not outputTurnedOff[decoder] and not (endpoint and endpoint.videoOutput == false) then
+    return
+  end
+  setDecoderOutput(decoder, true)
+end
+
+--- Which legs a proxy routing message asks for.
+--- @param tParams table The proxy parameters.
+--- @return boolean video Whether the video leg is meant.
+--- @return boolean audio Whether the audio leg is meant.
+local function requestedLegs(tParams)
+  local class = Select(tParams, "CLASS")
+  if class == "VIDEO_SELECTION" then
+    return true, false
+  elseif class == "AUDIO_SELECTION" or class == "STEREO" then
+    return false, true
+  end
+  local audio, video = Select(tParams, "AUDIO"), Select(tParams, "VIDEO")
+  if audio == nil and video == nil then
+    -- Programming-originated messages carry neither flag.
+    return true, true
+  end
+  return toboolean(video), toboolean(audio)
+end
+
+--- Marks a decoder as just selected (see SELECTION_GUARD_MS).
+--- @param decoder integer The decoder id.
+local function markSelection(decoder)
+  recentSelection[decoder] = true
+  SetTimer("Selection:" .. decoder, SELECTION_GUARD_MS, function()
+    recentSelection[decoder] = nil
+  end)
+end
+
+--- Carries out the room-off action for a decoder.
+--- @param decoder integer The decoder id.
+--- @param video boolean Whether the video leg was disconnected.
+--- @param audio boolean Whether the audio leg was disconnected.
+local function roomOff(decoder, video, audio)
+  local action = Properties["Room Off Action"]
+  log:info("Room off on decoder %d (%s)", decoder, action)
+  if action == "Disconnect Source" then
+    if video then
+      routeSignal(decoder, 0, Protocol.Signal.VIDEO)
+    end
+    if audio then
+      routeSignal(decoder, 0, Protocol.Signal.AUDIO)
+    end
+  elseif action == "Turn Off Decoder Output" and video then
+    setDecoderOutput(decoder, false, function()
+      outputTurnedOff[decoder] = true
+    end)
+  end
+end
+
+--------------------------------------------------------------------------------
+-- AV switch proxy handlers
+--------------------------------------------------------------------------------
+
+function RFP.SET_INPUT(idBinding, _strCommand, tParams)
+  if idBinding ~= constants.AVSWITCH_BINDING then
+    return
+  end
+  local decoder = connectionDecoder(Select(tParams, "OUTPUT"))
+  local encoder = connectionEncoder(Select(tParams, "INPUT"))
+  if not decoder or not encoder then
+    log:warn("SET_INPUT with an unknown connection: %s", tParams)
+    return
+  end
+  markSelection(decoder)
+  CancelTimer("RoomOff:" .. decoder)
+  local endpoint = system:get(DEC, decoder)
+  if endpoint and endpoint.mode == "VW" then
+    log:info("Decoder %d is in video wall mode; not switching it", decoder)
+    return
+  end
+  local video, audio = requestedLegs(tParams)
+  log:debug("SET_INPUT encoder %d -> decoder %d (video=%s, audio=%s)", encoder, decoder, video, audio)
+  restoreOutput(decoder)
+  if video then
+    routeSignal(decoder, encoder, Protocol.Signal.VIDEO)
+    if Properties["Audio Follows Video"] ~= "No" then
+      audio = true
+    end
+    for _, signal in ipairs(followSignals()) do
+      routeSignal(decoder, encoder, signal)
+    end
+  end
+  if audio then
+    routeSignal(decoder, encoder, Protocol.Signal.AUDIO)
+  end
+end
+
+function RFP.CONNECT_OUTPUT(idBinding, _strCommand, tParams)
+  if idBinding ~= constants.AVSWITCH_BINDING then
+    return
+  end
+  local decoder = connectionDecoder(Select(tParams, "OUTPUT"))
+  if not decoder then
+    return
+  end
+  CancelTimer("RoomOff:" .. decoder)
+  restoreOutput(decoder)
+end
+
+function RFP.DISCONNECT_OUTPUT(idBinding, _strCommand, tParams)
+  if idBinding ~= constants.AVSWITCH_BINDING then
+    return
+  end
+  local decoder = connectionDecoder(Select(tParams, "OUTPUT"))
+  if not decoder or Properties["Room Off Action"] == "Leave Connected" then
+    return
+  end
+  if recentSelection[decoder] then
+    log:debug("Ignoring DISCONNECT_OUTPUT on decoder %d right after a selection", decoder)
+    return
+  end
+  local video, audio = requestedLegs(tParams)
+  SetTimer("RoomOff:" .. decoder, ROOM_OFF_DELAY_MS, function()
+    roomOff(decoder, video, audio)
+  end)
+end
+
+--------------------------------------------------------------------------------
+-- Connection
+--------------------------------------------------------------------------------
+
+--- Applies the connection properties and (re)connects.
+local function restartController()
+  local method = Properties["Control Method"] == "Serial" and Controller.Method.SERIAL or Controller.Method.NETWORK
+  local host = tostring(Properties["IP Address"] or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  controller:configure({
+    method = method,
+    host = host,
+    port = tointeger(Properties["Port"]) or 23,
+    serialBinding = constants.CONTROLLER_SERIAL_BINDING,
+  })
+  local serialProvider = C4:GetBoundProviderDevice(C4:GetDeviceID(), constants.CONTROLLER_SERIAL_BINDING)
+  controller:setSerialBound(tonumber(serialProvider) ~= nil and tonumber(serialProvider) ~= 0)
+  controller:start()
+end
+
+--- Called each time the session with the controller synchronizes.
+local function onControllerReady()
+  log:info("Connected to the ToVi controller")
+  reportedRoutes = {}
+  poll()
+  requestAllDetails()
+  syncAllSerialBindings()
+end
+
+--- Mirrors the connection state into Driver Status, variables, and events.
+--- @param state ControllerState The new state.
+--- @param detail string|nil Extra detail.
+local function onControllerState(state, detail)
+  local connected = state == Controller.State.CONNECTED
+  if state == Controller.State.NOT_CONFIGURED then
+    setStatus(Properties["Control Method"] == "Serial" and "Not configured" or "Enter the controller's IP address")
+  elseif state == Controller.State.WAITING_BINDING then
+    setStatus("Bind the Controller RS-232 connection to a serial port")
+  elseif state == Controller.State.CONNECTING then
+    setStatus(detail and ("Reconnecting (" .. detail .. ")") or "Connecting...")
+  elseif state == Controller.State.CONNECTED then
+    setStatus("Connected")
+  elseif state == Controller.State.DISCONNECTED then
+    setStatus("Disconnected: " .. tostring(detail or "unknown") .. " (retrying)")
+  end
+  values:update("Controller Online", connected, "BOOL")
+  if connected ~= wasConnected then
+    wasConnected = connected
+    C4:FireEvent(connected and "Controller Connected" or "Controller Disconnected")
+  end
+end
+
+function TC.CONTROLLER_CONNECTED(_strConditionName, tParams)
+  local test = Select(tParams, "VALUE") == "Connected"
+  if Select(tParams, "LOGIC") == "NOT_EQUAL" then
+    return test ~= wasConnected
+  end
+  return test == wasConnected
+end
+
+--- Data from the controller's rear RS-232 port, when the control method is
+--- Serial. Not one of the entry points the common handlers route, so it is
+--- defined directly.
+--- @param idBinding integer The binding the data arrived on.
+--- @param strData string The data.
+function ReceivedFromSerial(idBinding, strData)
+  if idBinding == constants.CONTROLLER_SERIAL_BINDING and controller then
+    controller:feedSerial(strData)
+  end
+end
+
+OBC[constants.CONTROLLER_SERIAL_BINDING] = function(_idBinding, _strClass, bIsBound)
+  if controller then
+    controller:setSerialBound(bIsBound == true)
+  end
+end
+
+--------------------------------------------------------------------------------
+-- Multi-instance update coordination (OSS auto-update)
+--------------------------------------------------------------------------------
+
+--#ifndef DRIVERCENTRAL
+--- Device ids of every instance of this driver, lowest first. The lowest is the
+--- leader that runs update checks.
+--- @return integer[] ids The ids.
+local function getDriverIds()
+  local drivers = C4:GetDevicesByC4iName(C4:GetDriverFileName()) or {}
+  local ids = {}
+  for id, _ in pairs(drivers) do
+    ids[#ids + 1] = tointeger(id)
+  end
+  table.sort(ids)
+  return ids
+end
+
+--- Pushes an update setting to the other instances so they stay in lockstep.
+--- SetDeviceProperties only writes when the value differs, so this cannot loop.
+--- @param propertyName string The property.
+--- @param propertyValue string The value.
+local function syncPropertyToOtherInstances(propertyName, propertyValue)
+  local myId = C4:GetDeviceID()
+  for _, deviceId in ipairs(getDriverIds()) do
+    if deviceId ~= myId then
+      log:info("Syncing '%s' = '%s' to device %d", propertyName, propertyValue, deviceId)
+      SetDeviceProperties(deviceId, { [propertyName] = propertyValue }, true)
+    end
+  end
+end
+
+--- Updates the driver from GitHub releases.
+--- @param forceUpdate? boolean Force the update even if the driver is up to date.
+function UpdateDrivers(forceUpdate)
+  log:trace("UpdateDrivers(%s)", forceUpdate)
+  githubUpdater
+    :updateAll(DRIVER_GITHUB_REPO, DRIVER_FILENAMES, Properties["Update Channel"] == "Prerelease", forceUpdate)
+    :next(function(updatedDrivers)
+      if not IsEmpty(updatedDrivers) then
+        log:info("Updated driver(s): %s", table.concat(updatedDrivers, ","))
+      else
+        log:info("No driver updates available")
+      end
+    end, function(err)
+      log:error("An error occurred updating drivers: %s", err)
+    end)
+end
+--#endif
+
+--------------------------------------------------------------------------------
+-- Lifecycle
+--------------------------------------------------------------------------------
+
+function OnDriverInit()
+  --#ifdef DRIVERCENTRAL
+  require("cloud-client-byte")
+  C4:AllowExecute(false)
+  --#else
+  C4:AllowExecute(true)
+  --#endif
+  gInitialized = false
+  log:setLogName(C4:GetDeviceData(C4:GetDeviceID(), "name"))
+  log:setLogLevel(Properties["Log Level"])
+  log:setLogMode(Properties["Log Mode"])
+  log:trace("OnDriverInit()")
+
+  values:setWriteBehind(REGISTRATION_WRITE_BEHIND_MS)
+  events:setWriteBehind(REGISTRATION_WRITE_BEHIND_MS)
+  conditionals:setWriteBehind(REGISTRATION_WRITE_BEHIND_MS)
+  bindings:setWriteBehind(REGISTRATION_WRITE_BEHIND_MS)
+
+  -- Director resolves stored connections before OnDriverLateInit, so dynamic
+  -- bindings and variables must exist by the end of OnDriverInit.
+  values:restoreValues()
+  bindings:restoreBindings()
+
+  system = System:new()
+  controller = Controller:new({
+    onReady = onControllerReady,
+    onState = onControllerState,
+  })
+  persist:defer(function()
+    for _, kind in ipairs({ ENC, DEC }) do
+      for _, endpoint in ipairs(system:list(kind)) do
+        attachEndpointBindings(kind, endpoint.id)
+      end
+    end
+  end)
+  persist:flush()
+end
+
+function OnDriverLateInit()
+  log:trace("OnDriverLateInit()")
+  if not CheckMinimumVersion("Driver Status") then
+    return
+  end
+  events:restoreEvents()
+
+  for p, _ in pairs(Properties) do
+    local ok, err = pcall(OnPropertyChanged, p)
+    if not ok then
+      log:error("OnPropertyChanged('%s') failed: %s", p, tostring(err))
+    end
+  end
+
+  -- Conditional tests live only in memory, so every known endpoint registers again.
+  for _, kind in ipairs({ ENC, DEC }) do
+    for _, endpoint in ipairs(system:list(kind)) do
+      queueRegistration(kind, endpoint.id)
+    end
+  end
+  values:update("Controller Online", false, "BOOL")
+  values:update("Offline Endpoints", (system:offlineCount()), "NUMBER")
+  -- Seeded silently from restored health, so an outage that spans a reload still
+  -- ends with All Endpoints Online.
+  anyOffline = system:offlineCount() > 0
+
+  --#ifndef DRIVERCENTRAL
+  SetTimer("UpdateCheck", 30 * ONE_MINUTE, function()
+    -- Only the leader (lowest device id) checks, so several instances don't each
+    -- update the shared c4z.
+    local isLeader = Select(getDriverIds(), 1) == C4:GetDeviceID()
+    if isLeader and toboolean(Properties["Automatic Updates"]) then
+      log:info("Checking for driver update (leader instance)")
+      UpdateDrivers()
+    end
+  end, true)
+  --#endif
+
+  gInitialized = true
+  setStatus("Ready")
+  restartPolling()
+  restartController()
+end
+
+function OnDriverDestroyed()
+  log:trace("OnDriverDestroyed()")
+  CancelTimer("Registration")
+  CancelTimer("StatusPoll")
+  CancelTimer("HealthCheck")
+  --#ifndef DRIVERCENTRAL
+  CancelTimer("UpdateCheck")
+  --#endif
+  if controller then
+    controller:stop()
+  end
+  for _, emitter in pairs(irEmitters) do
+    emitter:stop()
+  end
+  for _, port in pairs(serialPorts) do
+    port:stop()
+  end
+  persist:flush()
+end
+
+--------------------------------------------------------------------------------
+-- Property handlers (OPC)
+--------------------------------------------------------------------------------
+
+function OPC.Driver_Status(_v)
+  if not gInitialized then
+    UpdateProperty("Driver Status", "Initializing", false)
+  end
+end
+
+function OPC.Driver_Version(_v)
+  C4:UpdateProperty("Driver Version", C4:GetDriverConfigInfo("version"))
+end
+
+function OPC.Log_Mode(v)
+  log:setLogMode(v)
+  CancelTimer("LogMode")
+  if not log:isEnabled() then
+    return
+  end
+  SetTimer("LogMode", 3 * ONE_HOUR, function()
+    UpdateProperty("Log Mode", "Off", true)
+  end)
+end
+
+function OPC.Log_Level(v)
+  log:setLogLevel(v)
+  local ultra = log:getLogLevel() >= 6 and log:isPrintEnabled()
+  DEBUGPRINT, DEBUG_TIMER, DEBUG_RFN, DEBUG_URL, DEBUG_WEBSOCKET = ultra, ultra, ultra, ultra, ultra
+end
+
+function OPC.Control_Method(v)
+  local network = v ~= "Serial"
+  local attribute = network and constants.SHOW_PROPERTY or constants.HIDE_PROPERTY
+  C4:SetPropertyAttribs("IP Address", attribute)
+  C4:SetPropertyAttribs("Port", attribute)
+  C4:SetPropertyAttribs("Serial Pass-Through", attribute)
+  if gInitialized then
+    restartController()
+  end
+end
+
+function OPC.IP_Address(_v)
+  if gInitialized then
+    restartController()
+  end
+end
+
+function OPC.Port(_v)
+  if gInitialized then
+    restartController()
+  end
+end
+
+function OPC.Poll_Interval_Seconds(_v)
+  if gInitialized then
+    restartPolling()
+  end
+end
+
+function OPC.Serial_Pass_Through(_v)
+  if gInitialized then
+    syncAllSerialBindings()
+  end
+end
+
+function OPC.Automatic_Updates(propertyValue)
+  log:trace("OPC.Automatic_Updates('%s')", propertyValue)
+  --#ifndef DRIVERCENTRAL
+  if not gInitialized then
+    return
+  end
+  syncPropertyToOtherInstances("Automatic Updates", propertyValue)
+  --#endif
+end
+
+--#ifndef DRIVERCENTRAL
+function OPC.Update_Channel(propertyValue)
+  log:trace("OPC.Update_Channel('%s')", propertyValue)
+  if not gInitialized then
+    return
+  end
+  syncPropertyToOtherInstances("Update Channel", propertyValue)
+end
+--#endif
+
+--------------------------------------------------------------------------------
+-- Programming command helpers
+--------------------------------------------------------------------------------
+
+--- Sends a command for programming and logs the outcome.
+--- @param command string The command.
+--- @param priority SessionPriority|nil The queue priority.
+--- @return Deferred result The reply.
+local function sendCommand(command, priority)
+  return controller:request(command, { priority = priority or NORMAL }):next(function(lines)
+    log:debug("'%s' -> %s", command, lines)
+    return lines
+  end, function(err)
+    log:warn("'%s' failed: %s", command, err)
+    return reject(err)
+  end)
+end
+
+--- Resolves an endpoint parameter, logging when it cannot.
+--- @param tParams table The command parameters.
+--- @param paramName string The parameter name.
+--- @param expectedKind EndpointKind|nil The kind the command accepts, nil for either.
+--- @return EndpointKind|nil kind The endpoint kind.
+--- @return integer|nil id The endpoint id.
+local function endpointParam(tParams, paramName, expectedKind)
+  local kind, id = parseEndpointChoice(Select(tParams, paramName))
+  if not kind or (expectedKind and kind ~= expectedKind) then
+    log:warn("Unrecognized %s '%s'", string.lower(paramName), tostring(Select(tParams, paramName)))
+    return nil, nil
+  end
+  return kind, id
+end
+
+--------------------------------------------------------------------------------
+-- Programming command parameter lists (GCPL)
+--------------------------------------------------------------------------------
+
+function GCPL.Route(paramName)
+  if paramName == "Decoder" then
+    return ConcatLists({ "All Decoders" }, endpointChoices(DEC))
+  elseif paramName == "Encoder" then
+    return ConcatLists({ "No Source" }, endpointChoices(ENC))
+  end
+  return {}
+end
+
+--- Decoder-only commands.
+local function decoderList(paramName)
+  if paramName == "Decoder" then
+    return endpointChoices(DEC)
+  end
+  return {}
+end
+GCPL.Decoder_Output = decoderList
+GCPL.Decoder_Mute = decoderList
+GCPL.Decoder_Resolution = decoderList
+GCPL.Decoder_Mode = decoderList
+GCPL.Decoder_On_Screen_ID = decoderList
+GCPL.Display_Power = decoderList
+
+--- Commands that take any endpoint.
+local function endpointList(paramName)
+  if paramName == "Endpoint" then
+    return endpointChoices(nil)
+  end
+  return {}
+end
+GCPL.Send_CEC = endpointList
+GCPL.Send_IR = endpointList
+GCPL.Send_Serial = endpointList
+GCPL.Set_Relay = endpointList
+GCPL.Set_IO_Output = endpointList
+GCPL.Identify_Endpoint = endpointList
+GCPL.Reboot_Endpoint = endpointList
+
+function GCPL.Copy_EDID(paramName)
+  if paramName == "Encoder" then
+    return endpointChoices(ENC)
+  elseif paramName == "Decoder" then
+    return endpointChoices(DEC)
+  end
+  return {}
+end
+
+function GCPL.Encoder_Audio_Input(paramName)
+  if paramName == "Encoder" then
+    return endpointChoices(ENC)
+  end
+  return {}
+end
+
+--------------------------------------------------------------------------------
+-- Command handlers (EC)
+--------------------------------------------------------------------------------
+
+--- Programming "Signal" choices -> SWITCH keywords.
+local SIGNAL_CHOICES = {
+  ["Video and Audio"] = { Protocol.Signal.VIDEO, Protocol.Signal.AUDIO },
+  ["Video"] = { Protocol.Signal.VIDEO },
+  ["Audio"] = { Protocol.Signal.AUDIO },
+  ["All Signals"] = { Protocol.Signal.ALL },
+  ["USB"] = { Protocol.Signal.USB },
+  ["IR"] = { Protocol.Signal.IR },
+  ["RS-232"] = { Protocol.Signal.RS232 },
+  ["CEC"] = { Protocol.Signal.CEC },
+}
+
+function EC.Route(tParams)
+  local decoderChoice = Select(tParams, "Decoder")
+  local decoder
+  if decoderChoice == "All Decoders" then
+    decoder = 0
+  else
+    local _, id = endpointParam(tParams, "Decoder", DEC)
+    decoder = id
+  end
+  local encoder
+  if Select(tParams, "Encoder") == "No Source" then
+    encoder = 0
+  else
+    local _, id = endpointParam(tParams, "Encoder", ENC)
+    encoder = id
+  end
+  local signals = SIGNAL_CHOICES[Select(tParams, "Signal") or "Video and Audio"]
+  if not decoder or not encoder or not signals then
+    return
+  end
+  for _, signal in ipairs(signals) do
+    routeSignal(decoder, encoder, signal)
+  end
+end
+
+function EC.Decoder_Output(tParams)
+  local _, id = endpointParam(tParams, "Decoder", DEC)
+  if id then
+    setDecoderOutput(id, Select(tParams, "State") ~= "Off")
+  end
+end
+
+function EC.Decoder_Mute(tParams)
+  local _, id = endpointParam(tParams, "Decoder", DEC)
+  if id then
+    sendCommand(Protocol.decoderMute(id, Select(tParams, "State") == "On"), HIGH)
+  end
+end
+
+function EC.Decoder_Resolution(tParams)
+  local _, id = endpointParam(tParams, "Decoder", DEC)
+  local resolution = Select(tParams, "Resolution")
+  for code, name in ipairs(Protocol.RESOLUTIONS) do
+    if id and name == resolution then
+      sendCommand(Protocol.decoderResolution(id, code - 1))
+      return
+    end
+  end
+end
+
+function EC.Decoder_Mode(tParams)
+  local _, id = endpointParam(tParams, "Decoder", DEC)
+  if id then
+    local videoWall = Select(tParams, "Mode") == "Video Wall"
+    sendCommand(Protocol.decoderMode(id, videoWall)):next(function()
+      -- Room selections leave video-wall decoders alone; that must hold before the next poll.
+      system:noteMode(id, videoWall and "VW" or "MX")
+    end)
+  end
+end
+
+function EC.Decoder_On_Screen_ID(tParams)
+  local _, id = endpointParam(tParams, "Decoder", DEC)
+  if id then
+    sendCommand(Protocol.decoderOsd(id, Select(tParams, "State") == "On"))
+  end
+end
+
+function EC.Display_Power(tParams)
+  local _, id = endpointParam(tParams, "Decoder", DEC)
+  if id then
+    local frame = Select(tParams, "State") == "Off" and CEC_DISPLAY_OFF or CEC_DISPLAY_ON
+    sendCommand(Protocol.cecSend(DEC, id, frame), HIGH)
+  end
+end
+
+function EC.Send_CEC(tParams)
+  local kind, id = endpointParam(tParams, "Endpoint")
+  local bytes = Protocol.fromHex(Select(tParams, "Hex Bytes"))
+  if not kind then
+    return
+  elseif not bytes then
+    log:warn("Send CEC: '%s' is not hex", tostring(Select(tParams, "Hex Bytes")))
+    return
+  end
+  sendCommand(Protocol.cecSend(kind, id, Protocol.toHexBytes(bytes)), HIGH)
+end
+
+function EC.Send_IR(tParams)
+  local kind, id = endpointParam(tParams, "Endpoint")
+  local words, err = Protocol.normalizePronto(Select(tParams, "Pronto Code"))
+  if not kind then
+    return
+  elseif not words then
+    log:warn("Send IR: %s", err)
+    return
+  end
+  sendCommand(Protocol.irSend(kind, id, words), HIGH)
+end
+
+function EC.Send_Serial(tParams)
+  local kind, id = endpointParam(tParams, "Endpoint")
+  if not kind then
+    return
+  end
+  local text = Select(tParams, "Data") or ""
+  local bytes = Select(tParams, "Format") == "Hex" and Protocol.fromHex(text) or Protocol.unescape(text)
+  if not bytes or bytes == "" then
+    log:warn("Send Serial: nothing to send from '%s'", text)
+    return
+  end
+  local binding = bindings:getDynamicBinding(constants.NS_SERIAL, System.key(kind, id))
+  local port = binding and serialPorts[binding.bindingId]
+  if port then
+    port:send(bytes)
+  else
+    for _, command in ipairs(Protocol.sendGuestHex(kind, id, bytes)) do
+      sendCommand(command, HIGH)
+    end
+  end
+end
+
+function EC.Set_Relay(tParams)
+  local kind, id = endpointParam(tParams, "Endpoint")
+  local relay = tointeger(Select(tParams, "Relay"))
+  if kind and relay then
+    sendCommand(Protocol.relay(kind, id, relay, Select(tParams, "State") == "Closed"))
+  end
+end
+
+function EC.Set_IO_Output(tParams)
+  local kind, id = endpointParam(tParams, "Endpoint")
+  local pin = tointeger(Select(tParams, "IO"))
+  if kind and pin then
+    sendCommand(Protocol.ioOutput(kind, id, pin, Select(tParams, "Level") == "High"))
+  end
+end
+
+function EC.Set_Controller_GPIO(tParams)
+  local gpio = tointeger(Select(tParams, "GPIO"))
+  if gpio then
+    sendCommand(Protocol.gpioLevel(gpio, Select(tParams, "Level") == "High"))
+  end
+end
+
+function EC.Identify_Endpoint(tParams)
+  local kind, id = endpointParam(tParams, "Endpoint")
+  if kind then
+    sendCommand(Protocol.identify(kind, id))
+  end
+end
+
+function EC.Reboot_Endpoint(tParams)
+  local kind, id = endpointParam(tParams, "Endpoint")
+  if not kind then
+    return
+  end
+  sendCommand(Protocol.reboot(kind, id)):next(function()
+    log:info(
+      "Rebooting %s; holding back its offline events for %d minutes",
+      endpointLabel(kind, id),
+      REBOOT_GRACE_S / 60
+    )
+    quietUntil[System.key(kind, id)] = os.time() + REBOOT_GRACE_S
+  end)
+end
+
+function EC.Copy_EDID(tParams)
+  local _, encoder = endpointParam(tParams, "Encoder", ENC)
+  local _, decoder = endpointParam(tParams, "Decoder", DEC)
+  if encoder and decoder then
+    sendCommand(Protocol.edidCopy(encoder, decoder))
+  end
+end
+
+function EC.Encoder_Audio_Input(tParams)
+  local _, id = endpointParam(tParams, "Encoder", ENC)
+  if id then
+    sendCommand(Protocol.encoderAudioInput(id, Select(tParams, "Input") == "Analog"))
+  end
+end
+
+function EC.Apply_Video_Wall_Preset(tParams)
+  local wall, preset = tointeger(Select(tParams, "Wall")), tointeger(Select(tParams, "Preset"))
+  if wall and preset then
+    sendCommand(Protocol.applyWallPreset(wall, preset))
+  end
+end
+
+function EC.Save_Routing_Preset(tParams)
+  local preset = tointeger(Select(tParams, "Preset"))
+  if not preset then
+    return
+  end
+  local routes = {}
+  for _, endpoint in ipairs(system:list(DEC)) do
+    routes[tostring(endpoint.id)] = { video = endpoint.source, audio = endpoint.audioSource }
+  end
+  local presets = persist:get(constants.PRESETS_PERSIST_KEY, {}) or {}
+  presets[tostring(preset)] = routes
+  persist:set(constants.PRESETS_PERSIST_KEY, presets)
+  log:info("Saved routing preset %d (%d decoders)", preset, TableLength(routes))
+end
+
+function EC.Recall_Routing_Preset(tParams)
+  local preset = tointeger(Select(tParams, "Preset"))
+  local routes = preset and Select(persist:get(constants.PRESETS_PERSIST_KEY, {}), tostring(preset))
+  if not routes then
+    log:warn("Routing preset %s has not been saved", tostring(preset))
+    return
+  end
+  for decoder, route in pairs(routes) do
+    local id = tointeger(decoder)
+    if id and route.video then
+      routeSignal(id, route.video, Protocol.Signal.VIDEO)
+    end
+    if id and route.audio then
+      routeSignal(id, route.audio, Protocol.Signal.AUDIO)
+    end
+  end
+end
+
+function EC.Send_Raw_Command(tParams)
+  local command = tostring(Select(tParams, "Command") or ""):gsub("[\r\n]", "")
+  if command == "" then
+    return
+  end
+  if Protocol.isDenied(command) then
+    log:warn("Refusing '%s': it resets, re-addresses, or disconnects the system", command)
+    return
+  end
+  controller:request(command, { priority = NORMAL }):next(function(lines)
+    log:print("%s ->\n%s", command, table.concat(lines, "\n"))
+  end, function(err)
+    log:print("%s -> [ERROR] %s", command, err)
+  end)
+end
+
+function EC.Refresh_Status(_tParams)
+  log:info("Refreshing status")
+  poll()
+  requestAllDetails()
+end
+
+function EC.Reconnect(_tParams)
+  log:info("Reconnect requested")
+  restartController()
+end
+
+function EC.Print_Endpoint_Report(_tParams)
+  local now = os.time()
+  local lines = {
+    string.format(
+      "ToVi controller %s, firmware %s, %s",
+      tostring(system.hostname or "?"),
+      tostring(system.firmware or "?"),
+      wasConnected and "connected" or "not connected"
+    ),
+  }
+  for _, kind in ipairs({ ENC, DEC }) do
+    for _, endpoint in ipairs(system:list(kind)) do
+      local state = endpoint.online and "online"
+        or string.format("OFFLINE %d min", System.offlineMinutes(endpoint, now))
+      local extra
+      if kind == ENC then
+        extra = "signal " .. (endpoint.signal and "yes" or "no")
+      else
+        extra = string.format(
+          "display %s, video from %s, audio from %s, mode %s",
+          endpoint.hdmi and "yes" or "no",
+          tostring(endpoint.source or "?"),
+          tostring(endpoint.audioSource or "?"),
+          tostring(endpoint.mode or "?")
+        )
+      end
+      lines[#lines + 1] = string.format(
+        "  %-40s %-14s %-15s %-10s %s%s",
+        endpointChoice(endpoint),
+        tostring(endpoint.type or "?"),
+        tostring(endpoint.ip or "?"),
+        tostring(endpoint.version or "?"),
+        state .. ", " .. extra,
+        endpoint.present and "" or " (missing from the controller)"
+      )
+    end
+  end
+  -- Endpoint names come from the controller and may contain "%".
+  log:print("%s", table.concat(lines, "\n"))
+end
+
+function EC.Remove_Missing_Endpoints(tParams)
+  if Select(tParams, "Are You Sure?") ~= "Yes" then
+    return
+  end
+  persist:defer(function()
+    for _, kind in ipairs({ ENC, DEC }) do
+      for _, endpoint in ipairs(system:list(kind)) do
+        if not endpoint.present then
+          log:info("Removing %s", endpointLabel(kind, endpoint.id))
+          detachEndpointBindings(kind, endpoint.id)
+          unregisterEndpointProgramming(kind, endpoint.id)
+          system:remove(kind, endpoint.id)
+        end
+      end
+    end
+  end)
+  persist:flush()
+  updateSummary()
+end
+
+function EC.Reset_Driver(tParams)
+  if Select(tParams, "Are You Sure?") ~= "Yes" then
+    return
+  end
+  log:print("Resetting driver")
+  controller:stop()
+  for _, emitter in pairs(irEmitters) do
+    emitter:stop()
+  end
+  for _, port in pairs(serialPorts) do
+    port:stop()
+  end
+  irEmitters, serialPorts = {}, {}
+  CancelTimer("Registration")
+  registrationQueue, registrationQueued = {}, {}
+  bindings:reset()
+  values:reset()
+  events:reset()
+  conditionals:reset()
+  system:reset()
+  persist:delete(constants.PRESETS_PERSIST_KEY)
+  reportedRoutes, outputTurnedOff, quietUntil, detailSweep = {}, {}, {}, {}
+  anyOffline = false
+  values:update("Controller Online", false, "BOOL")
+  values:update("Offline Endpoints", 0, "NUMBER")
+  UpdateProperty("Endpoints", "--")
+  setStatus("Reset - Reconnecting...")
+  restartController()
+end
+
+--#ifndef DRIVERCENTRAL
+function EC.Update_Drivers(_tParams)
+  log:trace("EC.Update_Drivers()")
+  log:print("Updating drivers")
+  UpdateDrivers(true)
+end
+--#endif

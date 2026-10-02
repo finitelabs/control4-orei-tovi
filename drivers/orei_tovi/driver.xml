@@ -1,0 +1,812 @@
+<devicedata>
+  <name>OREI ToVi Matrix</name>
+  <version/>
+  <manufacturer>Finite Labs</manufacturer>
+  <model>ToVi X4UH-CB</model>
+  <creator>Derek Miller</creator>
+  <small image_source="c4z">icons/device_sm.png</small>
+  <large image_source="c4z">icons/device_lg.png</large>
+  <control>lua_gen</control>
+  <controlmethod>ip</controlmethod>
+  <driver>DriverWorks</driver>
+  <copyright>Copyright 2026 Finite Labs, LLC. All rights reserved.</copyright>
+  <created>10/02/2026 12:00:00 PM</created>
+  <modified/>
+  <minimum_os_version>3.3.0</minimum_os_version>
+  <composer_categories>
+    <category>Audio/Video</category>
+  </composer_categories>
+  <!--
+    One driver for the whole ToVi system. The AV switch proxy routes video and
+    audio between encoders (connections 1000 + id - 1) and decoders (2000 + id - 1);
+    the connection id is the OREI endpoint id, so no mapping table is needed. Per
+    endpoint, the driver adds dynamic IR_OUT and RS_232 provider bindings for
+    ordinary IR and serial device drivers, plus health variables, events, and
+    conditionals, as each endpoint is discovered.
+  -->
+  <conditionals>
+    <conditional>
+      <id>1</id>
+      <name>CONTROLLER_CONNECTED</name>
+      <type>BOOL</type>
+      <condition_statement>Controller connection</condition_statement>
+      <description>NAME controller is STRING</description>
+      <true_text>Connected</true_text>
+      <false_text>Disconnected</false_text>
+    </conditional>
+  </conditionals>
+  <events>
+    <event>
+      <id>1</id>
+      <name>Controller Connected</name>
+      <description>When NAME connects to the ToVi controller</description>
+    </event>
+    <event>
+      <id>2</id>
+      <name>Controller Disconnected</name>
+      <description>When NAME loses its connection to the ToVi controller</description>
+    </event>
+    <event>
+      <id>3</id>
+      <name>Any Endpoint Offline</name>
+      <description>When any NAME encoder or decoder goes offline</description>
+    </event>
+    <event>
+      <id>4</id>
+      <name>All Endpoints Online</name>
+      <description>When every NAME encoder and decoder is back online</description>
+    </event>
+  </events>
+  <config>
+    <script file="driver.lua" jit="1"/>
+    <documentation file="www/documentation/index.html"/>
+    <power_management_method>AlwaysOn</power_management_method>
+    <power_command_delay>0</power_command_delay>
+    <power_delay>0</power_delay>
+    <power_command_needed>False</power_command_needed>
+    <serialsettings>57600 8 none 1 none 232</serialsettings>
+    <properties>
+      <property>
+        <name>Cloud</name>
+        <type>LABEL</type>
+        <default>Cloud Settings</default>
+      </property>
+      <!-- #ifdef DRIVERCENTRAL -->
+      <property>
+        <name>Cloud Status</name>
+        <default/>
+        <type>STRING</type>
+        <readonly>true</readonly>
+      </property>
+      <!-- #endif -->
+      <property>
+        <name>Automatic Updates</name>
+        <type>LIST</type>
+        <items>
+          <item>Off</item>
+          <item>On</item>
+        </items>
+        <default>On</default>
+      </property>
+      <!-- #ifndef DRIVERCENTRAL -->
+      <property>
+        <name>Update Channel</name>
+        <type>LIST</type>
+        <default>Production</default>
+        <items>
+          <item>Production</item>
+          <item>Prerelease</item>
+        </items>
+      </property>
+      <!-- #endif -->
+      <property>
+        <name>Driver</name>
+        <type>LABEL</type>
+        <default>Driver Settings</default>
+      </property>
+      <property>
+        <name>Driver Status</name>
+        <type>STRING</type>
+        <default/>
+        <readonly>true</readonly>
+      </property>
+      <property>
+        <name>Driver Version</name>
+        <type>STRING</type>
+        <default/>
+        <readonly>true</readonly>
+      </property>
+      <property>
+        <name>Log Level</name>
+        <type>LIST</type>
+        <default>3 - Info</default>
+        <items>
+          <item>0 - Fatal</item>
+          <item>1 - Error</item>
+          <item>2 - Warning</item>
+          <item>3 - Info</item>
+          <item>4 - Debug</item>
+          <item>5 - Trace</item>
+          <item>6 - Ultra</item>
+        </items>
+      </property>
+      <property>
+        <name>Log Mode</name>
+        <type>LIST</type>
+        <default>Off</default>
+        <items>
+          <item>Off</item>
+          <item>Print</item>
+          <item>Log</item>
+          <item>Print and Log</item>
+        </items>
+      </property>
+      <property>
+        <name>Controller</name>
+        <type>LABEL</type>
+        <default>Controller Settings</default>
+      </property>
+      <property>
+        <name>Control Method</name>
+        <type>LIST</type>
+        <items>
+          <item>Network</item>
+          <item>Serial</item>
+        </items>
+        <default>Network</default>
+        <description>How the driver reaches the X4UH-CB controller: Telnet over the network, or the controller's rear RS-232 port through a Control4 serial port bound to the Controller RS-232 connection.</description>
+      </property>
+      <property>
+        <name>IP Address</name>
+        <type>STRING</type>
+        <default/>
+        <description>IP address of the X4UH-CB controller's control LAN (02_CTRL) port.</description>
+      </property>
+      <property>
+        <name>Port</name>
+        <type>RANGED_INTEGER</type>
+        <minimum>1</minimum>
+        <maximum>65535</maximum>
+        <default>23</default>
+        <description>The controller's Telnet port.</description>
+      </property>
+      <property>
+        <name>Controller Firmware</name>
+        <type>STRING</type>
+        <default>--</default>
+        <readonly>true</readonly>
+      </property>
+      <property>
+        <name>Endpoints</name>
+        <type>STRING</type>
+        <default>--</default>
+        <readonly>true</readonly>
+        <description>Encoders and decoders registered on the controller, and how many are offline.</description>
+      </property>
+      <property>
+        <name>Routing</name>
+        <type>LABEL</type>
+        <default>Routing Settings</default>
+      </property>
+      <property>
+        <name>Audio Follows Video</name>
+        <type>LIST</type>
+        <items>
+          <item>Yes</item>
+          <item>No</item>
+        </items>
+        <default>Yes</default>
+        <description>When a room selects a video source, also route that encoder's audio to the decoder.</description>
+      </property>
+      <property>
+        <name>USB Follows Video</name>
+        <type>LIST</type>
+        <items>
+          <item>No</item>
+          <item>Yes</item>
+        </items>
+        <default>No</default>
+        <description>When a room selects a video source, also route USB (KVM) between the decoder and that encoder.</description>
+      </property>
+      <property>
+        <name>IR Follows Video</name>
+        <type>LIST</type>
+        <items>
+          <item>No</item>
+          <item>Yes</item>
+        </items>
+        <default>No</default>
+        <description>When a room selects a video source, also extend IR between the decoder and that encoder.</description>
+      </property>
+      <property>
+        <name>RS-232 Follows Video</name>
+        <type>LIST</type>
+        <items>
+          <item>No</item>
+          <item>Yes</item>
+        </items>
+        <default>No</default>
+        <description>When a room selects a video source, also extend RS-232 between the decoder and that encoder.</description>
+      </property>
+      <property>
+        <name>CEC Follows Video</name>
+        <type>LIST</type>
+        <items>
+          <item>No</item>
+          <item>Yes</item>
+        </items>
+        <default>No</default>
+        <description>When a room selects a video source, also extend CEC between the decoder and that encoder.</description>
+      </property>
+      <property>
+        <name>Room Off Action</name>
+        <type>LIST</type>
+        <items>
+          <item>Turn Off Decoder Output</item>
+          <item>Disconnect Source</item>
+          <item>Leave Connected</item>
+        </items>
+        <default>Turn Off Decoder Output</default>
+        <description>What happens to a decoder when the room using it turns off.</description>
+      </property>
+      <property>
+        <name>Monitoring</name>
+        <type>LABEL</type>
+        <default>Monitoring Settings</default>
+      </property>
+      <property>
+        <name>Poll Interval (Seconds)</name>
+        <type>RANGED_INTEGER</type>
+        <minimum>5</minimum>
+        <maximum>300</maximum>
+        <default>10</default>
+        <description>How often the driver reads the system status for routes and endpoint health.</description>
+      </property>
+      <property>
+        <name>Offline Alert (Minutes)</name>
+        <type>RANGED_INTEGER</type>
+        <minimum>1</minimum>
+        <maximum>1440</maximum>
+        <default>5</default>
+        <description>How long an endpoint must stay offline before its Offline Alert event fires.</description>
+      </property>
+      <property>
+        <name>Offline Alert Repeat (Minutes)</name>
+        <type>RANGED_INTEGER</type>
+        <minimum>0</minimum>
+        <maximum>1440</maximum>
+        <default>0</default>
+        <description>Fire the Offline Alert event again at this interval while the endpoint stays offline. 0 fires it once per outage.</description>
+      </property>
+      <property>
+        <name>Pass-Through</name>
+        <type>LABEL</type>
+        <default>Pass-Through Settings</default>
+      </property>
+      <property>
+        <name>Serial Pass-Through</name>
+        <type>LIST</type>
+        <items>
+          <item>Send Only</item>
+          <item>Two-Way</item>
+        </items>
+        <default>Send Only</default>
+        <description>Two-Way opens an extra Telnet session per bound RS-232 connection so replies reach the device driver. Network control only.</description>
+      </property>
+      <property>
+        <name>Honor IR Repeat Count</name>
+        <type>LIST</type>
+        <items>
+          <item>Yes</item>
+          <item>No</item>
+        </items>
+        <default>Yes</default>
+        <description>Send each IR code as many times as the device driver's repeat count asks. Set to No if codes register twice.</description>
+      </property>
+    </properties>
+    <actions>
+      <!-- #ifndef DRIVERCENTRAL -->
+      <action>
+        <name>Update Drivers</name>
+        <command>Update_Drivers</command>
+      </action>
+      <!-- #endif -->
+      <action>
+        <name>Reconnect</name>
+        <command>Reconnect</command>
+      </action>
+      <action>
+        <name>Refresh Status</name>
+        <command>Refresh_Status</command>
+      </action>
+      <action>
+        <name>Print Endpoint Report</name>
+        <command>Print_Endpoint_Report</command>
+      </action>
+      <action>
+        <name>Remove Missing Endpoints</name>
+        <command>Remove_Missing_Endpoints</command>
+        <params>
+          <param>
+            <name>Are You Sure?</name>
+            <type>LIST</type>
+            <items>
+              <item>No</item>
+              <item>Yes</item>
+            </items>
+          </param>
+        </params>
+      </action>
+      <action>
+        <name>Reset Driver</name>
+        <command>Reset_Driver</command>
+        <params>
+          <param>
+            <name>Are You Sure?</name>
+            <type>LIST</type>
+            <items>
+              <item>No</item>
+              <item>Yes</item>
+            </items>
+          </param>
+        </params>
+      </action>
+    </actions>
+    <commands>
+      <command>
+        <name>Route</name>
+        <description>Route PARAM2 to PARAM1 (PARAM3) on NAME</description>
+        <params>
+          <param>
+            <name>Decoder</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>Encoder</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>Signal</name>
+            <type>LIST</type>
+            <items>
+              <item>Video and Audio</item>
+              <item>Video</item>
+              <item>Audio</item>
+              <item>All Signals</item>
+              <item>USB</item>
+              <item>IR</item>
+              <item>RS-232</item>
+              <item>CEC</item>
+            </items>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Decoder Output</name>
+        <description>Turn NAME PARAM1 output PARAM2</description>
+        <params>
+          <param>
+            <name>Decoder</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>State</name>
+            <type>LIST</type>
+            <items>
+              <item>On</item>
+              <item>Off</item>
+            </items>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Decoder Mute</name>
+        <description>Set NAME PARAM1 mute PARAM2</description>
+        <params>
+          <param>
+            <name>Decoder</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>State</name>
+            <type>LIST</type>
+            <items>
+              <item>On</item>
+              <item>Off</item>
+            </items>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Decoder Resolution</name>
+        <description>Set NAME PARAM1 resolution to PARAM2</description>
+        <params>
+          <param>
+            <name>Decoder</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>Resolution</name>
+            <type>LIST</type>
+            <items>
+              <item>Bypass</item>
+              <item>1080p50</item>
+              <item>1080p60</item>
+              <item>720p50</item>
+              <item>720p60</item>
+              <item>2160p24</item>
+              <item>2160p30</item>
+              <item>2160p50</item>
+              <item>2160p60</item>
+              <item>1280x1024</item>
+              <item>1360x768</item>
+              <item>1440x900</item>
+              <item>1680x1050</item>
+              <item>1920x1200</item>
+            </items>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Decoder Mode</name>
+        <description>Set NAME PARAM1 to PARAM2 mode</description>
+        <params>
+          <param>
+            <name>Decoder</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>Mode</name>
+            <type>LIST</type>
+            <items>
+              <item>Matrix</item>
+              <item>Video Wall</item>
+            </items>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Decoder On Screen ID</name>
+        <description>Turn NAME PARAM1 on-screen ID PARAM2</description>
+        <params>
+          <param>
+            <name>Decoder</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>State</name>
+            <type>LIST</type>
+            <items>
+              <item>On</item>
+              <item>Off</item>
+            </items>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Display Power</name>
+        <description>Turn the display on NAME PARAM1 PARAM2 (CEC)</description>
+        <params>
+          <param>
+            <name>Decoder</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>State</name>
+            <type>LIST</type>
+            <items>
+              <item>On</item>
+              <item>Off</item>
+            </items>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Send CEC</name>
+        <description>Send CEC PARAM2 from NAME PARAM1</description>
+        <params>
+          <param>
+            <name>Endpoint</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>Hex Bytes</name>
+            <type>STRING</type>
+            <default>40 04</default>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Send IR</name>
+        <description>Send an IR code from NAME PARAM1</description>
+        <params>
+          <param>
+            <name>Endpoint</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>Pronto Code</name>
+            <type>STRING</type>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Send Serial</name>
+        <description>Send PARAM3 (PARAM2) out of NAME PARAM1 RS-232</description>
+        <params>
+          <param>
+            <name>Endpoint</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>Format</name>
+            <type>LIST</type>
+            <items>
+              <item>Text</item>
+              <item>Hex</item>
+            </items>
+          </param>
+          <param>
+            <name>Data</name>
+            <type>STRING</type>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Set Relay</name>
+        <description>Set NAME PARAM1 relay PARAM2 PARAM3</description>
+        <params>
+          <param>
+            <name>Endpoint</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>Relay</name>
+            <type>LIST</type>
+            <items>
+              <item>1</item>
+              <item>2</item>
+            </items>
+          </param>
+          <param>
+            <name>State</name>
+            <type>LIST</type>
+            <items>
+              <item>Open</item>
+              <item>Closed</item>
+            </items>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Set IO Output</name>
+        <description>Set NAME PARAM1 IO PARAM2 PARAM3</description>
+        <params>
+          <param>
+            <name>Endpoint</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>IO</name>
+            <type>LIST</type>
+            <items>
+              <item>1</item>
+              <item>2</item>
+            </items>
+          </param>
+          <param>
+            <name>Level</name>
+            <type>LIST</type>
+            <items>
+              <item>Low</item>
+              <item>High</item>
+            </items>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Set Controller GPIO</name>
+        <description>Set NAME controller GPIO PARAM1 PARAM2</description>
+        <params>
+          <param>
+            <name>GPIO</name>
+            <type>LIST</type>
+            <items>
+              <item>1</item>
+              <item>2</item>
+              <item>3</item>
+              <item>4</item>
+            </items>
+          </param>
+          <param>
+            <name>Level</name>
+            <type>LIST</type>
+            <items>
+              <item>Low</item>
+              <item>High</item>
+            </items>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Identify Endpoint</name>
+        <description>Flash the LED on NAME PARAM1 for 90 seconds</description>
+        <params>
+          <param>
+            <name>Endpoint</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Reboot Endpoint</name>
+        <description>Reboot NAME PARAM1</description>
+        <params>
+          <param>
+            <name>Endpoint</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Copy EDID</name>
+        <description>Copy the display EDID from NAME PARAM2 to PARAM1</description>
+        <params>
+          <param>
+            <name>Encoder</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>Decoder</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Encoder Audio Input</name>
+        <description>Set NAME PARAM1 audio input to PARAM2</description>
+        <params>
+          <param>
+            <name>Encoder</name>
+            <type>DYNAMIC_LIST</type>
+          </param>
+          <param>
+            <name>Input</name>
+            <type>LIST</type>
+            <items>
+              <item>HDMI</item>
+              <item>Analog</item>
+            </items>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Apply Video Wall Preset</name>
+        <description>Apply NAME video wall PARAM1 preset PARAM2</description>
+        <params>
+          <param>
+            <name>Wall</name>
+            <type>RANGED_INTEGER</type>
+            <minimum>1</minimum>
+            <maximum>9</maximum>
+          </param>
+          <param>
+            <name>Preset</name>
+            <type>RANGED_INTEGER</type>
+            <minimum>1</minimum>
+            <maximum>9</maximum>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Save Routing Preset</name>
+        <description>Save NAME video and audio routes as preset PARAM1</description>
+        <params>
+          <param>
+            <name>Preset</name>
+            <type>RANGED_INTEGER</type>
+            <minimum>1</minimum>
+            <maximum>99</maximum>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Recall Routing Preset</name>
+        <description>Recall NAME routing preset PARAM1</description>
+        <params>
+          <param>
+            <name>Preset</name>
+            <type>RANGED_INTEGER</type>
+            <minimum>1</minimum>
+            <maximum>99</maximum>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Send Raw Command</name>
+        <description>Send PARAM1 to NAME</description>
+        <params>
+          <param>
+            <name>Command</name>
+            <type>STRING</type>
+          </param>
+        </params>
+      </command>
+      <command>
+        <name>Refresh Status</name>
+        <description>Refresh NAME status now</description>
+      </command>
+      <command>
+        <name>Reconnect</name>
+        <description>Reconnect NAME to the controller</description>
+      </command>
+      <command>
+        <name>Print Endpoint Report</name>
+        <description>Print the NAME endpoint report to the Lua output</description>
+      </command>
+    </commands>
+  </config>
+  <capabilities>
+    <can_switch>True</can_switch>
+    <can_switch_separately>True</can_switch_separately>
+    <requires_separate_switching>True</requires_separate_switching>
+    <has_discrete_input_select>True</has_discrete_input_select>
+    <has_toad_input_select>False</has_toad_input_select>
+    <can_upclass>False</can_upclass>
+    <can_downclass>False</can_downclass>
+    <video_consumer_count>64</video_consumer_count>
+    <video_provider_count>64</video_provider_count>
+    <audio_consumer_count>0</audio_consumer_count>
+    <audio_provider_count>0</audio_provider_count>
+    <has_discrete_volume_control>False</has_discrete_volume_control>
+    <has_up_down_volume_control>False</has_up_down_volume_control>
+    <has_discrete_mute_control>False</has_discrete_mute_control>
+    <has_toggle_mute_control>False</has_toggle_mute_control>
+    <has_discrete_bass_control>False</has_discrete_bass_control>
+    <has_up_down_bass_control>False</has_up_down_bass_control>
+    <has_discrete_treble_control>False</has_discrete_treble_control>
+    <has_up_down_treble_control>False</has_up_down_treble_control>
+    <has_discrete_balance_control>False</has_discrete_balance_control>
+    <has_up_down_balance_control>False</has_up_down_balance_control>
+    <has_discrete_loudness_control>False</has_discrete_loudness_control>
+    <has_toggle_loudness_control>False</has_toggle_loudness_control>
+    <has_audio_sense_control>False</has_audio_sense_control>
+    <has_video_sense_control>False</has_video_sense_control>
+  </capabilities>
+  <proxies qty="1">
+    <proxy proxybindingid="5001" primary="True" name="OREI ToVi Matrix">avswitch</proxy>
+  </proxies>
+  <connections>
+    <connection>
+      <id>5001</id>
+      <facing>6</facing>
+      <connectionname>AV Switch</connectionname>
+      <type>2</type>
+      <consumer>False</consumer>
+      <audiosource>False</audiosource>
+      <videosource>False</videosource>
+      <linelevel>False</linelevel>
+      <classes>
+        <class>
+          <classname>AVSWITCH</classname>
+        </class>
+      </classes>
+    </connection>
+    <connection>
+      <id>1</id>
+      <facing>6</facing>
+      <connectionname>Controller RS-232</connectionname>
+      <type>1</type>
+      <consumer>True</consumer>
+      <audiosource>False</audiosource>
+      <videosource>False</videosource>
+      <linelevel>True</linelevel>
+      <classes>
+        <class>
+          <classname>RS_232</classname>
+        </class>
+      </classes>
+    </connection>
+    <!-- #embed generated/connections.xml -->
+  </connections>
+</devicedata>

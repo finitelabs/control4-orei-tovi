@@ -1,0 +1,26 @@
+================================================================
+              X4UH-CB Status Info
+              FW Version: 1.10.03(L)
+
+Power	IR	Baud
+On 	On 	57600 
+
+ENC     Type            EDID    IP               NET/Sig
+002     X4UH-UC-ETX     DF000   169.254.010.002  On /Off
+004     X4UH-UC-ETX     DF000   169.254.010.004  On /Off
+
+DEC     Type            From    IP               NET/HDMI  Res  Mode
+003     X4UH-KVM-ERX    001     169.254.020.003  On /On    00   MX
+005     X4UH-KVM-ERX    001     169.254.020.005  On /Off   00   MX
+
+LAN     DHCP    IP              Gateway         SubnetMask
+01_POE  Off     169.254.008.100 169.254.008.001 255.255.000.000
+02_CTRL On      192.168.006.100 192.168.006.001 255.255.255.000
+        (static:192.168.006.100 192.168.006.001 255.255.255.000)
+
+Telnet  SSH     HTTPS   LAN01 MAC           LAN02 MAC
+0023    Off     Off     6C:DF:FB:00:CD:C6   6C:DF:FB:00:CD:F8
+
+Domain Name
+controller.local
+================================================================

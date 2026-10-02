@@ -1,0 +1,605 @@
+<!-- Copyright 2026 Finite Labs, LLC. All rights reserved. -->
+
+<img alt="OREI ToVi Matrix" src="./images/header.png" width="500"/>
+
+______________________________________________________________________
+
+# <span style="color:#D03B34">Overview</span>
+
+> DISCLAIMER: This software is neither affiliated with nor endorsed by either
+> Control4 or OREI.
+
+Integrate an [OREI ToVi](https://www.orei.com) AV-over-IP system (X4UH series)
+into Control4. One driver talks to the X4UH-CB controller, over the network or
+its RS-232 port, and turns the whole system into a Control4 matrix switch: each
+encoder is a source input and each decoder an output, so rooms switch sources
+the way they would on any Control4 matrix.
+
+The same driver gives every encoder and decoder its own IR and RS-232
+connections. Bind an IR or serial TV, projector, or Apple TV driver to them and
+the driver sends that device's codes out of the endpoint's IR emitter port or
+RS-232 port. It also watches every endpoint's health and exposes it to
+programming, so you can, for example, power-cycle a decoder's PoE switch port
+when it has been offline for five minutes.
+
+# <span style="color:#D03B34">Index</span>
+
+<div style="font-size: small">
+
+- [System Requirements](#system-requirements)
+- [Features](#features)
+- [Compatibility](#compatibility)
+- [Installer Setup](#installer-setup)
+  - [Driver Installation](#driver-installation)
+  - [Connecting to the Controller](#connecting-to-the-controller)
+  - [Rooms and Sources](#rooms-and-sources)
+  - [IR and RS-232 Pass-Through](#ir-and-rs-232-pass-through)
+  - [Driver Setup](#driver-setup)
+    - [Driver Properties](#driver-properties)
+      - [Cloud Settings](#cloud-settings)
+      - [Driver Settings](#driver-settings)
+      - [Controller Settings](#controller-settings)
+      - [Routing Settings](#routing-settings)
+      - [Monitoring Settings](#monitoring-settings)
+      - [Pass-Through Settings](#pass-through-settings)
+    - [Driver Actions](#driver-actions)
+  - [Connections](#connections)
+- [Programming](#programming)
+  - [Variables](#variables)
+  - [Events](#events)
+  - [Conditionals](#conditionals)
+  - [Commands](#commands)
+  - [Example: Power-Cycling an Offline Decoder](#example-power-cycling-an-offline-decoder)
+- [Support](#support)
+- [Changelog](#changelog)
+
+</div>
+
+# <span style="color:#D03B34">System Requirements</span>
+
+- Control4 OS 3.3.0 or later
+- An OREI ToVi X4UH-CB controller with its encoders and decoders already added
+  to it (OREI's web interface or app)
+- Either network access from the Control4 controller to the X4UH-CB control LAN
+  port (`02_CTRL`) with Telnet enabled, or a Control4 RS-232 port wired to the
+  X4UH-CB rear RS-232 port
+
+# <span style="color:#D03B34">Features</span>
+
+- One driver for the whole system, with the control method (network or RS-232)
+  chosen in a property
+- Native Control4 matrix switching: encoders are source inputs and decoders are
+  outputs, so room source selection, room off, and the Connections tab work as
+  they do for any matrix
+- Separate video and audio switching, with properties to have audio, USB (KVM),
+  IR, RS-232, and CEC follow video
+- A choice of what room off does: turn the decoder's output off, disconnect the
+  source, or leave it connected
+- IR and RS-232 connections for every encoder and decoder, so IR and serial
+  device drivers control equipment through the endpoints, including IR hold
+  (volume ramping) and alternate toggle codes
+- Two-way RS-232 pass-through over the network, so serial device drivers receive
+  replies as well as send commands
+- Endpoint health monitoring: Online, Offline, and Offline Alert events per
+  endpoint, a configurable alert delay and repeat, and variables and
+  conditionals for online state, offline minutes, input signal, and display
+  connection
+- Programming commands for the rest of the system: routing any signal, decoder
+  output, mute, resolution, and mode, display power over CEC, raw CEC, IR, and
+  serial, relays, IO and GPIO outputs, endpoint identify and reboot, EDID copy,
+  video-wall presets, and routing presets saved in the driver
+- Route changes made outside Control4 (OREI's web interface, app, or front
+  panel) are picked up by the next status poll and shown in Control4
+
+# <span style="color:#D03B34">Compatibility</span>
+
+The driver is built for the OREI ToVi X4UH series, using the controller's
+documented Telnet and RS-232 command set (firmware 1.10.03):
+
+<div style="font-size: small">
+
+| Model        | Type                        |
+| ------------ | --------------------------- |
+| X4UH-CB      | ToVi controller             |
+| X4UH-UC-ETX  | ToVi encoder (transmitter)  |
+| X4UH-KVM-ERX | ToVi decoder (receiver/KVM) |
+
+</div>
+
+The driver's matrix connections cover encoder and decoder IDs 1 to 64. Endpoints
+with higher IDs still get IR, RS-232, and programming, but cannot be selected as
+room sources or outputs.
+
+If you have a ToVi model that works and is not listed, please
+[open an issue](https://github.com/finitelabs/control4-orei-tovi/issues/new) so
+it can be added.
+
+# <span style="color:#D03B34">Installer Setup</span>
+
+> ⚠️ Add a **_single_** driver per X4UH-CB controller. Do not add a driver per
+> encoder or decoder: every endpoint is part of the one driver.
+
+## Driver Installation
+
+Driver installation and setup are similar to most other IP-based drivers. Below
+is an outline of the basic steps for your convenience.
+
+1. Download the latest `control4-orei-tovi.zip` from
+   [Github](https://github.com/finitelabs/control4-orei-tovi/releases/latest).
+
+1. Extract and
+   [install](https://www.control4.com/help/c4/software/cpro/dealer-composer-help/content/composerpro_userguide/adding_drivers_manually.htm)
+   the `orei_tovi.c4z` file.
+
+1. Use the "Search" tab to find the "OREI ToVi Matrix" driver and add it to the
+   room where the equipment rack is.
+   <br><img alt="Search Drivers" src="./images/search-drivers.png" width="250"/>
+
+1. Connect the driver to the controller as described in
+   [Connecting to the Controller](#connecting-to-the-controller).
+
+## Connecting to the Controller
+
+**Over the network** (recommended):
+
+1. Give the X4UH-CB control LAN port (`02_CTRL`) a fixed address, either a DHCP
+   reservation or a static IP set in OREI's web interface.
+
+1. Leave [`Control Method`](#control-method--network--serial-) set to `Network`,
+   enter the address in [`IP Address`](#ip-address), and leave
+   [`Port`](#port--1---65535-default-23-) at `23` unless you have changed the
+   controller's Telnet port.
+
+**Over RS-232:**
+
+1. Wire a Control4 serial port to the X4UH-CB rear RS-232 port. The controller's
+   port runs at 57600 baud, 8 data bits, no parity, 1 stop bit.
+
+1. Set [`Control Method`](#control-method--network--serial-) to `Serial`.
+
+1. In the "Connections" tab, bind the driver's **Controller RS-232** connection
+   to the Control4 serial port.
+
+Within a few seconds [`Driver Status`](#driver-status-read-only) shows
+`Connected` and [`Endpoints`](#endpoints-read-only) shows how many encoders and
+decoders the controller reported. The driver then creates each endpoint's
+connections, variables, events, and conditionals. On a large system this runs in
+the background for up to half a minute, and the driver keeps working while it
+does. If the status does not reach `Connected`, set
+[`Log Mode`](#log-mode--off--print--log--print-and-log-) to `Print` and check
+the Lua output window.
+
+> **Note:** Over RS-232 the driver has a single session with the controller, so
+> RS-232 pass-through is send-only and the
+> [`Serial Pass-Through`](#serial-pass-through--send-only--two-way-) property is
+> hidden.
+
+## Rooms and Sources
+
+The driver's matrix connections are named after the OREI endpoint IDs: **Encoder
+3** is the encoder the controller lists as `ENC 003`, and **Decoder 5** is
+`DEC 005`. Check the IDs in OREI's web interface or with the
+[Print Endpoint Report](#print-endpoint-report) action, which also lists each
+endpoint's name.
+
+1. In the "Connections" tab, select the driver and open its "AV" connections.
+
+1. Bind each **Encoder** input to the source device plugged into that encoder,
+   such as an Apple TV or cable box.
+
+1. Bind each **Decoder** output to the display or AV receiver plugged into that
+   decoder.
+
+1. Refresh navigators. Rooms now list the sources they can reach, and selecting
+   one switches the decoder to that encoder.
+
+When a room is turned off, the decoder follows
+[`Room Off Action`](#room-off-action--turn-off-decoder-output--disconnect-source--leave-connected-).
+With the default, the decoder's HDMI output is turned off and comes back on the
+next time the room selects a source.
+
+## IR and RS-232 Pass-Through
+
+Every encoder and decoder has an **IR** connection (its IR emitter port) and an
+**RS-232** connection (its serial port), for example **Decoder 2 IR** and
+**Decoder 2 RS-232**. They appear once the driver has discovered the endpoint.
+
+- To control a TV or projector at a display, bind its IR or serial driver to the
+  decoder's **IR** or **RS-232** connection.
+- To control a source in the rack, such as an Apple TV with an IR driver, bind
+  its driver to the **IR** connection of the encoder it is plugged into.
+
+The device driver's IR codes, including hold-to-repeat and alternate toggle
+codes, are sent out of the endpoint's emitter port. A held button repeats the
+code until it is released, for up to 15 seconds.
+
+For serial, the driver applies the device driver's serial settings (baud rate,
+data bits, parity, and stop bits) to the endpoint's RS-232 port when you bind
+it. In the default `Send Only` mode, the device driver's commands go out of the
+port but replies from the device are not returned. Set
+[`Serial Pass-Through`](#serial-pass-through--send-only--two-way-) to `Two-Way`
+when a device driver needs replies, for example for feedback or power state.
+
+## Driver Setup
+
+### Driver Properties
+
+#### Cloud Settings
+
+##### Automatic Updates \[ Off | **_On_** \]
+
+Enables or disables automatic driver updates from GitHub releases.
+
+##### Update Channel \[ **_Production_** | Prerelease \]
+
+Sets the update channel considered during automatic updates from GitHub
+releases.
+
+#### Driver Settings
+
+##### Driver Status (read-only)
+
+Displays the current status of the driver, such as `Connected`,
+`Connected (2 offline)`, or the reason it is reconnecting.
+
+##### Driver Version (read-only)
+
+Displays the current version of the driver.
+
+##### Log Level \[ 0 - Fatal | 1 - Error | 2 - Warning | **_3 - Info_** | 4 - Debug | 5 - Trace | 6 - Ultra \]
+
+Sets the logging level. Default is `3 - Info`.
+
+##### Log Mode \[ **_Off_** | Print | Log | Print and Log \]
+
+Sets the logging mode. Default is `Off`.
+
+#### Controller Settings
+
+##### Control Method \[ **_Network_** | Serial \]
+
+Selects how the driver reaches the X4UH-CB controller: Telnet over the network,
+or the controller's rear RS-232 port through a Control4 serial port bound to the
+**Controller RS-232** connection. Default is `Network`.
+
+##### IP Address
+
+Shown only if [`Control Method`](#control-method--network--serial-) is set to
+`Network`. Sets the IP address of the X4UH-CB control LAN port (`02_CTRL`).
+
+##### Port \[ 1 - 65535, default: **_23_** \]
+
+Shown only if [`Control Method`](#control-method--network--serial-) is set to
+`Network`. Sets the controller's Telnet port.
+
+##### Controller Firmware (read-only)
+
+Displays the X4UH-CB firmware version the controller reports.
+
+##### Endpoints (read-only)
+
+Displays how many encoders and decoders are registered on the controller, and
+how many are offline.
+
+#### Routing Settings
+
+##### Audio Follows Video \[ **_Yes_** | No \]
+
+Routes the selected encoder's audio to the decoder too when a room selects a
+video source. Set to `No` when audio is switched separately. Default is `Yes`.
+
+##### USB Follows Video \[ **_No_** | Yes \]
+
+Routes USB (KVM) between the decoder and the selected encoder when a room
+selects a video source. Default is `No`.
+
+##### IR Follows Video \[ **_No_** | Yes \]
+
+Extends IR between the decoder and the selected encoder when a room selects a
+video source, so a remote pointed at the display reaches the source. Default is
+`No`.
+
+##### RS-232 Follows Video \[ **_No_** | Yes \]
+
+Extends RS-232 between the decoder and the selected encoder when a room selects
+a video source. Default is `No`.
+
+##### CEC Follows Video \[ **_No_** | Yes \]
+
+Extends CEC between the decoder and the selected encoder when a room selects a
+video source. Default is `No`.
+
+##### Room Off Action \[ **_Turn Off Decoder Output_** | Disconnect Source | Leave Connected \]
+
+Selects what happens to a decoder when the room using it turns off.
+`Turn Off Decoder Output` turns the decoder's HDMI output off until the room
+selects a source again, `Disconnect Source` routes the decoder to no encoder,
+and `Leave Connected` changes nothing. Default is `Turn Off Decoder Output`.
+
+#### Monitoring Settings
+
+##### Poll Interval (Seconds) \[ 5 - 300, default: **_10_** \]
+
+Sets how often the driver reads the system status, which picks up route changes
+made outside Control4 and endpoint health. An endpoint is reported offline after
+two polls in a row find it offline.
+
+##### Offline Alert (Minutes) \[ 1 - 1440, default: **_5_** \]
+
+Sets how long an endpoint must stay offline before its **Offline Alert** event
+fires.
+
+##### Offline Alert Repeat (Minutes) \[ 0 - 1440, default: **_0_** \]
+
+Fires the **Offline Alert** event again at this interval while the endpoint
+stays offline. `0` fires it once per outage.
+
+#### Pass-Through Settings
+
+##### Serial Pass-Through \[ **_Send Only_** | Two-Way \]
+
+Shown only if [`Control Method`](#control-method--network--serial-) is set to
+`Network`. Selects how RS-232 connections pass data. `Send Only` sends each
+device driver's commands out of the endpoint's port. `Two-Way` also returns what
+the device sends back: the driver opens one extra Telnet session to the
+controller for each bound RS-232 connection and holds it open in OREI's guest
+(pass-through) mode. Over RS-232 control the driver always sends only. Default
+is `Send Only`.
+
+> **Note:** OREI does not document how many Telnet sessions the X4UH-CB accepts
+> at once. If a two-way connection keeps retrying in the Lua output, use
+> `Send Only` for the connections that do not need replies.
+
+##### Honor IR Repeat Count \[ **_Yes_** | No \]
+
+Sends each IR code as many times as the device driver's repeat count asks, up to
+10\. Set to `No` if codes register twice. Default is `Yes`.
+
+### Driver Actions
+
+#### Update Drivers
+
+Trigger the driver to update from the latest release on GitHub, regardless of
+the current version.
+
+#### Reconnect
+
+Closes the session with the controller and connects again.
+
+#### Refresh Status
+
+Reads the system status and every endpoint's details now, instead of waiting for
+the next poll.
+
+#### Print Endpoint Report
+
+Prints every encoder and decoder to the Lua output window with its ID, name,
+model, address, firmware, online state, and, for decoders, what it is showing.
+
+#### Remove Missing Endpoints
+
+> ⚠️ Programming and bindings that use a removed endpoint are deleted with it.
+
+Removes every endpoint the controller no longer reports, with its connections,
+variables, events, and conditionals. Use it after taking an encoder or decoder
+out of the system. An endpoint that is only offline is still reported and is
+kept.
+
+**Parameters:**
+
+- **Are You Sure?** \[ **_No_** | Yes \] - Confirmation to remove the missing
+  endpoints.
+
+#### Reset Driver
+
+> ⚠️ This will remove every endpoint's connections, variables, events, and
+> conditionals, and delete any bindings and programming that use them.
+
+Forgets the whole system and the saved routing presets, then reconnects and
+discovers the endpoints from scratch.
+
+**Parameters:**
+
+- **Are You Sure?** \[ **_No_** | Yes \] - Confirmation to reset the driver.
+
+## Connections
+
+### AV Switch (provider)
+
+The matrix switch proxy that rooms use for source selection. It is created with
+the driver and needs no setup.
+
+### Encoder 1 to Encoder 64 (consumer)
+
+One per encoder ID. Bind each to the source device plugged into that encoder.
+
+### Decoder 1 to Decoder 64 (provider)
+
+One per decoder ID. Bind each to the display or receiver plugged into that
+decoder.
+
+### Controller RS-232 (consumer)
+
+Bind it to a Control4 serial port wired to the X4UH-CB rear RS-232 port when
+[`Control Method`](#control-method--network--serial-) is `Serial`.
+
+### Encoder / Decoder IR (provider, dynamic)
+
+One per discovered endpoint, of class `IR_OUT`, for example **Decoder 2 IR**.
+Bind IR device drivers to it. See
+[IR and RS-232 Pass-Through](#ir-and-rs-232-pass-through).
+
+### Encoder / Decoder RS-232 (provider, dynamic)
+
+One per discovered endpoint, of class `RS_232`, for example **Decoder 2
+RS-232**. Bind serial device drivers to it. See
+[IR and RS-232 Pass-Through](#ir-and-rs-232-pass-through).
+
+# <span style="color:#D03B34">Programming</span>
+
+The driver creates the per-endpoint variables, events, and conditionals below
+for every encoder and decoder it discovers. In the tables, `{N}` stands for the
+endpoint ID, so **Decoder {N} Offline Alert** is **Decoder 3 Offline Alert** for
+decoder 3.
+
+## Variables
+
+<div style="font-size: small">
+
+| Variable                        | Type    | Description                                                          |
+| ------------------------------- | ------- | -------------------------------------------------------------------- |
+| `Controller Online`             | Boolean | Whether the driver is connected to the X4UH-CB controller.           |
+| `Offline Endpoints`             | Number  | How many encoders and decoders are offline.                          |
+| `Encoder {N} Online`            | Boolean | Whether the encoder is online.                                       |
+| `Encoder {N} Offline Minutes`   | Number  | How long the encoder has been offline, in minutes; `0` while online. |
+| `Encoder {N} Signal`            | Boolean | Whether the encoder has an input signal from its source.             |
+| `Decoder {N} Online`            | Boolean | Whether the decoder is online.                                       |
+| `Decoder {N} Offline Minutes`   | Number  | How long the decoder has been offline, in minutes; `0` while online. |
+| `Decoder {N} Display Connected` | Boolean | Whether the decoder detects its display (HDMI hot-plug).             |
+| `Decoder {N} Source`            | Number  | The encoder ID the decoder's video comes from; `0` when none.        |
+
+</div>
+
+## Events
+
+<div style="font-size: small">
+
+| Event                               | Description                                                                                                                                                                                                                      |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Controller Connected                | Fires when the driver connects to the X4UH-CB controller.                                                                                                                                                                        |
+| Controller Disconnected             | Fires when the driver loses its connection to the controller.                                                                                                                                                                    |
+| Any Endpoint Offline                | Fires when any encoder or decoder goes offline.                                                                                                                                                                                  |
+| All Endpoints Online                | Fires when every encoder and decoder is back online after an outage.                                                                                                                                                             |
+| Encoder / Decoder {N} Offline       | Fires when the endpoint goes offline.                                                                                                                                                                                            |
+| Encoder / Decoder {N} Online        | Fires when the endpoint comes back online.                                                                                                                                                                                       |
+| Encoder / Decoder {N} Offline Alert | Fires when the endpoint has been offline for [`Offline Alert (Minutes)`](#offline-alert-minutes--1---1440-default-5-), and again at each [`Offline Alert Repeat (Minutes)`](#offline-alert-repeat-minutes--0---1440-default-0-). |
+| Encoder {N} Signal Lost             | Fires when the encoder loses its input signal.                                                                                                                                                                                   |
+| Encoder {N} Signal Detected         | Fires when the encoder detects an input signal.                                                                                                                                                                                  |
+| Decoder {N} Display Disconnected    | Fires when the decoder loses its display (HDMI hot-plug).                                                                                                                                                                        |
+| Decoder {N} Display Connected       | Fires when the decoder detects its display.                                                                                                                                                                                      |
+
+</div>
+
+> **Note:** After the driver reboots an endpoint with the
+> [Reboot Endpoint](#commands) command, that endpoint's Offline, Online, and
+> Offline Alert events are held back for three minutes, so the reboot does not
+> trigger outage programming.
+
+## Conditionals
+
+<div style="font-size: small">
+
+| Conditional                  | Values                   | Description                                        |
+| ---------------------------- | ------------------------ | -------------------------------------------------- |
+| Controller connection        | Connected / Disconnected | Whether the driver is connected to the controller. |
+| Encoder / Decoder {N} online | Online / Offline         | Whether the endpoint is online.                    |
+| Encoder {N} input signal     | Present / Absent         | Whether the encoder has an input signal.           |
+| Decoder {N} display          | Connected / Disconnected | Whether the decoder detects its display.           |
+
+</div>
+
+## Commands
+
+Encoder and decoder parameters are lists of the discovered endpoints, shown as
+`Decoder 3 - Living Room` with the name from the controller.
+
+<div style="font-size: small">
+
+| Command                 | Parameters                              | Description                                                                                                                                                |
+| ----------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Route                   | Decoder, Encoder, Signal                | Routes an encoder to a decoder. Signal is `Video and Audio`, `Video`, `Audio`, `All Signals`, `USB`, `IR`, `RS-232`, or `CEC`.                             |
+| Decoder Output          | Decoder, State (`On` / `Off`)           | Turns the decoder's HDMI output on or off.                                                                                                                 |
+| Decoder Mute            | Decoder, State (`On` / `Off`)           | Turns the decoder's output mute on or off.                                                                                                                 |
+| Decoder Resolution      | Decoder, Resolution                     | Sets the decoder's output resolution, or `Bypass` to pass the source through.                                                                              |
+| Decoder Mode            | Decoder, Mode (`Matrix` / `Video Wall`) | Switches the decoder between matrix and video-wall mode. Rooms do not switch a decoder in video-wall mode.                                                 |
+| Decoder On Screen ID    | Decoder, State (`On` / `Off`)           | Shows or hides the decoder's on-screen ID.                                                                                                                 |
+| Display Power           | Decoder, State (`On` / `Off`)           | Turns the display on the decoder on or off over CEC.                                                                                                       |
+| Send CEC                | Endpoint, Hex Bytes                     | Sends a raw CEC frame, for example `40 04`.                                                                                                                |
+| Send IR                 | Endpoint, Pronto Code                   | Sends a Pronto hex IR code out of the endpoint's emitter port.                                                                                             |
+| Send Serial             | Endpoint, Format (`Text` / `Hex`), Data | Sends data out of the endpoint's RS-232 port. Text accepts `\r`, `\n`, `\t`, `\\`, and `\xHH` escapes.                                                     |
+| Set Relay               | Endpoint, Relay (`1` / `2`), State      | Opens or closes one of the endpoint's relays.                                                                                                              |
+| Set IO Output           | Endpoint, IO (`1` / `2`), Level         | Sets one of the endpoint's IO outputs low or high.                                                                                                         |
+| Set Controller GPIO     | GPIO (`1` - `4`), Level                 | Sets one of the X4UH-CB's GPIO outputs low or high.                                                                                                        |
+| Identify Endpoint       | Endpoint                                | Flashes the endpoint's LED for 90 seconds.                                                                                                                 |
+| Reboot Endpoint         | Endpoint                                | Reboots the endpoint.                                                                                                                                      |
+| Copy EDID               | Encoder, Decoder                        | Copies the EDID of the display on the decoder to the encoder.                                                                                              |
+| Encoder Audio Input     | Encoder, Input (`HDMI` / `Analog`)      | Selects the encoder's audio input.                                                                                                                         |
+| Apply Video Wall Preset | Wall (`1` - `9`), Preset (`1` - `9`)    | Applies a video-wall preset configured in OREI's web interface.                                                                                            |
+| Save Routing Preset     | Preset (`1` - `99`)                     | Saves every decoder's current video and audio routes in the driver.                                                                                        |
+| Recall Routing Preset   | Preset (`1` - `99`)                     | Restores the routes saved in a preset.                                                                                                                     |
+| Send Raw Command        | Command                                 | Sends a command from the OREI API reference and prints the reply to the Lua output. Commands that reset, re-address, or disconnect the system are refused. |
+| Refresh Status          |                                         | Reads the system status now.                                                                                                                               |
+| Reconnect               |                                         | Reconnects to the controller.                                                                                                                              |
+| Print Endpoint Report   |                                         | Prints the endpoint report to the Lua output window.                                                                                                       |
+
+</div>
+
+## Example: Power-Cycling an Offline Decoder
+
+Decoders powered over PoE can usually be recovered by cycling power on their
+switch port. With a Control4 driver for your PoE switch in the project:
+
+1. In the "Programming" tab, select the driver and the **Decoder {N} Offline
+   Alert** event for the decoder.
+
+1. Add the switch driver's power-cycle command for the port that decoder is
+   plugged into.
+
+1. Optionally set
+   [`Offline Alert Repeat (Minutes)`](#offline-alert-repeat-minutes--0---1440-default-0-)
+   so the cycle is retried while the decoder stays offline, and use the
+   **Decoder {N} Online** event to send a notification when it recovers.
+
+# <span style="color:#D03B34">Support</span>
+
+If you have any questions or issues integrating this driver with Control4, you
+can file an issue on GitHub:
+
+https://github.com/finitelabs/control4-orei-tovi/issues/new
+
+<a href="https://www.buymeacoffee.com/derek.miller" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" style="height: 60px !important;width: 217px !important;" ></a>
+
+# <span style="color:#D03B34">Changelog</span>
+
+<!--
+Template for a new release entry (copy below the heading, fill in, uncomment):
+
+## v[Version] - YYYY-MM-DD
+
+### Added
+- Added
+
+### Fixed
+- Fixed
+
+### Changed
+- Changed
+
+### Removed
+- Removed
+-->
+
+## Unreleased
+
+### Added
+
+- Added the OREI ToVi Matrix driver for the X4UH-CB controller, with the control
+  method (Telnet over the network or the controller's RS-232 port) chosen in the
+  `Control Method` property.
+- Added matrix switching through the Control4 AV switch proxy for encoder and
+  decoder IDs 1 to 64, with separate video and audio legs,
+  `Audio Follows Video`, the USB, IR, RS-232, and CEC follow-video options, and
+  a `Room Off Action` choice.
+- Added IR and RS-232 connections for every encoder and decoder, so IR and
+  serial device drivers control equipment through the endpoints, including IR
+  hold, alternate toggle codes, repeat counts, the bound driver's serial
+  settings, and optional two-way serial over the network.
+- Added endpoint health monitoring with per-endpoint Online, Offline, and
+  Offline Alert events, a configurable alert delay and repeat, and variables and
+  conditionals for online state, offline minutes, input signal, display
+  connection, and current source.
+- Added programming commands for routing, decoder output, mute, resolution,
+  mode, and on-screen ID, display power over CEC, raw CEC, IR, and serial,
+  relays, IO and GPIO outputs, identify and reboot, EDID copy, encoder audio
+  input, video-wall presets, routing presets saved in the driver, and raw API
+  commands.

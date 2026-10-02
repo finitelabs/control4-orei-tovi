@@ -1,0 +1,20 @@
+# Project-specific targets for the OREI ToVi driver, kept out of the
+# template-managed Makefile so `copier update` never touches them. Pulled in by the
+# `-include Makefile.local` line at the end of the Makefile.
+
+# Regenerate the static AV switch connections spliced into driver.xml. Kept out of
+# `build` so the fragment stays reviewable source; test/test_generated.lua fails
+# when the committed fragment no longer matches the generator.
+CONNECTIONS := drivers/orei_tovi/generated/connections.xml
+
+.PHONY: generate
+generate: ## Regenerate drivers/orei_tovi/generated/connections.xml
+	@mkdir -p $(dir $(CONNECTIONS))
+	luajit -e "local f = assert(io.open('$(CONNECTIONS)', 'w')); f:write(dofile('tools/generator/gen-connections.lua').render()); f:close()"
+	@echo "Wrote $(CONNECTIONS)"
+
+# The ToVi controller emulator (test/emulator), for exercising the driver on a
+# real Control4 controller without OREI hardware. See test/live/README.md.
+.PHONY: emulator
+emulator: ## Run the ToVi controller emulator on port 2323
+	python3 test/emulator/tovi_emulator.py --port 2323
