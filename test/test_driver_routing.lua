@@ -7,8 +7,9 @@
 --     "... Follows Video" extras, and rapid selections coalesce and report only
 --     the newest;
 --   * room off waits out the proxy's spurious DISCONNECT_OUTPUT after a selection,
---     turns the decoder output off, and the next selection turns it back on, even
---     one that arrives while the off is still in flight;
+--     acts on every leg the proxy disconnects, turns the decoder output off, and
+--     the next selection turns it back on, even one that arrives while the off is
+--     still in flight, or after a driver reload;
 --   * decoders in video-wall mode are left alone.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_routing.lua)
@@ -362,6 +363,30 @@ do
   Local.advance(11000)
   T.contains("web GUI change reported", ioc(), "1002>2000 V")
   T.eq("source variable follows", Variables["Decoder 1 Source"], "3")
+end
+
+T.section("A selection after a driver reload turns the output back on")
+do
+  Properties["Room Off Action"] = "Turn Off Decoder Output"
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("room off turned the output off", emu.decoders[2].output, false)
+  -- A reload is a fresh Lua state over the same persistent storage; it has to
+  -- learn from the controller that the output is off.
+  OnDriverDestroyed()
+  Local.clearTimers()
+  T.unload("^lib%.", "^tovi%.", "^constants$")
+  ShimUpdateDriver()
+  h.net.restore()
+  -- The room selects before the driver has even connected, let alone read
+  -- that decoder's detail.
+  h = Fixtures.boot({ emu = emu, connect = false })
+  Local.advance(200)
+  setInput({ INPUT = "1001", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(2000)
+  T.eq("the selection is made", emu.decoders[2].routes.video, 2)
+  T.eq("and the screen is not left dark", emu.decoders[2].output, true)
 end
 
 T.finish()

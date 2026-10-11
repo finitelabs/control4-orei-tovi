@@ -675,9 +675,9 @@ local function checkHealth()
   end
 end
 
---- Requests one endpoint's detail block (name, firmware, per-signal routes).
---- Defined below handleChanges, which both uses it and is used by its reply.
-local requestDetail
+--- Asks for one endpoint's detail block (name, firmware, per-signal routes, output
+--- state). Defined below handleChanges, which both uses it and is used by its reply.
+local wantDetail
 
 --- Turns system changes into variables, events, and proxy notifications.
 --- @param changes SystemChange[] The changes.
@@ -688,7 +688,7 @@ local function handleChanges(changes)
     if change.type == "added" then
       log:info("Discovered %s", label)
       queueRegistration(kind, id)
-      requestDetail(kind, id)
+      wantDetail(kind, id)
     elseif change.type == "online" then
       log:info("%s is back online", label)
       values:update(variableName(kind, id, "Online"), true, "BOOL")
@@ -732,19 +732,64 @@ local function handleChanges(changes)
   end
 end
 
+--- Endpoints whose detail is wanted, fetched one after another so that a large
+--- system cannot fill the command queue.
+--- @type { kind: EndpointKind, id: integer }[]
+local detailWanted = {}
+--- Keys of the endpoints in detailWanted.
+--- @type table<string, boolean>
+local detailWantedKeys = {}
+--- Whether a detail request is in flight.
+local detailFetching = false
+--- Whether every endpoint's detail is wanted once the next status has been applied.
+local detailsDue = false
+
+--- Fetches the next wanted detail, and the one after it when that is answered.
+local function fetchWantedDetails()
+  if detailFetching then
+    return
+  end
+  local wanted = table.remove(detailWanted, 1)
+  if not wanted then
+    return
+  end
+  local kind, id = wanted.kind, wanted.id
+  local key = System.key(kind, id)
+  detailWantedKeys[key] = nil
+  detailFetching = true
+  local queued = false
+  controller:request(Protocol.getEndpointStatus(kind, id), { priority = LOW }):next(function(lines)
+    detailFetching = false
+    handleChanges(system:applyDetail(kind, Protocol.parseEndpointStatus(kind, lines)))
+    fetchWantedDetails()
+  end, function(err)
+    detailFetching = false
+    log:debug("No detail for %s: %s", endpointLabel(kind, id), err)
+    if not queued then
+      -- Refused outright (the queue is full, or the session is closed), as the
+      -- next would be: keep it, and let the next poll start the fetching again.
+      detailWantedKeys[key] = true
+      table.insert(detailWanted, 1, wanted)
+    elseif controller:isReady() then
+      fetchWantedDetails()
+    end
+    -- After a timeout the session is resynchronizing; the next poll carries on.
+  end)
+  queued = true
+end
+
 --- @param kind EndpointKind The endpoint kind.
 --- @param id integer The endpoint id.
-requestDetail = function(kind, id)
-  controller
-    :request(Protocol.getEndpointStatus(kind, id), {
-      priority = LOW,
-      key = "Detail:" .. System.key(kind, id),
-    })
-    :next(function(lines)
-      handleChanges(system:applyDetail(kind, Protocol.parseEndpointStatus(kind, lines)))
-    end, function(err)
-      log:debug("No detail for %s: %s", endpointLabel(kind, id), err)
-    end)
+--- @param later boolean|nil True to only note it; the caller starts the fetching.
+wantDetail = function(kind, id, later)
+  local key = System.key(kind, id)
+  if not detailWantedKeys[key] then
+    detailWantedKeys[key] = true
+    detailWanted[#detailWanted + 1] = { kind = kind, id = id }
+  end
+  if not later then
+    fetchWantedDetails()
+  end
 end
 
 --- Endpoint keys still to refresh in the background detail sweep.
@@ -764,19 +809,20 @@ local function sweepNextDetail()
   end
   local nextEndpoint = table.remove(detailSweep, 1)
   if nextEndpoint then
-    requestDetail(nextEndpoint.kind, nextEndpoint.id)
+    wantDetail(nextEndpoint.kind, nextEndpoint.id)
   end
 end
 
---- Requests every endpoint's detail now (first connect, Refresh Status).
-local function requestAllDetails()
+--- Asks for every endpoint's detail (after a connect, Refresh Status).
+local function wantAllDetails()
   for _, kind in ipairs({ DEC, ENC }) do
     for _, endpoint in ipairs(system:list(kind)) do
       if endpoint.present then
-        requestDetail(kind, endpoint.id)
+        wantDetail(kind, endpoint.id, true)
       end
     end
   end
+  fetchWantedDetails()
 end
 
 --- Reads the system status and applies it.
@@ -797,7 +843,13 @@ local function poll()
       handleChanges(system:applyStatus(status, os.time()))
       updateSummary()
       checkHealth()
-      sweepNextDetail()
+      if detailsDue then
+        -- Only now is it known which restored endpoints are still there.
+        detailsDue = false
+        wantAllDetails()
+      else
+        sweepNextDetail()
+      end
     end, function(err)
       pollInFlight = false
       log:warn("Status poll failed: %s", err)
@@ -894,11 +946,13 @@ local function setDecoderOutput(decoder, on)
     end)
 end
 
---- Turns a decoder's output back on if room off or programming turned it off.
+--- Turns a decoder's output on unless it is known to be on. After a reload it is
+--- unknown until the decoder's detail has been read, and room off may have turned
+--- it off before.
 --- @param decoder integer The decoder id.
 local function restoreOutput(decoder)
   local endpoint = system:get(DEC, decoder)
-  if not outputTurnedOff[decoder] and not (endpoint and endpoint.videoOutput == false) then
+  if not outputTurnedOff[decoder] and not (endpoint and endpoint.videoOutput ~= true) then
     return
   end
   setDecoderOutput(decoder, true)
@@ -1057,13 +1111,13 @@ local function restartController()
   controller:start()
 end
 
---- Called each time the session with the controller synchronizes.
+--- Called when the session with the controller first synchronizes after a connect.
 local function onControllerReady()
   log:info("Connected to the ToVi controller")
   reportedRoutes = {}
   system:restartDebounce()
+  detailWanted, detailWantedKeys, detailFetching, detailsDue = {}, {}, false, true
   poll()
-  requestAllDetails()
   syncAllSerialBindings()
 end
 
@@ -1705,8 +1759,8 @@ end
 
 function EC.Refresh_Status(_tParams)
   log:info("Refreshing status")
+  detailsDue = true
   poll()
-  requestAllDetails()
 end
 
 function EC.Reconnect(_tParams)
@@ -1796,6 +1850,7 @@ function EC.Reset_Driver(tParams)
   system:reset()
   persist:delete(constants.PRESETS_PERSIST_KEY)
   reportedRoutes, outputTurnedOff, quietUntil, detailSweep = {}, {}, {}, {}
+  detailWanted, detailWantedKeys, detailFetching = {}, {}, false
   heldOffline = {}
   anyOffline = false
   values:update("Controller Online", false, "BOOL")

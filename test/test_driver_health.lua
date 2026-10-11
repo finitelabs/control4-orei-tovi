@@ -8,8 +8,9 @@
 --     still offline when the grace period ends: then it is announced, and its
 --     alert has not been used up;
 --   * a driver reload neither re-announces nor forgets an outage, re-reads signal
---     and display into their variables without firing their events, and destroying
---     the driver does not announce a controller disconnect;
+--     and display into their variables without firing their events, fetches every
+--     endpoint's detail again at once, and destroying the driver does not announce
+--     a controller disconnect;
 --   * conditionals read live state, and missing endpoints can be cleaned up.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_health.lua)
@@ -269,8 +270,17 @@ do
   T.unload("^lib%.", "^tovi%.", "^constants$")
   ShimUpdateDriver()
   h.net.restore()
+  local logged = #emu.log
   h = Fixtures.boot({ emu = emu })
   emu = h.emu
+  -- Restored endpoints are not known to be there until the first status, and
+  -- details hold what a status does not, such as whether an output is on.
+  local details = {}
+  for i = logged + 1, #emu.log do
+    details[#details + 1] = emu.log[i]:match("^TOV GET (%u+ %d+) STATUS$")
+  end
+  table.sort(details)
+  T.eq("every endpoint's detail is fetched again at once", details, { "DEC 001", "DEC 002", "DEC 003", "ENC 001" })
   T.falsy("outage not re-announced", Local.fired("Encoder 2 Offline"))
   T.eq("still offline", Variables["Encoder 2 Online"], "0")
   T.falsy("healthy endpoints not announced", Local.fired("Decoder 1 Online"))
