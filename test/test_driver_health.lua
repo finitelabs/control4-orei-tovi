@@ -3,7 +3,10 @@
 --   * one bad poll never reports an endpoint offline (two in a row do);
 --   * Offline / Online / Offline Alert events fire on transitions only, and the
 --     alert fires once per outage unless a repeat interval is set;
---   * an endpoint the driver itself rebooted does not raise alarms;
+--   * an outage is timed from the first missed poll;
+--   * an endpoint the driver itself rebooted does not raise alarms, unless it is
+--     still offline when the grace period ends: then it is announced, and its
+--     alert has not been used up;
 --   * a driver reload neither re-announces nor forgets an outage, re-reads signal
 --     and display into their variables without firing their events, and destroying
 --     the driver does not announce a controller disconnect;
@@ -92,10 +95,11 @@ end
 T.section("Offline alert after the threshold, once")
 do
   Local.resetRecords()
-  Local.advance(3 * MINUTE_MS)
+  -- The outage began at the first missed poll, one poll before it was reported.
+  Local.advance(5 * MINUTE_MS - 2 * POLL_MS)
   T.falsy("not yet", Local.fired("Decoder 2 Offline Alert"))
-  Local.advance(2 * MINUTE_MS + POLL_MS)
-  T.truthy("alert fired", Local.fired("Decoder 2 Offline Alert"))
+  Local.advance(POLL_MS)
+  T.truthy("alert fired five minutes after the first missed poll", Local.fired("Decoder 2 Offline Alert"))
   T.check(
     "offline minutes counted",
     tonumber(Variables["Decoder 2 Offline Minutes"]) >= 5,
@@ -157,6 +161,94 @@ do
   Local.advance(POLL_MS)
   T.falsy("no online event", Local.fired("Decoder 3 Online"))
   T.eq("back online", Variables["Decoder 3 Online"], "1")
+  Local.advance(4 * MINUTE_MS)
+  T.falsy("nor an offline event once the grace ends", Local.fired("Decoder 3 Offline"))
+  T.falsy("nor any endpoint offline", Local.fired("Any Endpoint Offline"))
+  T.falsy("nor an alert", Local.fired("Decoder 3 Offline Alert"))
+end
+
+T.section("An endpoint that does not come back from its reboot")
+do
+  local function count(name)
+    local fired = 0
+    for _, event in ipairs(Local.events) do
+      if event == name then
+        fired = fired + 1
+      end
+    end
+    return fired
+  end
+  -- An alert time shorter than the three-minute grace, and no repeat.
+  Properties["Offline Alert (Minutes)"] = "1"
+  Local.advance(4 * MINUTE_MS)
+  Local.resetRecords()
+  ExecuteCommand("Reboot Endpoint", { Endpoint = "Decoder 3 - RX3" })
+  Local.advance(500)
+  emu:setOnline("DEC", 3, false)
+  Local.advance(2 * MINUTE_MS)
+  T.eq("nothing while the grace lasts", { count("Decoder 3 Offline"), count("Decoder 3 Offline Alert") }, { 0, 0 })
+  Local.advance(90 * 1000)
+  T.eq("announced once it ends", count("Decoder 3 Offline"), 1)
+  T.eq("with the alert, which the grace did not use up", count("Decoder 3 Offline Alert"), 1)
+  T.truthy("and any endpoint offline", Local.fired("Any Endpoint Offline"))
+  Local.advance(10 * MINUTE_MS)
+  T.eq("once each", { count("Decoder 3 Offline"), count("Decoder 3 Offline Alert") }, { 1, 1 })
+  -- Rebooted again, and this time it returns: its outage was announced, so its
+  -- return is too, grace or not.
+  ExecuteCommand("Reboot Endpoint", { Endpoint = "Decoder 3 - RX3" })
+  Local.advance(500)
+  emu:setOnline("DEC", 3, true)
+  Local.advance(POLL_MS)
+  T.truthy("and it is announced when it comes back", Local.fired("Decoder 3 Online"))
+  Properties["Offline Alert (Minutes)"] = "5"
+end
+
+T.section("A rebooted endpoint that is removed from the system")
+do
+  Local.advance(4 * MINUTE_MS)
+  Local.resetRecords()
+  ExecuteCommand("Reboot Endpoint", { Endpoint = "Decoder 3 - RX3" })
+  Local.advance(500)
+  local removed = emu.decoders[3]
+  emu:remove("DEC", 3)
+  Local.advance(2 * POLL_MS)
+  ExecuteCommand("LUA_ACTION", { ACTION = "Remove_Missing_Endpoints", ["Are You Sure?"] = "Yes" })
+  Local.advance(4 * MINUTE_MS)
+  T.falsy("is not announced offline when the grace ends", Local.fired("Any Endpoint Offline"))
+  -- Paired again: a new endpoint, with nothing held over from the old one.
+  emu.decoders[3] = removed
+  Local.advance(2 * POLL_MS)
+  T.eq("back in the system", Variables["Decoder 3 Online"], "1")
+  Local.resetRecords()
+  emu:setOnline("DEC", 3, false)
+  Local.advance(2 * POLL_MS)
+  T.truthy("and its next outage is announced at once", Local.fired("Decoder 3 Offline"))
+  emu:setOnline("DEC", 3, true)
+  Local.advance(POLL_MS)
+end
+
+T.section("A miss just before the connection drops")
+do
+  -- Two offline readings make an outage only when they are consecutive polls.
+  -- Half an hour apart, across a lost connection, they must not make one that
+  -- is already past its alert time.
+  Local.resetRecords()
+  emu:setOnline("DEC", 2, false)
+  Local.advance(POLL_MS)
+  T.eq("one miss, still online", Variables["Decoder 2 Online"], "1")
+  h.net.refuse = true
+  h.net.current():drop()
+  Local.advance(30 * MINUTE_MS)
+  h.net.refuse = false
+  Local.advance(2 * MINUTE_MS)
+  T.eq("reconnected", Variables["Controller Online"], "1")
+  T.truthy("the outage is reported", Local.fired("Decoder 2 Offline"))
+  T.falsy("but not as half an hour old", Local.fired("Decoder 2 Offline Alert"))
+  T.check("minutes count from the reconnect", tonumber(Variables["Decoder 2 Offline Minutes"]) <= 3)
+  Local.advance(5 * MINUTE_MS)
+  T.truthy("the alert follows after its own time", Local.fired("Decoder 2 Offline Alert"))
+  emu:setOnline("DEC", 2, true)
+  Local.advance(POLL_MS)
 end
 
 T.section("A vanished endpoint counts as offline")

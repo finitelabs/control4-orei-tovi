@@ -34,6 +34,7 @@ local ENDPOINTS_PERSIST_KEY = "Endpoints"
 --- @field present boolean Whether the last status listed the endpoint.
 --- @field online boolean Reported online state (debounced).
 --- @field misses integer Consecutive offline readings.
+--- @field missedSince integer|nil os.time() of the first of those readings, while still reported online.
 --- @field offlineSince integer|nil os.time() when the endpoint went offline.
 --- @field alerts integer Offline alerts fired during the current outage.
 --- @field lastAlert integer|nil os.time() of the last offline alert.
@@ -215,6 +216,7 @@ end
 function System:_reach(endpoint, reachable, now, changes)
   if reachable then
     endpoint.misses = 0
+    endpoint.missedSince = nil
     if not endpoint.online then
       endpoint.online = true
       endpoint.offlineSince = nil
@@ -225,12 +227,16 @@ function System:_reach(endpoint, reachable, now, changes)
     return
   end
   endpoint.misses = endpoint.misses + 1
-  if endpoint.online and endpoint.misses >= OFFLINE_POLLS then
-    endpoint.online = false
+  if endpoint.online then
     -- The outage started at the first missed poll, not the confirming one.
-    endpoint.offlineSince = endpoint.offlineSince or now
-    changes[#changes + 1] = { type = "offline", kind = endpoint.kind, id = endpoint.id, value = false }
-  elseif not endpoint.online and not endpoint.offlineSince then
+    endpoint.missedSince = endpoint.missedSince or now
+    if endpoint.misses >= OFFLINE_POLLS then
+      endpoint.online = false
+      endpoint.offlineSince = endpoint.missedSince
+      endpoint.missedSince = nil
+      changes[#changes + 1] = { type = "offline", kind = endpoint.kind, id = endpoint.id, value = false }
+    end
+  elseif not endpoint.offlineSince then
     endpoint.offlineSince = now
   end
 end
@@ -379,15 +385,27 @@ function System:noteMode(decoder, mode)
   end
 end
 
---- Finds endpoints whose offline alert is due.
+--- Forgets offline readings that have not yet been confirmed. Two readings only
+--- make an outage when they are consecutive polls of one connection; across a
+--- gap in polling they would backdate it by the length of the gap.
+function System:restartDebounce()
+  for _, endpoint in pairs(self._endpoints) do
+    endpoint.misses = 0
+    endpoint.missedSince = nil
+  end
+end
+
+--- Finds endpoints whose offline alert is due, and counts those alerts as sent.
 --- @param now integer Current os.time().
 --- @param thresholdS integer Offline duration before the first alert.
 --- @param repeatS integer Interval between repeat alerts; 0 disables repeats.
+--- @param held (fun(endpoint: Endpoint): boolean)|nil Returns true for an endpoint whose
+--- alert is being held back; it is left out, and its alert stays due.
 --- @return Endpoint[] due Endpoints to alert, ordered by key.
-function System:dueAlerts(now, thresholdS, repeatS)
+function System:dueAlerts(now, thresholdS, repeatS, held)
   local due = {}
   for _, endpoint in pairs(self._endpoints) do
-    if not endpoint.online and endpoint.offlineSince then
+    if not endpoint.online and endpoint.offlineSince and not (held and held(endpoint)) then
       local offlineFor = now - endpoint.offlineSince
       if endpoint.alerts == 0 then
         if offlineFor >= thresholdS then

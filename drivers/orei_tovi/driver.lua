@@ -125,6 +125,9 @@ local pendingRoomOff = {}
 --- decoder id -> true when the driver's last output write turned it off or failed.
 --- @type table<integer, boolean>
 local outputTurnedOff = {}
+--- endpoint key -> the endpoint, while its Offline event is being held back.
+--- @type table<string, { kind: EndpointKind, id: integer }>
+local heldOffline = {}
 --- endpoint key -> os.time() until which its outage events are held back.
 --- @type table<string, integer>
 local quietUntil = {}
@@ -648,19 +651,27 @@ local function checkHealth()
       end
     end
   end
+  -- An endpoint that is still offline when its reboot grace ends is announced then.
+  for key, held in pairs(heldOffline) do
+    if not isQuiet(held.kind, held.id) then
+      heldOffline[key] = nil
+      log:warn("%s did not come back after its reboot", endpointLabel(held.kind, held.id))
+      fireEndpointEvent(held.kind, held.id, "offline")
+      C4:FireEvent("Any Endpoint Offline")
+    end
+  end
   local thresholdS = (tointeger(Properties["Offline Alert (Minutes)"]) or 5) * 60
   local repeatS = (tointeger(Properties["Offline Alert Repeat (Minutes)"]) or 0) * 60
-  for _, endpoint in ipairs(system:dueAlerts(now, thresholdS, repeatS)) do
-    if isQuiet(endpoint.kind, endpoint.id) then
-      log:info("%s is still offline after a reboot; holding back its alert", endpointLabel(endpoint.kind, endpoint.id))
-    else
-      log:warn(
-        "%s has been offline for %d minute(s)",
-        endpointLabel(endpoint.kind, endpoint.id),
-        System.offlineMinutes(endpoint, now)
-      )
-      fireEndpointEvent(endpoint.kind, endpoint.id, "alert")
-    end
+  local due = system:dueAlerts(now, thresholdS, repeatS, function(endpoint)
+    return isQuiet(endpoint.kind, endpoint.id)
+  end)
+  for _, endpoint in ipairs(due) do
+    log:warn(
+      "%s has been offline for %d minute(s)",
+      endpointLabel(endpoint.kind, endpoint.id),
+      System.offlineMinutes(endpoint, now)
+    )
+    fireEndpointEvent(endpoint.kind, endpoint.id, "alert")
   end
 end
 
@@ -682,13 +693,19 @@ local function handleChanges(changes)
       log:info("%s is back online", label)
       values:update(variableName(kind, id, "Online"), true, "BOOL")
       values:update(variableName(kind, id, "Offline Minutes"), 0, "NUMBER")
-      if not isQuiet(kind, id) then
+      local key = System.key(kind, id)
+      if heldOffline[key] then
+        -- Back before its outage was ever announced.
+        heldOffline[key] = nil
+      else
         fireEndpointEvent(kind, id, "online")
       end
     elseif change.type == "offline" then
       log:warn("%s is offline", label)
       values:update(variableName(kind, id, "Online"), false, "BOOL")
-      if not isQuiet(kind, id) then
+      if isQuiet(kind, id) then
+        heldOffline[System.key(kind, id)] = { kind = kind, id = id }
+      else
         fireEndpointEvent(kind, id, "offline")
         C4:FireEvent("Any Endpoint Offline")
       end
@@ -1044,6 +1061,7 @@ end
 local function onControllerReady()
   log:info("Connected to the ToVi controller")
   reportedRoutes = {}
+  system:restartDebounce()
   poll()
   requestAllDetails()
   syncAllSerialBindings()
@@ -1749,6 +1767,8 @@ function EC.Remove_Missing_Endpoints(tParams)
           detachEndpointBindings(kind, endpoint.id)
           unregisterEndpointProgramming(kind, endpoint.id)
           system:remove(kind, endpoint.id)
+          local key = System.key(kind, endpoint.id)
+          heldOffline[key], quietUntil[key] = nil, nil
         end
       end
     end
@@ -1776,6 +1796,7 @@ function EC.Reset_Driver(tParams)
   system:reset()
   persist:delete(constants.PRESETS_PERSIST_KEY)
   reportedRoutes, outputTurnedOff, quietUntil, detailSweep = {}, {}, {}, {}
+  heldOffline = {}
   anyOffline = false
   values:update("Controller Online", false, "BOOL")
   values:update("Offline Endpoints", 0, "NUMBER")

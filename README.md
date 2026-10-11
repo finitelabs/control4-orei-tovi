@@ -506,9 +506,11 @@ decoder 3.
 </div>
 
 > **Note:** After the driver reboots an endpoint with the
-> [Reboot Endpoint](#commands) command, that endpoint's Offline, Online, and
-> Offline Alert events are held back for three minutes, so the reboot does not
-> trigger outage programming.
+> [Reboot Endpoint](#commands) command, that endpoint's Offline and Offline
+> Alert events are held back for three minutes, so the reboot does not trigger
+> outage programming, and no Online event fires when it returns in that time. If
+> the endpoint is still offline after that, its Offline event fires then, and
+> its Offline Alert once it is due.
 
 ## Conditionals
 
