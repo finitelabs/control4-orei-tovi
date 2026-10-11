@@ -7,8 +7,20 @@
 -- GUEST entry, and the RESET confirmation question. It keeps routing and health
 -- state, so a route the driver makes shows up in the next TOV GET STATUS.
 --
--- It mirrors test/emulator/tovi_emulator.py, which serves the same behavior over
--- real Telnet for testing against a live Control4 controller.
+-- It has ONE command line however many clients connect: every client's input
+-- feeds the same parser, every client sees all of its output, and guest mode
+-- belongs to the command line, not to the client that asked for it. While it
+-- lasts, whatever any client sends goes out of the endpoint's RS-232 port, and
+-- closing a connection does not end it; only EXITGUEST does. That is the model
+-- that reproduces a log from a real X4UH-CB line for line. The API reference does
+-- not describe it, so what the model has to guess is an option: how the firmware
+-- wants EXITGUEST framed (`exitMatch`), how it answers EXITGUEST at a normal
+-- prompt (`exitAtPrompt`), and how long it takes to answer anything
+-- (`answerDelayMs`).
+--
+-- test/emulator/tovi_emulator.py serves the same command line over real Telnet,
+-- with each of those options at its default, for testing against a live Control4
+-- controller.
 
 local Local = require("c4_local")
 
@@ -39,7 +51,9 @@ local Emulator = {}
 Emulator.__index = Emulator
 
 --- Creates an emulator.
---- @param opts table|nil { encoders = { [id] = {...} }, decoders = { [id] = {...} }, banner = bool, echo = bool }
+--- @param opts table|nil { encoders = { [id] = {...} }, decoders = { [id] = {...} }, banner = bool, echo = bool,
+---   exitMatch = "anywhere" | "write" | "bare" | "line" | "never", exitAtPrompt = "success" | "error" | "silent",
+---   answerDelayMs = integer }
 function Fixtures.emulator(opts)
   opts = opts or {}
   local emu = setmetatable({}, Emulator)
@@ -54,6 +68,18 @@ function Fixtures.emulator(opts)
   emu.cecSends = {}
   emu.guestConfig = {}
   emu.unresponsive = false
+  -- The one command line: its unparsed input, its state, and who hears its output.
+  emu.input = ""
+  emu.console = {}
+  emu.listeners = {}
+  -- Where guest mode looks for EXITGUEST: anywhere in what it receives, only at
+  -- the start of a write, only as a write of its own ("bare"), only as a whole
+  -- CR-terminated line, or never.
+  emu.exitMatch = opts.exitMatch or "anywhere"
+  -- What EXITGUEST gets at a normal prompt: the documented [SUCCESS], the
+  -- [ERROR] any unknown word gets, or only a prompt.
+  emu.exitAtPrompt = opts.exitAtPrompt or "success"
+  emu.answerDelayMs = opts.answerDelayMs or 0
   for id, e in pairs(opts.encoders or { [1] = {}, [2] = {} }) do
     emu.encoders[id] = {
       type = e.type or "X4UH-UC-ETX",
@@ -217,9 +243,114 @@ function Emulator:detailBlock(kind, id)
   }, "\r\n")
 end
 
+--- Sends command-line output to every client.
+--- @param text string The output.
+function Emulator:emit(text)
+  for _, listener in ipairs(self.listeners) do
+    listener(text)
+  end
+end
+
+--- Finds EXITGUEST in bytes received in guest mode, by the rule in `exitMatch`.
+--- @param data string One write's bytes.
+--- @return string forwarded The bytes that go out of the port.
+--- @return string|nil rest What followed the token, or nil when guest mode goes on.
+function Emulator:_scanGuest(data)
+  local match = self.exitMatch
+  if match == "anywhere" then
+    local start, finish = data:find("EXITGUEST", 1, true)
+    if start then
+      return data:sub(1, start - 1), data:sub(finish + 1)
+    end
+  elseif match == "write" then
+    if data:sub(1, 9) == "EXITGUEST" then
+      return "", data:sub(10)
+    end
+  elseif match == "bare" then
+    if data == "EXITGUEST" then
+      return "", ""
+    end
+  elseif match == "line" then
+    -- Line buffered: a line goes out of the port when its CR arrives.
+    self.guestLine = (self.guestLine or "") .. data
+    local forwarded = {}
+    while true do
+      local line, rest = self.guestLine:match("^(.-)\r(.*)$")
+      if not line then
+        return table.concat(forwarded), nil
+      end
+      self.guestLine = rest
+      if line == "EXITGUEST" then
+        self.guestLine = nil
+        return table.concat(forwarded), rest
+      end
+      forwarded[#forwarded + 1] = line .. "\r"
+    end
+  end
+  return data, nil
+end
+
+--- Feeds bytes from any client to the command line. In guest mode they go out of
+--- the endpoint's RS-232 port instead, up to the EXITGUEST token.
+--- @param data string One write's bytes.
+function Emulator:receive(data)
+  while data ~= "" do
+    local guest = self.console.guest
+    if guest then
+      if self.unresponsive then
+        return
+      end
+      local forwarded, rest = self:_scanGuest(data)
+      if forwarded ~= "" then
+        table.insert(self.serialSends, { kind = guest.kind, id = guest.id, data = forwarded, guest = true })
+      end
+      if not rest then
+        return
+      end
+      self.console.guest = nil
+      self:_answer("[SUCCESS]Exit guest.\r\n" .. PROMPT)
+      data = rest
+    else
+      self.input = self.input .. data
+      data = ""
+      while true do
+        local line, rest = self.input:match("^(.-)\r\n?(.*)$")
+        if not line then
+          break
+        end
+        self.input = rest
+        if not self.unresponsive then
+          local response = self:handle(line, self.console)
+          if response ~= nil then
+            local echo = self.echo and (line .. "\r\n") or ""
+            self:_answer(echo .. (response ~= "" and (response .. "\r\n") or "") .. PROMPT)
+          end
+        end
+        if self.console.guest then
+          -- Whatever followed the guest command is for the port.
+          data, self.input = self.input, ""
+          break
+        end
+      end
+    end
+  end
+end
+
+--- Emits an answer, `answerDelayMs` late when that is set.
+--- @param text string The answer.
+function Emulator:_answer(text)
+  if self.answerDelayMs > 0 then
+    C4:SetTimer(self.answerDelayMs, function()
+      self:emit(text)
+    end)
+  else
+    self:emit(text)
+  end
+end
+
 --- Handles one command line.
 --- @param line string The command, without CR.
---- @param conn table Per-connection state (guest mode).
+--- @param conn table The command line's state (guest mode, a pending RESET question).
 --- @return string|nil response The reply text before the prompt, or nil for no reply at all.
 function Emulator:handle(line, conn)
   table.insert(self.log, line)
@@ -235,7 +366,10 @@ function Emulator:handle(line, conn)
     return "[ERROR]Error answer, RESET process ignored."
   end
   if upper == "EXITGUEST" then
-    return "[SUCCESS]Exit guest."
+    if self.exitAtPrompt == "silent" then
+      return ""
+    end
+    return self.exitAtPrompt == "error" and "[ERROR]Command not found." or "[SUCCESS]Exit guest."
   end
   if upper:match("^TOV SET RESET") then
     conn.pendingReset = true
@@ -341,6 +475,10 @@ function Emulator:handle(line, conn)
       return "[SUCCESS]Set serial guest mode config done."
     end
     if args == "GUEST" then
+      local err = offline()
+      if err then
+        return err
+      end
       conn.guest = { kind = setKind, id = setId }
       return nil
     end
@@ -383,16 +521,30 @@ end
 --- Replaces C4:CreateTCPClient with clients connected to the emulator. Replies
 --- arrive through the virtual clock after `latencyMs`.
 --- @param emu table The emulator.
---- @param opts table|nil { latencyMs = 5, refuse = false }
---- @return table net { clients = {...}, restore = fn, refuse = bool, deliverSerial = fn }
+--- @param opts table|nil { latencyMs = 5, refuse = false, separateReads = false }
+--- @return table net { clients = {...}, restore = fn, refuse = bool, separateReads = bool, connect = fn }
 function Fixtures.network(emu, opts)
   opts = opts or {}
-  local net = { clients = {}, refuse = opts.refuse == true, latencyMs = opts.latencyMs or 5 }
+  local net = {
+    clients = {},
+    refuse = opts.refuse == true,
+    latencyMs = opts.latencyMs or 5,
+    separateReads = opts.separateReads == true,
+  }
   local real = C4.CreateTCPClient
 
   -- Like a real socket, everything sent within one latency window arrives as one
   -- read, so a banner prompt and the prompt answering the driver's CR can share a line.
   local function deliver(client, text)
+    if net.separateReads then
+      -- Each thing the controller prints arrives as a read of its own.
+      C4:SetTimer(net.latencyMs, function()
+        if client.open and client.onRead then
+          client.onRead(client, text)
+        end
+      end)
+      return
+    end
     if client.pending then
       client.pending = client.pending .. text
       return
@@ -407,9 +559,35 @@ function Fixtures.network(emu, opts)
     end)
   end
 
+  --- Reads client bytes as a Telnet server does: a doubled 0xFF is one data byte,
+  --- and any other 0xFF starts a command that is consumed with its operands.
+  local function unframe(data)
+    local out, i = {}, 1
+    while i <= #data do
+      local byte = data:byte(i)
+      if byte ~= 255 then
+        out[#out + 1] = string.char(byte)
+        i = i + 1
+      elseif data:byte(i + 1) == 255 then
+        out[#out + 1] = "\255"
+        i = i + 2
+      elseif (data:byte(i + 1) or 0) >= 251 and data:byte(i + 1) <= 254 then
+        i = i + 3
+      else
+        i = i + 2
+      end
+    end
+    return table.concat(out)
+  end
+
   C4.CreateTCPClient = function()
-    local client = { open = false, written = {}, buffer = "", conn = {} }
+    local client = { open = false, written = {} }
     table.insert(net.clients, client)
+    table.insert(emu.listeners, function(text)
+      if client.open then
+        deliver(client, text)
+      end
+    end)
     function client:OnConnect(fn)
       self.onConnect = fn
       return self
@@ -448,32 +626,7 @@ function Fixtures.network(emu, opts)
     end
     function client:Write(data)
       table.insert(self.written, data)
-      if self.conn.guest then
-        table.insert(
-          emu.serialSends,
-          { kind = self.conn.guest.kind, id = self.conn.guest.id, data = data, guest = true }
-        )
-        if data:find("EXITGUEST", 1, true) then
-          self.conn.guest = nil
-          deliver(self, "[SUCCESS]Exit guest.\r\n" .. PROMPT)
-        end
-        return self
-      end
-      self.buffer = self.buffer .. data
-      while true do
-        local line, rest = self.buffer:match("^(.-)\r\n?(.*)$")
-        if not line then
-          break
-        end
-        self.buffer = rest
-        if not emu.unresponsive then
-          local response = emu:handle(line, self.conn)
-          if response ~= nil then
-            local echo = emu.echo and (line .. "\r\n") or ""
-            deliver(self, echo .. (response ~= "" and (response .. "\r\n") or "") .. PROMPT)
-          end
-        end
-      end
+      emu:receive(unframe(data))
       return self
     end
     function client:Close()
@@ -489,13 +642,10 @@ function Fixtures.network(emu, opts)
     return client
   end
 
-  --- Sends bytes from an endpoint's serial port to whichever client is in guest mode for it.
-  function net.deliverSerial(kind, id, bytes)
-    for _, client in ipairs(net.clients) do
-      if client.open and client.conn.guest and client.conn.guest.kind == kind and client.conn.guest.id == id then
-        deliver(client, bytes)
-      end
-    end
+  --- Connects another client, as a second Telnet user of the controller would.
+  --- @return table client The connected client.
+  function net.connect()
+    return C4:CreateTCPClient():Connect("emulator", 23)
   end
 
   --- The most recently created open client.

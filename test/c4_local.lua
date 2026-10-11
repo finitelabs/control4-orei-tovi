@@ -27,6 +27,12 @@ function Local.now()
   return nowMs
 end
 
+--- The driver's clock is the virtual one, so elapsed times it measures follow
+--- Local.advance.
+function C4:GetTime()
+  return nowMs
+end
+
 function C4:SetTimer(delayMs, callback, repeating)
   nextTimerId = nextTimerId + 1
   local timer = {

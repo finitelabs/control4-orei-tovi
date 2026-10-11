@@ -78,9 +78,7 @@ when it has been offline for five minutes.
   source, or leave it connected
 - IR and RS-232 connections for every encoder and decoder, so IR and serial
   device drivers control equipment through the endpoints, including IR hold
-  (volume ramping) and alternate toggle codes
-- Two-way RS-232 pass-through over the network, so serial device drivers receive
-  replies as well as send commands
+  (volume ramping) and alternate toggle codes. RS-232 pass-through is send-only.
 - Endpoint health monitoring: Online, Offline, and Offline Alert events per
   endpoint, a configurable alert delay and repeat, and variables and
   conditionals for online state, offline minutes, input signal, and display
@@ -195,10 +193,24 @@ does. If the status does not reach `Connected`, set
 [`Log Mode`](#log-mode--off--print--log--print-and-log-) to `Print` and check
 the Lua output window.
 
-> **Note:** Over RS-232 the driver has a single session with the controller, so
-> RS-232 pass-through is send-only and the
-> [`Serial Pass-Through`](#serial-pass-through--send-only--two-way-) property is
-> hidden.
+> ⚠️ The X4UH-CB has one command line, shared by every Telnet, SSH, and RS-232
+> client connected to it. While this driver is in use, close every other Telnet
+> or SSH session to the controller and make sure nothing else sends it commands,
+> including on its rear RS-232 port. A second client garbles the driver's
+> commands and replies.
+
+If [`Driver Status`](#driver-status-read-only) says
+`The controller is not answering commands`, the driver is getting no reply to
+what it sends.
+
+- Over the network, the controller accepted the connection but is not executing
+  anything. Another client may have left it in OREI's serial guest
+  (pass-through) mode, which the driver tries to leave each time it connects. If
+  the status does not clear within a minute, power-cycle the X4UH-CB.
+- Over RS-232, nothing is coming back on the serial line. Check the cable, that
+  the **Controller RS-232** connection is bound to the Control4 serial port the
+  cable is on, and that the controller's rear port is still at 57600 baud, 8
+  data bits, no parity, 1 stop bit. Only then suspect guest mode.
 
 ## Rooms and Sources
 
@@ -241,10 +253,9 @@ code until it is released, for up to 15 seconds.
 
 For serial, the driver applies the device driver's serial settings (baud rate,
 data bits, parity, and stop bits) to the endpoint's RS-232 port when you bind
-it. In the default `Send Only` mode, the device driver's commands go out of the
-port but replies from the device are not returned. Set
-[`Serial Pass-Through`](#serial-pass-through--send-only--two-way-) to `Two-Way`
-when a device driver needs replies, for example for feedback or power state.
+it. Serial pass-through is send-only: the device driver's commands go out of the
+port, and anything the device sends back is not returned. Serial device drivers
+therefore work without feedback, such as power state read from the device.
 
 ## Driver Setup
 
@@ -361,20 +372,6 @@ Fires the **Offline Alert** event again at this interval while the endpoint
 stays offline. `0` fires it once per outage.
 
 #### Pass-Through Settings
-
-##### Serial Pass-Through \[ **_Send Only_** | Two-Way \]
-
-Shown only if [`Control Method`](#control-method--network--serial-) is set to
-`Network`. Selects how RS-232 connections pass data. `Send Only` sends each
-device driver's commands out of the endpoint's port. `Two-Way` also returns what
-the device sends back: the driver opens one extra Telnet session to the
-controller for each bound RS-232 connection and holds it open in OREI's guest
-(pass-through) mode. Over RS-232 control the driver always sends only. Default
-is `Send Only`.
-
-> **Note:** OREI does not document how many Telnet sessions the X4UH-CB accepts
-> at once. If a two-way connection keeps retrying in the Lua output, use
-> `Send Only` for the connections that do not need replies.
 
 ##### Honor IR Repeat Count \[ **_Yes_** | No \]
 
@@ -619,8 +616,8 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
   of what room off does.
 - Seven driver sizes, from 4x4 to 128x128, one `.c4z` each.
 - IR and RS-232 connections for every encoder and decoder, so Control4 IR and
-  serial device drivers control equipment through the endpoints, with optional
-  two-way serial.
+  serial device drivers control equipment through the endpoints. RS-232
+  pass-through is send-only.
 - Endpoint health monitoring: Online, Offline, and Offline Alert events,
   variables, and conditionals for every encoder and decoder.
 - Programming commands for routing, decoder output, resolution, and mode, CEC

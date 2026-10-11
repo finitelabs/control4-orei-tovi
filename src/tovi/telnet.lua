@@ -87,12 +87,4 @@ function TelnetFilter:filter(data)
   return table.concat(out), table.concat(replies)
 end
 
---- Escapes raw bytes for sending over Telnet: 0xFF must be doubled or the server
---- reads it as the start of a command.
---- @param data string The raw bytes.
---- @return string escaped The escaped bytes.
-function TelnetFilter.escape(data)
-  return (data:gsub("\255", "\255\255"))
-end
-
 return TelnetFilter

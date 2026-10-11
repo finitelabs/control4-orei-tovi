@@ -262,16 +262,9 @@ function Protocol.guestConfig(kind, id, baudIndex, bits)
   return string.format("TOV SET %s %s GUEST ON BR %d BIT %s", kind, Protocol.formatId(id), baudIndex, bits)
 end
 
---- Puts the session into transparent serial guest mode for one endpoint. The
---- controller answers a successful entry with nothing at all, not even a prompt.
---- @param kind EndpointKind The endpoint kind.
---- @param id integer The endpoint id.
---- @return string command
-function Protocol.guestEnter(kind, id)
-  return string.format("TOV SET %s %s GUEST", kind, Protocol.formatId(id))
-end
-
---- Leaves transparent serial guest mode.
+--- Leaves transparent serial guest mode, in which the controller's command line
+--- passes everything to one endpoint's RS-232 port instead of executing it. The
+--- driver never enters it; another client of the controller can.
 --- @return string command
 function Protocol.guestExit()
   return "EXITGUEST"
@@ -405,6 +398,22 @@ function Protocol.responseError(lines)
     local message = line:match("^%s*%[ERROR%]%s*(.-)%s*$")
     if message then
       return message ~= "" and message or "Unknown error"
+    end
+  end
+  return nil
+end
+
+--- Finds the controller's verdict on a command: the first [SUCCESS] or [ERROR] in
+--- a response, with the rest of its line. The verdict need not start the line: a
+--- prompt has no newline after it, so one that was already waiting in the receive
+--- buffer sits in front of the verdict that follows it.
+--- @param lines string[] The response lines.
+--- @return string|nil verdict The verdict, trimmed, or nil when the response has neither.
+function Protocol.responseVerdict(lines)
+  for _, line in ipairs(lines or {}) do
+    local verdict = line:match("(%[SUCCESS%].-)%s*$") or line:match("(%[ERROR%].-)%s*$")
+    if verdict then
+      return verdict
     end
   end
   return nil

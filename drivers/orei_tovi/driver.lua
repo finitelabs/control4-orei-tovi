@@ -311,20 +311,6 @@ end
 -- Per-endpoint IR and serial bindings
 --------------------------------------------------------------------------------
 
---- Whether two-way serial is configured and possible.
---- @return string|nil host Controller host when two-way serial should run.
---- @return integer|nil port Controller Telnet port.
-local function twoWayTarget()
-  if Properties["Serial Pass-Through"] ~= "Two-Way" or Properties["Control Method"] == "Serial" then
-    return nil, nil
-  end
-  local host = tostring(Properties["IP Address"] or ""):gsub("^%s+", ""):gsub("%s+$", "")
-  if host == "" then
-    return nil, nil
-  end
-  return host, tointeger(Properties["Port"]) or 23
-end
-
 --- The device bound to one of our provider bindings.
 --- @param bindingId integer The binding id.
 --- @param hint integer|nil The device id OnBindingChanged supplied.
@@ -340,8 +326,7 @@ local function boundConsumer(bindingId, hint)
   return nil
 end
 
---- Pushes the bound device driver's serial settings to the endpoint's port and
---- starts or stops two-way mode to match.
+--- Pushes the bound device driver's serial settings to the endpoint's port.
 --- @param bindingId integer The RS_232 binding id.
 --- @param deviceId integer|nil The bound device, if known.
 local function syncSerialBinding(bindingId, deviceId)
@@ -350,21 +335,12 @@ local function syncSerialBinding(bindingId, deviceId)
     return
   end
   local consumer = boundConsumer(bindingId, deviceId)
-  if not consumer then
-    port:stop()
-    return
+  if consumer then
+    port:applySettings(Protocol.parseSerialSettings(C4:GetDeviceData(consumer, "serialsettings")))
   end
-  local settings = Protocol.parseSerialSettings(C4:GetDeviceData(consumer, "serialsettings"))
-  if settings then
-    port:applySettings(settings)
-  else
-    log:info("%s: bound device %s declares no serial settings; leaving the port as configured", port._name, consumer)
-  end
-  port:setTwoWay(twoWayTarget())
 end
 
---- Re-applies serial settings and two-way mode for every bound RS_232 binding
---- (after a reconnect, or when the pass-through mode changes).
+--- Re-applies serial settings for every bound RS_232 binding (after a reconnect).
 local function syncAllSerialBindings()
   for bindingId, _ in pairs(serialPorts) do
     syncSerialBinding(bindingId, nil)
@@ -416,9 +392,6 @@ local function attachEndpointBindings(kind, id)
         request = function(command, opts)
           return controller:request(command, opts)
         end,
-        deliver = function(bytes)
-          SendToProxy(bindingId, "SERIAL_DATA", C4:Base64Encode(bytes), "NOTIFY")
-        end,
       })
     serialPorts[bindingId] = port
     RFP[bindingId] = function(_idBinding, strCommand, tParams)
@@ -432,8 +405,6 @@ local function attachEndpointBindings(kind, id)
     OBC[bindingId] = function(_idBinding, _strClass, bIsBound, otherDeviceId)
       if bIsBound then
         syncSerialBinding(bindingId, otherDeviceId)
-      else
-        port:stop()
       end
     end
   end
@@ -451,7 +422,6 @@ local function detachEndpointBindings(kind, id)
   end
   local serialBinding = bindings:getDynamicBinding(constants.NS_SERIAL, key)
   if serialBinding and serialPorts[serialBinding.bindingId] then
-    serialPorts[serialBinding.bindingId]:stop()
     serialPorts[serialBinding.bindingId] = nil
   end
   bindings:deleteBinding(constants.NS_IR, key)
@@ -1272,9 +1242,6 @@ function OnDriverDestroyed()
   for _, emitter in pairs(irEmitters) do
     emitter:stop()
   end
-  for _, port in pairs(serialPorts) do
-    port:stop()
-  end
   persist:flush()
 end
 
@@ -1314,7 +1281,6 @@ function OPC.Control_Method(v)
   local attribute = network and constants.SHOW_PROPERTY or constants.HIDE_PROPERTY
   C4:SetPropertyAttribs("IP Address", attribute)
   C4:SetPropertyAttribs("Port", attribute)
-  C4:SetPropertyAttribs("Serial Pass-Through", attribute)
   if gInitialized then
     restartController()
   end
@@ -1335,12 +1301,6 @@ end
 function OPC.Poll_Interval_Seconds(_v)
   if gInitialized then
     restartPolling()
-  end
-end
-
-function OPC.Serial_Pass_Through(_v)
-  if gInitialized then
-    syncAllSerialBindings()
   end
 end
 
@@ -1582,14 +1542,8 @@ function EC.Send_Serial(tParams)
     log:warn("Send Serial: nothing to send from '%s'", text)
     return
   end
-  local binding = bindings:getDynamicBinding(constants.NS_SERIAL, System.key(kind, id))
-  local port = binding and serialPorts[binding.bindingId]
-  if port then
-    port:send(bytes)
-  else
-    for _, command in ipairs(Protocol.sendGuestHex(kind, id, bytes)) do
-      sendCommand(command, HIGH)
-    end
+  for _, command in ipairs(Protocol.sendGuestHex(kind, id, bytes)) do
+    sendCommand(command, HIGH)
   end
 end
 
@@ -1789,9 +1743,6 @@ function EC.Reset_Driver(tParams)
   controller:stop()
   for _, emitter in pairs(irEmitters) do
     emitter:stop()
-  end
-  for _, port in pairs(serialPorts) do
-    port:stop()
   end
   irEmitters, serialPorts = {}, {}
   CancelTimer("Registration")

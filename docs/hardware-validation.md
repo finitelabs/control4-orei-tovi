@@ -15,7 +15,9 @@ action cover most of the checks.
 
 | Check | How | Driver assumes |
 | --- | --- | --- |
-| Connect and prompt | Set the IP address. `Driver Status` reaches `Connected`. | A banner, then a prompt `X4UH-CB>` with no newline; a bare CR returns a prompt. Prompts may arrive back to back on one line. |
+| Connect and prompt | Set the IP address. `Driver Status` reaches `Connected`. | A prompt `X4UH-CB>` with no newline is printed on connect, and is not trusted. The driver sends `EXITGUEST` + CR and waits for the controller's `[SUCCESS]` or `[ERROR]` answer, then a bare CR and its prompt, then for the line to stay quiet for 300 ms plus however long that answer took. The Ultra log shows each step as `sync ->` and `sync <-`. Record the answer to `EXITGUEST`. |
+| EXITGUEST framing | Ultra log of a connect. | `EXITGUEST` + CR is answered within a second. If the log shows a second `sync -> EXITGUEST` (the token alone, with no CR), or `did not answer EXITGUEST`, record it. |
+| Left in guest mode | With the driver's IP address cleared, type `TOV SET DEC ddd GUEST` in a Telnet session and close it. Set the IP address again. | The command line is still in guest mode and executes nothing. The driver's `EXITGUEST` takes it out and `Driver Status` reaches `Connected`. If it says `The controller is not answering commands` instead, record the Ultra log, then run `Leaving guest mode` in section 5 before power-cycling the X4UH-CB. |
 | Echo | Ultra log after connect. | Echoed command lines are dropped if the controller echoes. |
 | `TOV` prefix | Works if status polls succeed. | Every command starts with `TOV`, as the API reference shows. |
 | Session survives idle | Leave the system idle for an hour. | No idle timeout, or the driver reconnects with backoff. |
@@ -54,9 +56,51 @@ action cover most of the checks.
 | Check | How | Driver assumes |
 | --- | --- | --- |
 | Settings | Bind a serial device driver to **Decoder N RS-232**. | `GUEST ON BR n BIT 8n1` applies the device driver's baud and format. |
-| Send Only | Send a command from the device driver. | `SENDGUEST HEX` bytes go out unchanged, with no CR/LF added. |
-| Two-Way | `Serial Pass-Through` = `Two-Way`; check the device driver gets replies. | A second Telnet session in `GUEST` mode passes bytes both ways; `EXITGUEST` + CR leaves it. |
-| Session limit | Bind several RS-232 connections in Two-Way. | Unknown limit. Note how many sessions the controller accepts. |
+| Send | Send a command from the device driver. | `SENDGUEST HEX` bytes go out unchanged, with no CR/LF added. |
+| Send to an offline endpoint | Unplug a decoder's network cable, wait two polls, send a serial command to it. | `SENDGUEST HEX` returns an `[ERROR]` promptly and the next command proceeds. Record the reply and how long it took. |
+
+### One command line, and guest mode
+
+The driver keeps one connection to the controller and never enters guest mode,
+so RS-232 pass-through is send-only. A log from a real X4UH-CB is explained line
+for line by the controller having one command line that every Telnet client
+shares: input from all of them feeds one parser, guest mode belongs to the
+command line and not to the session that asked for it, and it outlives that
+session. The API reference does not say so. These checks settle it, and are
+what returning replies to serial device drivers would have to be built on.
+
+Disconnect the driver first and check `Driver Status`: with `Control Method` =
+`Network`, clear `IP Address` (it reads `Enter the controller's IP address`);
+with `Serial`, unbind the **Controller RS-232** connection (it reads
+`Bind the Controller RS-232 connection to a serial port`). A connected driver
+polls the same command line, and the `EXITGUEST` it sends after a timed-out poll
+ends guest mode in the middle of a check.
+
+Use a Telnet client that logs the session and sends each key as it is typed
+(local line editing off). A client that holds a line until Enter sends nothing
+for the steps marked "without Enter", and what was typed goes out with the next
+command. Open two windows, **A** and **B**, and record exactly what each one
+prints. `ddd` is the three-digit ID of an online decoder, for example `003`.
+Connect a PC running a serial terminal to that decoder's RS-232 port in place of
+the display, to see what leaves the port and to answer by hand.
+
+| Check | How | To record |
+| --- | --- | --- |
+| Shared output | In A send `TOV GET STATUS`. | Does the status block also appear in B? |
+| Shared input | In A type `TOV GET` without Enter; in B type a space, `STATUS`, and Enter. | Is it executed as one command, and where is it printed? |
+| `EXITGUEST` at a prompt | In A send `EXITGUEST`. | The exact text. |
+| Entering guest mode | In A send `TOV SET DEC ddd GUEST`, then type a line in A and answer it from the serial terminal. | Is anything printed on entry? Does the line leave the port as it is typed or on Enter? Does the answer show in A, B, or both? |
+| Guest mode is global | With A in guest mode, press Enter in B and send `TOV GET STATUS`. | Does anything print in either window, and does the text come out of the port? |
+| Guest mode outlives a session | Close A without `EXITGUEST`; send `TOV GET STATUS` in B; open a third window. | Is B answered? What does the new window print on connect? |
+| Leaving guest mode | In guest mode send `xxEXITGUEST` and Enter. If that left guest mode, enter it again. Type `EXITGUEST` without Enter, wait five seconds, press Enter. If guest mode is still on, paste `EXITGUEST` and Enter as one piece. | Which step left guest mode, and the exact output each time. Does `EXITGUEST` come out of the port? |
+| Guest mode ending by itself | Enter guest mode and leave it idle for five minutes; then power-cycle the decoder. | Does either end guest mode, and is anything printed? |
+| Refusals | Send `TOV SET DEC 099 GUEST` (an ID that is not in the system), and `TOV SET DEC ddd GUEST` with that decoder unplugged. | The text, and the seconds until it appears. |
+
+Several of these checks leave the command line in guest mode. Before
+`Refusals`, and when you finish, send `EXITGUEST` in the form that worked in
+`Leaving guest mode` and confirm that `TOV GET STATUS` prints the status block.
+If no form leaves guest mode, record that and power-cycle the X4UH-CB before
+setting the driver's IP address again.
 
 ## 6. Other commands
 

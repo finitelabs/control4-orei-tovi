@@ -31,8 +31,8 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
   of what room off does.
 - Seven driver sizes, from 4x4 to 128x128, one `.c4z` each.
 - IR and RS-232 connections for every encoder and decoder, so Control4 IR and
-  serial device drivers control equipment through the endpoints, with optional
-  two-way serial.
+  serial device drivers control equipment through the endpoints. RS-232
+  pass-through is send-only.
 - Endpoint health monitoring: Online, Offline, and Offline Alert events,
   variables, and conditionals for every encoder and decoder.
 - Programming commands for routing, decoder output, resolution, and mode, CEC

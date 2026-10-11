@@ -24,20 +24,6 @@
   <config>
     <script file="driver.lua"/>
     <serialsettings>9600 8 none 1 none 232</serialsettings>
-    <properties>
-      <property>
-        <name>Last Serial Received</name>
-        <type>STRING</type>
-        <default/>
-        <readonly>true</readonly>
-      </property>
-      <property>
-        <name>Serial Received Count</name>
-        <type>STRING</type>
-        <default>0</default>
-        <readonly>true</readonly>
-      </property>
-    </properties>
     <actions>
       <action>
         <name>Pulse Power</name>
@@ -52,7 +38,7 @@
         <command>PulseToggle</command>
       </action>
       <action>
-        <name>Send Serial Query</name>
+        <name>Send Serial</name>
         <command>SendSerial</command>
       </action>
     </actions>

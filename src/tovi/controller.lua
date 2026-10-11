@@ -4,7 +4,9 @@
 -- Network: a TcpTransport to the configured address. Serial: the driver's RS_232
 -- consumer binding to a Control4 serial port, written with C4:SendToSerial and
 -- fed from ReceivedFromSerial. Either way the bytes go through one Session, so
--- framing, queueing, and timeouts behave identically.
+-- framing, queueing, and timeouts behave identically. That session is the only
+-- connection the driver ever makes: the controller has one command line, and a
+-- second client on it garbles the first.
 --
 -- Reconnects back off exponentially (2 s doubling to 1 min) and reset to the
 -- floor once the session synchronizes.
@@ -190,10 +192,7 @@ function Controller:_connect()
       return
     end
     self:_setState(State.CONNECTING, self._lastError)
-    -- The serial port is always "up"; synchronizing with a prompt is the connect.
-    -- A session left in guest mode by an earlier run would swallow everything, so
-    -- leave it first; at a normal prompt EXITGUEST is a harmless [ERROR].
-    self:_write("\rEXITGUEST\r")
+    -- The serial port is always "up"; synchronizing with the controller is the connect.
     self._session:open()
   else
     if IsEmpty(config.host) then

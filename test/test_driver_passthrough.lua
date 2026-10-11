@@ -3,9 +3,10 @@
 --   * IR arrives as PULSE / START / STOP with an <ircode> or <codes> macro whose
 --     Pronto pattern goes out unconverted as "IR SEND", honoring repeat count,
 --     delays, macro order, toggle codes, and a held button until its release;
---   * serial arrives as SEND with base64 data and goes out as SENDGUEST HEX; the
---     bound driver's <serialsettings> configure the port; in Two-Way mode a
---     dedicated guest session carries bytes both ways, base64 SERIAL_DATA back.
+--   * serial arrives as SEND with base64 data and goes out as SENDGUEST HEX on the
+--     driver's one connection; the bound driver's <serialsettings> configure the
+--     port; the driver never puts the controller in guest mode, where it would
+--     execute nothing, and takes it back out if another client does.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_passthrough.lua)
 
@@ -17,6 +18,17 @@ local h = Fixtures.boot({
   emulator = { encoders = { [1] = {} }, decoders = { [1] = { source = 1 }, [2] = { online = false } } },
 })
 local emu = h.emu
+
+--- Open connections to the controller.
+local function connections()
+  local open = 0
+  for _, client in ipairs(h.net.clients) do
+    if client.open then
+      open = open + 1
+    end
+  end
+  return open
+end
 
 local POWER = "0000 006D 0000 0022 0157 00AC 0015 0016 0015 05EF"
 local VOL_UP = "0000 006D 0000 0022 0157 00AC 0015 0040 0015 05EF"
@@ -186,50 +198,61 @@ do
   T.eq("port configured", emu.guestConfig["DEC:1"], { baud = 9600, bits = "8n1" })
 end
 
-T.section("Two-way serial")
+T.section("Serial stays on the one connection, in command mode")
 do
-  Local.resetRecords()
-  Properties["Serial Pass-Through"] = "Two-Way"
-  OnPropertyChanged("Serial Pass-Through")
-  -- Connect, prompt, settle, enter guest, quiet second.
-  Local.advance(3000)
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("VOL?\r") })
-  Local.advance(100)
-  local last = emu.serialSends[#emu.serialSends]
-  T.eq("sent through the guest session", { last.data, last.guest }, { "VOL?\r", true })
-  h.net.deliverSerial("DEC", 1, "VOL 22\r")
-  Local.advance(100)
-  local replies = Local.proxyMessages("SERIAL_DATA")
-  T.eq("reply delivered to the bound driver", #replies, 1)
-  T.eq("as base64 on the RS-232 binding", { replies[1].binding, C4:Base64Decode(replies[1].params) }, {
-    decoderSerial,
-    "VOL 22\r",
-  })
-  T.eq("as a notify", replies[1].message, "NOTIFY")
-
-  Properties["Serial Pass-Through"] = "Send Only"
-  OnPropertyChanged("Serial Pass-Through")
-  Local.advance(200)
-  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("MUTE\r") })
-  Local.advance(200)
-  last = emu.serialSends[#emu.serialSends]
-  T.eq("back to SENDGUEST", { last.data, last.guest }, { "MUTE\r", nil })
+  ExecuteCommand("Send Serial", { Endpoint = "Decoder 1 - RX1", Format = "Text", Data = "PWR\\r" })
+  Local.advance(1000)
+  T.eq("one connection, and the only one ever opened", { connections(), #h.net.clients }, { 1, 1 })
+  T.falsy("the controller was not put in guest mode", emu.console.guest)
+  local guestCommands = 0
+  for _, line in ipairs(emu.log) do
+    if line:match("^TOV SET %u+ %d+ GUEST%s*$") then
+      guestCommands = guestCommands + 1
+    end
+  end
+  T.eq("and was never asked to enter it", guestCommands, 0)
+  T.eq("nothing was sent back to the bound driver", #Local.proxyMessages("SERIAL_DATA"), 0)
 end
 
-T.section("Unbinding stops the port")
+T.section("Another client on the controller")
+do
+  -- The controller has one command line. A second Telnet client that puts it in
+  -- guest mode takes it away from everyone, and closing that client does not
+  -- give it back.
+  Local.resetRecords()
+  local opened = #h.net.clients
+  local other = h.net.connect()
+  Local.advance(100)
+  other:Write("TOV SET DEC 001 GUEST\r")
+  other:Close()
+  T.truthy("the command line is in guest mode", emu.console.guest)
+  local log = #emu.log
+  ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1000", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+  Local.advance(60 * 1000)
+  T.falsy("the driver took it back", emu.console.guest)
+  T.eq("without reconnecting", { connections(), Local.fired("Controller Disconnected") }, { 1, false })
+  T.contains("and polls again", table.concat(emu.log, "|", log + 1), "TOV GET STATUS")
+  log = #emu.log
+  ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+  Local.advance(1000)
+  T.contains("commands are executed again", table.concat(emu.log, "|", log + 1), "TOV SET DEC 001 SWITCH 002 VIDEO")
+  T.eq("for real", emu.decoders[1].routes.video, 2)
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("MUTE\r") })
+  Local.advance(200)
+  local last = emu.serialSends[#emu.serialSends]
+  T.eq("serial included", { last.data, last.guest }, { "MUTE\r", nil })
+  T.eq("and the driver opened no connection of its own", #h.net.clients, opened + 1)
+end
+
+T.section("Unbinding")
 do
   C4:Unbind(900, 1)
   OnBindingChanged(decoderSerial, "RS_232", false, 900, 1)
-  Properties["Serial Pass-Through"] = "Two-Way"
-  OnPropertyChanged("Serial Pass-Through")
-  Local.advance(3000)
-  local guests = 0
-  for _, client in ipairs(h.net.clients) do
-    if client.open and client.conn.guest then
-      guests = guests + 1
-    end
-  end
-  T.eq("no guest session for an unbound port", guests, 0)
+  Local.advance(500)
+  ExecuteCommand("Send Serial", { Endpoint = "Decoder 1 - RX1", Format = "Text", Data = "PWR\\r" })
+  Local.advance(1000)
+  T.eq("a programming send still goes out", emu.serialSends[#emu.serialSends].data, "PWR\r")
 end
 
 T.section("Programming sends")

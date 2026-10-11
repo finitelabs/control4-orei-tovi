@@ -13,6 +13,4 @@ hardware. Nothing here ships or runs in CI.
   add it to the project, and bind its **IR** and **Serial** connections to an
   encoder's or decoder's IR and RS-232 connections on the ToVi driver. Its actions
   send IR (pulse, a one-second hold, a toggle code three times) and serial. The
-  emulator log shows what reached the controller, and **Last Serial Received**
-  shows replies (type `serial dec 1 OK\r` into the emulator with the driver in
-  Two-Way serial mode).
+  emulator log shows what reached the controller.

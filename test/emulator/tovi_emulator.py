@@ -8,11 +8,19 @@ blocks, a prompt with no trailing newline, silent GUEST entry, EXITGUEST, and th
 RESET confirmation question. Routing and health are stateful, so routes the driver
 makes show up in the next TOV GET STATUS, and endpoints can be taken offline.
 
+It has ONE command line however many Telnet clients connect: every client's input
+feeds the same parser, every client sees all of its output, and guest mode belongs
+to the command line, not to the client that asked for it. While it lasts, whatever
+any client sends goes out of the endpoint's RS-232 port, and closing a connection
+does not end it; only EXITGUEST does. That is the model that reproduces a log from
+a real X4UH-CB line for line; the API reference does not describe it.
+
 Every command is logged, which is the point when testing pass-through: bind a real
 Control4 IR or serial device driver to the driver's endpoint bindings and the log
 shows exactly what reaches the controller (Pronto words, serial bytes).
 
-It mirrors test/tovi_fixtures.lua, the in-process emulator the unit tests use.
+test/tovi_fixtures.lua is the in-process emulator the unit tests use. It has the
+same command line, plus options for what the firmware may do differently.
 
 Usage:
     python3 test/emulator/tovi_emulator.py [--port 2323] [--encoders 4] [--decoders 4]
@@ -20,7 +28,7 @@ Usage:
 While it runs, type on stdin:
     offline dec 2 | online dec 2 | signal enc 1 off | hdmi dec 1 off
     route dec 1 enc 3            (a change made "elsewhere", e.g. the web GUI)
-    serial dec 1 VOL 22\\r        (bytes from an endpoint's RS-232 port to a guest session)
+    serial dec 1 VOL 22\\r        (bytes from the device on an endpoint's RS-232 port)
     remove enc 4 | add enc 4 | status | quiet on|off (stop answering) | help
 """
 
@@ -42,6 +50,7 @@ SIGNALS = {
     "CEC": "cec",
 }
 IAC, DO, WILL = 255, 253, 251
+EXIT_TOKEN = b"EXITGUEST"
 
 
 def pad_ip(ip):
@@ -89,6 +98,58 @@ class Controller:
         self.guest_config = {}
         self.quiet = False
         self.sessions = set()
+        # The one command line: its unparsed input and its state.
+        self.buffer = b""
+        self.pending_reset = False
+        self.guest = None
+
+    def emit(self, data, from_port=False):
+        """Sends command-line output (or bytes from a port) to every client."""
+        if from_port:
+            data = data.replace(b"\xff", b"\xff\xff")
+        for session in self.sessions:
+            session.transport.write(data)
+
+    def from_port(self, kind, eid, data):
+        """Bytes from the device on a port; they pass only in guest mode for it."""
+        if self.guest != (kind, eid):
+            log(f"PORT {kind} {eid:03d} -> {data!r} (dropped: not in guest mode)")
+            return
+        log(f"GUEST {kind} {eid:03d} -> {data!r}")
+        self.emit(data, from_port=True)
+
+    def receive(self, data):
+        """Input from any client: a command line, or in guest mode bytes for the port."""
+        while data:
+            if self.guest:
+                kind, eid = self.guest
+                head, token, tail = data.partition(EXIT_TOKEN)
+                if head and not self.quiet:
+                    log(f"GUEST {kind} {eid:03d} <- {head!r}")
+                if not token or self.quiet:
+                    return
+                self.guest = None
+                log(f"GUEST MODE left for {kind} {eid:03d}")
+                self.emit(b"[SUCCESS]Exit guest.\r\n" + PROMPT)
+                data = tail
+                continue
+            self.buffer += data
+            data = b""
+            while b"\r" in self.buffer:
+                line, _, self.buffer = self.buffer.partition(b"\r")
+                self.buffer = self.buffer.lstrip(b"\n")
+                text = line.decode("latin-1")
+                log(f"<- {text}")
+                if self.quiet:
+                    continue
+                reply = self.handle(text)
+                if reply is not None:
+                    body = (reply + "\r\n") if reply else ""
+                    self.emit(body.encode("latin-1") + PROMPT)
+                if self.guest:
+                    # Whatever followed the guest command is for the port.
+                    data, self.buffer = self.buffer, b""
+                    break
 
     def table(self, kind):
         return self.encoders if kind == "ENC" else self.decoders
@@ -187,13 +248,13 @@ class Controller:
             ]
         )
 
-    def handle(self, line, session):
+    def handle(self, line):
         """Returns the reply text before the prompt, or None for no reply at all."""
         cmd = line.strip().upper()
         if cmd == "":
             return ""
-        if session.pending_reset:
-            session.pending_reset = False
+        if self.pending_reset:
+            self.pending_reset = False
             return (
                 "[SUCCESS]RESET process ignored."
                 if cmd == "NO"
@@ -204,7 +265,7 @@ class Controller:
         if cmd in ("?", "HELP"):
             return "/*Help And Status Commands*/\r\n?/HELP: Print help information.\r\nTOV GET STATUS: Get all status."
         if cmd.startswith("TOV SET RESET"):
-            session.pending_reset = True
+            self.pending_reset = True
             return 'Sure to RESET system to default settings? Type "Yes" after next prompt to confirm...'
         if cmd.startswith("TOV GET STATUS"):
             return self.status_block()
@@ -217,13 +278,13 @@ class Controller:
         m = re.match(r"^TOV SET (ENC|DEC) (\d+) (.*)$", cmd)
         if m:
             return self.set_endpoint(
-                m.group(1), int(m.group(2)), m.group(3), line, session
+                m.group(1), int(m.group(2)), m.group(3), line
             )
         if cmd.startswith("TOV SET GPIO") or cmd.startswith("TOV APPLY WALL"):
             return "[SUCCESS]Done."
         return "[ERROR]Command not found."
 
-    def set_endpoint(self, kind, eid, args, raw, session):
+    def set_endpoint(self, kind, eid, args, raw):
         endpoints = self.table(kind)
         noun = "encoder" if kind == "ENC" else "decoder"
         targets = list(endpoints) if eid == 0 else [eid]
@@ -292,7 +353,9 @@ class Controller:
             log(f"GUEST CONFIG {kind} {eid:03d}: {self.guest_config[(kind, eid)]}")
             return "[SUCCESS]Set serial guest mode config done."
         if args == "GUEST":
-            session.guest = (kind, eid)
+            if any(not endpoints[t].online for t in targets):
+                return f"[ERROR]{noun.capitalize()} {eid:03d} is offline."
+            self.guest = (kind, eid)
             log(f"GUEST MODE entered for {kind} {eid:03d}")
             return None
         if args == "REBOOT":
@@ -308,11 +371,11 @@ class Controller:
 
 
 class Session(asyncio.Protocol):
+    """One Telnet client. All of them share the controller's one command line."""
+
     def __init__(self, controller):
         self.controller = controller
-        self.buffer = b""
-        self.pending_reset = False
-        self.guest = None
+        self.pending = b""
         self.transport = None
 
     def connection_made(self, transport):
@@ -328,27 +391,32 @@ class Session(asyncio.Protocol):
         log("disconnect")
 
     def data_received(self, data):
-        if self.guest:
-            log(f"GUEST {self.guest[0]} {self.guest[1]:03d} <- {data!r}")
-            if b"EXITGUEST" in data:
-                self.guest = None
-                self.transport.write(b"[SUCCESS]Exit guest.\r\n" + PROMPT)
-            return
-        # Drop Telnet negotiation replies from the client.
-        data = re.sub(rb"\xff[\xfb-\xfe].", b"", data)
-        self.buffer += data
-        while b"\r" in self.buffer:
-            line, _, self.buffer = self.buffer.partition(b"\r")
-            self.buffer = self.buffer.lstrip(b"\n")
-            text = line.decode("latin-1")
-            log(f"<- {text}")
-            if self.controller.quiet:
-                continue
-            reply = self.controller.handle(text, self)
-            if reply is None:
-                continue
-            body = (reply + "\r\n") if reply else ""
-            self.transport.write(body.encode("latin-1") + PROMPT)
+        self.controller.receive(self.unframe(data))
+
+    def unframe(self, data):
+        """Strips Telnet negotiation and un-doubles 0xFF, across split reads."""
+        data = self.pending + data
+        self.pending = b""
+        out = bytearray()
+        i = 0
+        while i < len(data):
+            if data[i] != IAC:
+                out.append(data[i])
+                i += 1
+            elif i + 1 >= len(data):
+                self.pending = data[i:]
+                break
+            elif data[i + 1] == IAC:
+                out.append(IAC)
+                i += 2
+            elif 251 <= data[i + 1] <= 254:
+                if i + 2 >= len(data):
+                    self.pending = data[i:]
+                    break
+                i += 3
+            else:
+                i += 2
+        return bytes(out)
 
 
 async def console(controller):
@@ -392,10 +460,7 @@ async def console(controller):
                     .decode("unicode_escape")
                     .encode("latin-1")
                 )
-                for session in controller.sessions:
-                    if session.guest == (kind, eid):
-                        session.transport.write(data)
-                        log(f"GUEST {kind} {eid:03d} -> {data!r}")
+                controller.from_port(kind, eid, data)
             elif verb == "quiet":
                 controller.quiet = words[1].lower() == "on"
             elif verb == "status":

@@ -3,7 +3,6 @@
 
 local IR_BINDING = 1
 local SERIAL_BINDING = 2
-local received = 0
 
 function ExecuteCommand(strCommand, tParams)
   if strCommand == "LUA_ACTION" and tParams then
@@ -24,11 +23,4 @@ function ExecuteCommand(strCommand, tParams)
   elseif strCommand == "SendSerial" then
     C4:SendToSerial(SERIAL_BINDING, "VOL?\r")
   end
-end
-
-function ReceivedFromSerial(idBinding, strData)
-  received = received + 1
-  print(string.format("ToVi Test Device: serial on %d: %q", idBinding, strData))
-  C4:UpdateProperty("Last Serial Received", strData)
-  C4:UpdateProperty("Serial Received Count", tostring(received))
 end

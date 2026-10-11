@@ -284,16 +284,6 @@
         <default>Pass-Through Settings</default>
       </property>
       <property>
-        <name>Serial Pass-Through</name>
-        <type>LIST</type>
-        <items>
-          <item>Send Only</item>
-          <item>Two-Way</item>
-        </items>
-        <default>Send Only</default>
-        <description>Two-Way opens an extra Telnet session per bound RS-232 connection so replies reach the device driver. Network control only.</description>
-      </property>
-      <property>
         <name>Honor IR Repeat Count</name>
         <type>LIST</type>
         <items>
