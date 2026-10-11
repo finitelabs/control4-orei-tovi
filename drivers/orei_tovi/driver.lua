@@ -276,9 +276,9 @@ end
 --- Reads this size's encoder input and decoder output counts from its AV switch
 --- capabilities, so routes beyond them are not reported to the proxy.
 local function readAvSlots()
-  local capabilities = tostring(C4:GetDriverConfigInfo("capabilities") or "")
-  encoderSlots = tointeger(capabilities:match("<video_consumer_count>(%d+)</video_consumer_count>")) or 0
-  decoderSlots = tointeger(capabilities:match("<video_provider_count>(%d+)</video_provider_count>")) or 0
+  local capabilities = ParseXml("<root>" .. tostring(C4:GetDriverConfigInfo("capabilities") or "") .. "</root>")
+  encoderSlots = tointeger(Select(capabilities, "root", "video_consumer_count")) or 0
+  decoderSlots = tointeger(Select(capabilities, "root", "video_provider_count")) or 0
 end
 
 --- Tells the proxy which input feeds an output, only when it changed.
