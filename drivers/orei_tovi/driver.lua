@@ -1114,14 +1114,25 @@ end
 --------------------------------------------------------------------------------
 
 --#ifndef DRIVERCENTRAL
---- Device ids of every instance of this driver, lowest first. The lowest is the
---- leader that runs update checks.
+--- Device ids of every instance of this driver, of any size, lowest first. The
+--- lowest is the leader that runs update checks for every installed size.
 --- @return integer[] ids The ids.
 local function getDriverIds()
-  local drivers = C4:GetDevicesByC4iName(C4:GetDriverFileName()) or {}
-  local ids = {}
-  for id, _ in pairs(drivers) do
-    ids[#ids + 1] = tointeger(id)
+  local filenames = { C4:GetDriverFileName() }
+  for _, filename in ipairs(DRIVER_FILENAMES) do
+    if filename ~= filenames[1] then
+      filenames[#filenames + 1] = filename
+    end
+  end
+  local ids, seen = {}, {}
+  for _, filename in ipairs(filenames) do
+    for id in pairs(C4:GetDevicesByC4iName(filename) or {}) do
+      id = tointeger(id)
+      if id and not seen[id] then
+        seen[id] = true
+        ids[#ids + 1] = id
+      end
+    end
   end
   table.sort(ids)
   return ids

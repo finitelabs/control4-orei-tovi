@@ -5,7 +5,9 @@
 --   * an encoder routed to a decoder inside the size is reported, and one beyond
 --     the size reads as no input;
 --   * endpoints beyond the size are still discovered, monitored, and given IR and
---     RS-232 connections and programming.
+--     RS-232 connections and programming;
+--   * instances of different sizes elect one update leader between them and keep
+--     their update settings in step.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_sizes.lua)
 
@@ -69,6 +71,41 @@ do
   T.eq("routed", emu.decoders[6].routes.video, 5)
   T.eq("source variable", Variables["Decoder 6 Source"], "5")
   T.eq("but not reported to the proxy", ioc(), "")
+end
+
+T.section("One update leader across every installed size")
+do
+  local myId = C4:GetDeviceID()
+  DRIVER_FILENAMES = { "orei_tovi_4x4.c4z", "orei_tovi_8x8.c4z" }
+  local installed = { ["orei_tovi_4x4.c4z"] = { [myId] = {} }, ["orei_tovi_8x8.c4z"] = { [myId - 1] = {} } }
+  C4.GetDriverFileName = function()
+    return "orei_tovi_4x4.c4z"
+  end
+  C4.GetDevicesByC4iName = function(_, filename)
+    return installed[filename]
+  end
+  C4.SendUIRequest = function()
+    return ""
+  end
+  local sent = {}
+  C4.SendToDevice = function(_, deviceId, command, params)
+    sent[#sent + 1] = string.format("%d %s %s=%s", deviceId, command, params.Name, params.Value)
+  end
+  local checks = 0
+  UpdateDrivers = function()
+    checks = checks + 1
+  end
+  Properties["Automatic Updates"] = "True"
+
+  Local.advance(30 * 60 * 1000)
+  T.eq("an 8x8 with a lower id leads", checks, 0)
+  Properties["Update Channel"] = "Prerelease"
+  OnPropertyChanged("Update Channel")
+  T.eq("settings reach the 8x8", sent, { string.format("%d UPDATE_PROPERTY Update Channel=Prerelease", myId - 1) })
+
+  installed["orei_tovi_8x8.c4z"] = { [myId + 1] = {} }
+  Local.advance(30 * 60 * 1000)
+  T.eq("the lowest id leads whatever its size", checks, 1)
 end
 
 T.finish()
