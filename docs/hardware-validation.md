@@ -56,7 +56,7 @@ action cover most of the checks.
 | Check | How | Driver assumes |
 | --- | --- | --- |
 | Settings | Bind a serial device driver to **Decoder N RS-232**. | `GUEST ON BR n BIT 8n1` applies the device driver's baud and format. |
-| Send | Send a command from the device driver. | `SENDGUEST HEX` bytes go out unchanged, with no CR/LF added. |
+| Send | Send a command from the device driver. | Director hands the driver each write as base64, and `SENDGUEST HEX` puts the decoded bytes out unchanged, with no CR/LF added. Check that the device receives exactly what the device driver sent. |
 | Send to an offline endpoint | Unplug a decoder's network cable, wait two polls, send a serial command to it. | `SENDGUEST HEX` returns an `[ERROR]` promptly and the next command proceeds. Record the reply and how long it took. |
 
 ### One command line, and guest mode
