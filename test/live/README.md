@@ -7,7 +7,8 @@ hardware. Nothing here ships or runs in CI.
   on a machine the controller can reach (`make emulator`, port 2323), and point
   the driver's **IP Address** and **Port** at it.
 - `tovi_test_device/` is a minimal device driver that consumes IR (`IR_OUT`) and
-  serial (`RS_232`) the way a real TV or Apple TV driver does. Package it with
+  serial (`RS_232`) through the standard Director calls any device driver uses.
+  Package it with
   `cd test/live/tovi_test_device && zip ../tovi_test_device.c4z driver.xml driver.lua`,
   add it to the project, and bind its **IR** and **Serial** connections to an
   encoder's or decoder's IR and RS-232 connections on the ToVi driver. Its actions

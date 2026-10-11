@@ -16,8 +16,8 @@
   </composer_categories>
   <!--
     Test-only device for exercising the ToVi driver's IR_OUT and RS_232 provider
-    bindings on a live controller. It drives the same Director paths a real TV or
-    Apple TV driver does: C4:SendIR / SendIRStart / SendIRStop with codes from the
+    bindings on a live controller through the standard Director calls:
+    C4:SendIR / SendIRStart / SendIRStop with codes from the
     irsection below, and C4:SendToSerial with the serial settings declared here.
     Not shipped.
   -->
