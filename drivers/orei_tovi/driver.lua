@@ -119,6 +119,9 @@ local recentSelection = {}
 --- "decoder:signal" -> count of routes issued, so only the newest reports.
 --- @type table<string, integer>
 local routeIssued = {}
+--- decoder id -> the legs the proxy has disconnected that room off has yet to act on.
+--- @type table<integer, { video: boolean, audio: boolean }>
+local pendingRoomOff = {}
 --- decoder id -> true when the driver's last output write turned it off or failed.
 --- @type table<integer, boolean>
 local outputTurnedOff = {}
@@ -920,6 +923,11 @@ local function roomOff(decoder, video, audio)
   local action = Properties["Room Off Action"]
   log:info("Room off on decoder %d (%s)", decoder, action)
   if action == "Disconnect Source" then
+    local endpoint = system:get(DEC, decoder)
+    if endpoint and endpoint.mode == "VW" then
+      log:info("Decoder %d is in video wall mode; leaving its source connected", decoder)
+      return
+    end
     if video then
       routeSignal(decoder, 0, Protocol.Signal.VIDEO)
     end
@@ -929,6 +937,13 @@ local function roomOff(decoder, video, audio)
   elseif action == "Turn Off Decoder Output" and video then
     setDecoderOutput(decoder, false)
   end
+end
+
+--- Calls off a pending room off (the room selected something, or reconnected).
+--- @param decoder integer The decoder id.
+local function cancelRoomOff(decoder)
+  CancelTimer("RoomOff:" .. decoder)
+  pendingRoomOff[decoder] = nil
 end
 
 --------------------------------------------------------------------------------
@@ -946,7 +961,9 @@ function RFP.SET_INPUT(idBinding, _strCommand, tParams)
     return
   end
   markSelection(decoder)
-  CancelTimer("RoomOff:" .. decoder)
+  cancelRoomOff(decoder)
+  -- Room off may have turned the output off, whatever mode the decoder is in.
+  restoreOutput(decoder)
   local endpoint = system:get(DEC, decoder)
   if endpoint and endpoint.mode == "VW" then
     log:info("Decoder %d is in video wall mode; not switching it", decoder)
@@ -954,7 +971,6 @@ function RFP.SET_INPUT(idBinding, _strCommand, tParams)
   end
   local video, audio = requestedLegs(tParams)
   log:debug("SET_INPUT encoder %d -> decoder %d (video=%s, audio=%s)", encoder, decoder, video, audio)
-  restoreOutput(decoder)
   if video then
     routeSignal(decoder, encoder, Protocol.Signal.VIDEO)
     if Properties["Audio Follows Video"] ~= "No" then
@@ -977,7 +993,7 @@ function RFP.CONNECT_OUTPUT(idBinding, _strCommand, tParams)
   if not decoder then
     return
   end
-  CancelTimer("RoomOff:" .. decoder)
+  cancelRoomOff(decoder)
   restoreOutput(decoder)
 end
 
@@ -993,9 +1009,15 @@ function RFP.DISCONNECT_OUTPUT(idBinding, _strCommand, tParams)
     log:debug("Ignoring DISCONNECT_OUTPUT on decoder %d right after a selection", decoder)
     return
   end
+  -- The proxy disconnects video and audio as separate messages; room off acts on
+  -- every leg that arrives before the delay runs out.
   local video, audio = requestedLegs(tParams)
+  local legs = pendingRoomOff[decoder] or { video = false, audio = false }
+  legs.video, legs.audio = legs.video or video, legs.audio or audio
+  pendingRoomOff[decoder] = legs
   SetTimer("RoomOff:" .. decoder, ROOM_OFF_DELAY_MS, function()
-    roomOff(decoder, video, audio)
+    pendingRoomOff[decoder] = nil
+    roomOff(decoder, legs.video, legs.audio)
   end)
 end
 

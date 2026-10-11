@@ -174,6 +174,60 @@ do
   T.eq("output on", emu.decoders[2].output, true)
 end
 
+T.section("Room off arrives one leg at a time")
+do
+  -- The proxy switches video and audio separately, so it disconnects them separately.
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(200)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "False", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("the video leg still turns the output off", emu.decoders[2].output, false)
+
+  Properties["Room Off Action"] = "Disconnect Source"
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("routed again", { emu.decoders[2].routes.video, emu.decoders[2].routes.audio }, { 1, 1 })
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(200)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "False", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("both legs are unrouted", { emu.decoders[2].routes.video, emu.decoders[2].routes.audio }, { 0, 0 })
+
+  -- A reconnect calls off every leg that was waiting, not only the last.
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(200)
+  ReceivedFromProxy(5001, "CONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "False", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("a cancelled leg does not come back with a later one", emu.decoders[2].routes.video, 1)
+  -- So does a selection.
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(200)
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "False", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("nor one cancelled by a selection", emu.decoders[2].routes.video, 1)
+
+  Properties["Room Off Action"] = "Turn Off Decoder Output"
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(3000)
+  -- A leg that has had its room off is not carried into the next one.
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(2000)
+  ExecuteCommand("Decoder Output", { Decoder = "Decoder 2 - Kitchen", State = "On" })
+  Local.advance(500)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "False", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("a leg that has run is not repeated by a later one", emu.decoders[2].output, true)
+end
+
 T.section("Room off: Disconnect Source")
 do
   Properties["Room Off Action"] = "Disconnect Source"
@@ -198,6 +252,26 @@ do
   setInput({ INPUT = "1001", OUTPUT = "2003", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
   Local.advance(500)
   T.eq("untouched", emu.decoders[4].routes.video, before)
+
+  -- Room off does not take a wall tile's source away either, since no selection
+  -- would give it back.
+  emu.decoders[4].routes.video, emu.decoders[4].routes.audio = 2, 2
+  Properties["Room Off Action"] = "Disconnect Source"
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2003", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(200)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2003", VIDEO = "False", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("its source stays", { emu.decoders[4].routes.video, emu.decoders[4].routes.audio }, { 2, 2 })
+  -- Its output can be turned off, and the next selection turns it back on.
+  Properties["Room Off Action"] = "Turn Off Decoder Output"
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2003", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("output off", emu.decoders[4].output, false)
+  setInput({ INPUT = "1001", OUTPUT = "2003", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+  T.eq("and back on with the next selection", emu.decoders[4].output, true)
+  T.eq("which still does not switch it", emu.decoders[4].routes.video, 2)
 end
 
 T.section("Programming output and mode changes count at once")

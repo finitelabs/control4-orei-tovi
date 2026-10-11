@@ -432,8 +432,9 @@ video source. Default is `No`.
 
 Selects what happens to a decoder when the room using it turns off.
 `Turn Off Decoder Output` turns the decoder's HDMI output off until the room
-selects a source again, `Disconnect Source` routes the decoder to no encoder,
-and `Leave Connected` changes nothing. Default is `Turn Off Decoder Output`.
+selects a source again, `Disconnect Source` routes the decoder to no encoder (a
+decoder in video-wall mode keeps its source), and `Leave Connected` changes
+nothing. Default is `Turn Off Decoder Output`.
 
 #### Monitoring Settings
 
