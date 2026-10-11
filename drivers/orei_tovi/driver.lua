@@ -718,10 +718,14 @@ local function handleChanges(changes)
       end
     elseif change.type == "signal" then
       values:update(variableName(kind, id, "Signal"), value, "BOOL")
-      fireEndpointEvent(kind, id, value and "signal_detected" or "signal_lost")
+      if not change.seeded then
+        fireEndpointEvent(kind, id, value and "signal_detected" or "signal_lost")
+      end
     elseif change.type == "display" then
       values:update(variableName(kind, id, "Display Connected"), value, "BOOL")
-      fireEndpointEvent(kind, id, value and "display_connected" or "display_disconnected")
+      if not change.seeded then
+        fireEndpointEvent(kind, id, value and "display_connected" or "display_disconnected")
+      end
     elseif change.type == "source" then
       values:update(variableName(kind, id, "Source"), value or 0, "NUMBER")
       notifyRoute(id, value, "VIDEO")
@@ -1067,7 +1071,11 @@ local function onControllerState(state, detail)
   values:update("Controller Online", connected, "BOOL")
   if connected ~= wasConnected then
     wasConnected = connected
-    C4:FireEvent(connected and "Controller Connected" or "Controller Disconnected")
+    -- Destroying the driver (an update or a delete) closes the session, but the
+    -- controller has not gone anywhere.
+    if gInitialized then
+      C4:FireEvent(connected and "Controller Connected" or "Controller Disconnected")
+    end
   end
 end
 
@@ -1235,6 +1243,7 @@ end
 
 function OnDriverDestroyed()
   log:trace("OnDriverDestroyed()")
+  gInitialized = false
   CancelTimer("Registration")
   CancelTimer("StatusPoll")
   CancelTimer("HealthCheck")

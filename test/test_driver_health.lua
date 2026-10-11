@@ -4,7 +4,9 @@
 --   * Offline / Online / Offline Alert events fire on transitions only, and the
 --     alert fires once per outage unless a repeat interval is set;
 --   * an endpoint the driver itself rebooted does not raise alarms;
---   * a driver reload neither re-announces nor forgets an outage;
+--   * a driver reload neither re-announces nor forgets an outage, re-reads signal
+--     and display into their variables without firing their events, and destroying
+--     the driver does not announce a controller disconnect;
 --   * conditionals read live state, and missing endpoints can be cleaned up.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_health.lua)
@@ -169,6 +171,7 @@ T.section("Driver reload keeps the outage")
 do
   Local.resetRecords()
   OnDriverDestroyed()
+  T.falsy("destroying the driver announces no disconnect", Local.fired("Controller Disconnected"))
   Local.clearTimers()
   -- A reload is a fresh Lua state over the same persistent storage.
   T.unload("^lib%.", "^tovi%.", "^constants$")
@@ -182,6 +185,10 @@ do
   T.truthy("bindings restored", Fixtures.bindingId("Encoder 2 IR"))
   T.eq("summary", Properties["Endpoints"], "2 encoders, 3 decoders (1 offline)")
   T.truthy("conditional still works", TC[conditionalName("Decoder 1 online")]("x", { VALUE = "Online" }))
+  T.eq("signal re-read", Variables["Encoder 1 Signal"], "1")
+  T.eq("display re-read", Variables["Decoder 1 Display Connected"], "1")
+  T.falsy("signal event not fired", Local.fired("Encoder 1 Signal Detected"))
+  T.falsy("display event not fired", Local.fired("Decoder 1 Display Connected"))
 end
 
 T.section("Remove Missing Endpoints")

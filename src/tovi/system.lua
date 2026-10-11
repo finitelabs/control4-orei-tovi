@@ -57,6 +57,7 @@ local ENDPOINTS_PERSIST_KEY = "Endpoints"
 --- @field kind EndpointKind The endpoint kind.
 --- @field id integer The endpoint id.
 --- @field value any The new value, where the change has one.
+--- @field seeded boolean|nil A restored endpoint's first reading: update its variable, but it is not a transition.
 
 --- Fields persisted per endpoint; live readings (routes, signal) are re-read on
 --- the first poll and do not need to survive a reload.
@@ -193,14 +194,16 @@ end
 --- @param field string The field to update.
 --- @param value any The new value.
 --- @param changeType string|nil Change type to report when the value changes.
---- @param seeding boolean True on the endpoint's first sighting (report nothing).
-local function track(changes, endpoint, field, value, changeType, seeding)
+--- @param quiet boolean True when the reading is not a transition (first sighting, or restored).
+--- @param seed boolean|nil Report a quiet reading anyway, marked seeded, so its variable is set.
+local function track(changes, endpoint, field, value, changeType, quiet, seed)
   if value == nil or endpoint[field] == value then
     return
   end
   endpoint[field] = value
-  if changeType and not seeding then
-    changes[#changes + 1] = { type = changeType, kind = endpoint.kind, id = endpoint.id, value = value }
+  if changeType and (not quiet or seed) then
+    changes[#changes + 1] =
+      { type = changeType, kind = endpoint.kind, id = endpoint.id, value = value, seeded = quiet or nil }
   end
 end
 
@@ -274,12 +277,15 @@ function System:applyStatus(status, now)
       if not seeding then
         self:_reach(endpoint, row.online ~= false, now, changes)
       end
-      local quiet = seeding or endpoint.fresh == true
+      -- A restored endpoint's signal and display were not saved, so their first reading
+      -- after a reload still has to reach the variables, without firing transition events.
+      local restored = not seeding and endpoint.fresh == true
+      local quiet = seeding or restored
       endpoint.fresh = nil
       if group.kind == Protocol.Kind.ENCODER then
-        track(changes, endpoint, "signal", row.signal, "signal", quiet)
+        track(changes, endpoint, "signal", row.signal, "signal", quiet, restored)
       else
-        track(changes, endpoint, "hdmi", row.hdmi, "display", quiet)
+        track(changes, endpoint, "hdmi", row.hdmi, "display", quiet, restored)
         -- Routes are always reported, even on first sighting: the proxy needs them.
         track(changes, endpoint, "source", row.source, "source", false)
         track(changes, endpoint, "mode", row.mode, "mode", quiet)
