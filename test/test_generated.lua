@@ -98,6 +98,17 @@ do
   T.contains("package named per size", c4zproj, 'name="orei_tovi___SIZE__"')
   T.contains("DriverCentral file name per size", driverLua, 'DC_FILENAME = "orei_tovi___SIZE__.c4z"')
   T.contains("updater lists every size", driverLua, "-- #variant-filenames orei_tovi")
+  -- An unbalanced block does not fail the build: it only prints an error and
+  -- lets one distribution's code into the other.
+  local opens, closes = 0, 0
+  for line in driverLua:gmatch("[^\n]+") do
+    if line:match("^%s*%-%-%s*#ifn?def%s") then
+      opens = opens + 1
+    elseif line:match("^%s*%-%-%s*#endif%s*$") then
+      closes = closes + 1
+    end
+  end
+  T.eq("every distribution block is closed and every close has its block", opens, closes)
 end
 
 T.section("Each size's driver.xml")
