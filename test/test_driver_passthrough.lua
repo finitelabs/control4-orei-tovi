@@ -2,7 +2,8 @@
 -- (TVs, Apple TV, receivers) attach to:
 --   * IR arrives as PULSE / START / STOP with an <ircode> or <codes> macro whose
 --     Pronto pattern goes out unconverted as "IR SEND", honoring repeat count,
---     delays, macro order, toggle codes, and a held button until its release;
+--     delays, macro order, toggle codes (a held button is one press), and a held
+--     button until its release or fifteen seconds on the clock;
 --   * serial arrives as SEND with base64 data and goes out as SENDGUEST HEX on the
 --     driver's one connection; the bound driver's <serialsettings> configure the
 --     port; the driver never puts the controller in guest mode, where it would
@@ -143,6 +144,25 @@ do
   T.eq("force stop releases", #irSentTo("DEC", 1), count)
 end
 
+T.section("IR toggle code after a hold")
+do
+  emu.irSends = {}
+  ReceivedFromProxy(decoderIr, "START", { data = ircode(TOGGLE_A, { altpattern = TOGGLE_B }) })
+  Local.advance(1000)
+  ReceivedFromProxy(decoderIr, "STOP", { data = ircode(TOGGLE_A, { altpattern = TOGGLE_B }) })
+  Local.advance(1000)
+  local held = irSentTo("DEC", 1)
+  local same = #held >= 4
+  for _, words in ipairs(held) do
+    same = same and words == held[1]
+  end
+  T.check("the toggle stays put while the button is held", same, #held .. " sends")
+  ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(TOGGLE_A, { altpattern = TOGGLE_B }) })
+  Local.advance(500)
+  local sent = irSentTo("DEC", 1)
+  T.neq("and flips for the next press, so it is not read as the same press", sent[#sent], held[1])
+end
+
 T.section("IR hold safety cap")
 do
   emu.irSends = {}
@@ -152,6 +172,41 @@ do
   Local.advance(10 * 1000)
   T.eq("gave up without a STOP", #irSentTo("DEC", 1), count)
   T.check("but held for a while first", count > 20, count .. " sends")
+end
+
+T.section("IR hold safety cap when sends are slow")
+do
+  -- Each send takes two and a half seconds, far longer than the gap between sends.
+  emu.irSends = {}
+  emu.answerDelayMs = 2500
+  ReceivedFromProxy(decoderIr, "START", { data = ircode(VOL_UP) })
+  Local.advance(20 * 1000)
+  emu.answerDelayMs = 0
+  Local.advance(5 * 1000)
+  local held = #irSentTo("DEC", 1)
+  T.check("it repeated while it could", held >= 4, held .. " sends")
+  Local.advance(60 * 1000)
+  T.eq("and ended on the clock, not after a hundred slow sends", #irSentTo("DEC", 1), held)
+  emu.irSends = {}
+  ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER) })
+  Local.advance(500)
+  T.eq("and the output takes the next code", irSentTo("DEC", 1), { POWER })
+end
+
+T.section("IR hold safety cap when the clock is set back")
+do
+  emu.irSends = {}
+  ReceivedFromProxy(decoderIr, "START", { data = ircode(VOL_UP) })
+  Local.advance(5 * 1000)
+  local realGetTime = C4.GetTime
+  C4.GetTime = function(self)
+    return realGetTime(self) - 60 * 60 * 1000
+  end
+  Local.advance(1000)
+  local held = #irSentTo("DEC", 1)
+  Local.advance(30 * 1000)
+  C4.GetTime = realGetTime
+  T.eq("the hold ends instead of running for another hour", #irSentTo("DEC", 1), held)
 end
 
 T.section("IR rejects junk and survives an offline endpoint")

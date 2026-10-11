@@ -54,8 +54,8 @@ local MAX_JOBS = 20
 --- @field _jobs IrJob[] Pending jobs.
 --- @field _running boolean Whether a job is in progress.
 --- @field _holding boolean Whether a held button is repeating.
---- @field _holdElapsedMs integer How long the current hold has been repeating.
---- @field _useAlt boolean Whether the next pulsed code uses its alternate pattern.
+--- @field _holdStartMs number When the current hold began.
+--- @field _useAlt boolean Whether the next press uses its alternate pattern.
 --- @field _generation integer Bumped by stop() so stale callbacks give up.
 local IrEmitter = {}
 IrEmitter.__index = IrEmitter
@@ -73,7 +73,7 @@ function IrEmitter:new(opts)
   instance._jobs = {}
   instance._running = false
   instance._holding = false
-  instance._holdElapsedMs = 0
+  instance._holdStartMs = 0
   instance._useAlt = false
   instance._generation = 0
   return instance
@@ -187,8 +187,8 @@ end
 --- @private
 --- Picks the code to send for a step. Toggle codes (RC5/RC6) alternate between
 --- pattern and altpattern on successive presses: one flag per output flips after
---- every pulsed code, whether or not that code has an alternate, and a held
---- button never flips it.
+--- every press, whether or not that code has an alternate. A held button is one
+--- press, so the flag stays put while it repeats and flips when it is released.
 --- @param step IrStep The step.
 --- @return string words The code.
 function IrEmitter:_codeFor(step)
@@ -206,13 +206,16 @@ function IrEmitter:_next()
   local job = table.remove(self._jobs, 1)
   self._running = true
   self._holding = job.hold
-  self._holdElapsedMs = 0
+  self._holdStartMs = C4:GetTime()
   local generation = self._generation
   local stepIndex, sent = 1, 0
 
   local function finish()
     if generation ~= self._generation then
       return
+    end
+    if job.hold then
+      self._useAlt = not self._useAlt
     end
     self._running = false
     self._holding = false
@@ -246,14 +249,16 @@ function IrEmitter:_next()
     end
     local times = self._honorRepeat() and step.repeatCount or 1
     if job.hold and sent >= 1 then
-      -- Held: keep re-sending until STOP or the safety cap.
-      if not self._holding or self._holdElapsedMs >= HOLD_MAX_MS then
+      -- Held: keep re-sending until STOP or the safety cap. The cap runs on the
+      -- clock, because sends that time out take far longer than the gaps; a clock
+      -- that has been set back ends the hold rather than extending it.
+      local heldMs = C4:GetTime() - self._holdStartMs
+      if not self._holding or heldMs < 0 or heldMs >= HOLD_MAX_MS then
         if self._holding then
           log:warn("IR hold on %s exceeded %d s without a STOP; stopping", self._name, HOLD_MAX_MS / ONE_SECOND)
         end
         return finish()
       end
-      self._holdElapsedMs = self._holdElapsedMs + HOLD_INTERVAL_MS
       return wait(HOLD_INTERVAL_MS, function()
         if not self._holding then
           return finish()
