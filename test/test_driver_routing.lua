@@ -4,9 +4,11 @@
 --   * discovery creates per-endpoint bindings and variables, and the first poll
 --     tells the proxy the current routes;
 --   * SET_INPUT honors the requested legs, Audio Follows Video, and the
---     "... Follows Video" extras, and rapid selections coalesce;
+--     "... Follows Video" extras, and rapid selections coalesce and report only
+--     the newest;
 --   * room off waits out the proxy's spurious DISCONNECT_OUTPUT after a selection,
---     turns the decoder output off, and the next selection turns it back on;
+--     turns the decoder output off, and the next selection turns it back on, even
+--     one that arrives while the off is still in flight;
 --   * decoders in video-wall mode are left alone.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_routing.lua)
@@ -108,6 +110,7 @@ do
   emu.unresponsive = true
   ExecuteCommand("Refresh Status", {})
   emu.unresponsive = false
+  Local.resetRecords()
   setInput({ INPUT = "1000", OUTPUT = "2000", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
   setInput({ INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
   setInput({ INPUT = "1002", OUTPUT = "2000", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
@@ -120,6 +123,9 @@ do
   end
   T.eq("newest selection won", emu.decoders[1].routes.video, 3)
   T.check("queued selections collapsed", switches <= 2, switches .. " video switches sent")
+  T.excludes("a replaced selection is never reported", ioc(), "1001>2000")
+  T.contains("the newest is (video was already on encoder 3)", ioc(), "1002>2000 A")
+  T.eq("source variable", Variables["Decoder 1 Source"], "3")
 end
 
 T.section("Room off")
@@ -152,6 +158,20 @@ do
   ReceivedFromProxy(5001, "CONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
   Local.advance(3000)
   T.eq("output stayed on", emu.decoders[2].output, true)
+end
+
+T.section("A selection while room off is in flight turns the output back on")
+do
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  -- Slow replies keep the output-off command in flight when the selection arrives.
+  h.net.latencyMs = 1000
+  Local.advance(2050)
+  T.eq("output off sent", emu.decoders[2].output, false)
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(5000)
+  h.net.latencyMs = 5
+  T.eq("output on", emu.decoders[2].output, true)
 end
 
 T.section("Room off: Disconnect Source")

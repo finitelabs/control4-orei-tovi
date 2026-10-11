@@ -116,7 +116,10 @@ local reportedRoutes = {}
 --- decoder id -> true while a selection on it is recent (see SELECTION_GUARD_MS).
 --- @type table<integer, boolean>
 local recentSelection = {}
---- decoder id -> true when room off turned the decoder's output off.
+--- "decoder:signal" -> count of routes issued, so only the newest reports.
+--- @type table<string, integer>
+local routeIssued = {}
+--- decoder id -> true when the driver's last output write turned it off or failed.
 --- @type table<integer, boolean>
 local outputTurnedOff = {}
 --- endpoint key -> os.time() until which its outage events are held back.
@@ -848,52 +851,56 @@ end
 --- @return Deferred result The controller's reply.
 local function routeSignal(decoder, encoder, signal)
   local command = Protocol.switch(decoder, encoder, signal)
-  return controller
-    :request(command, { priority = HIGH, key = "Route:" .. decoder .. ":" .. signal })
-    :next(function(lines)
-      local video = signal == Protocol.Signal.VIDEO or signal == Protocol.Signal.ALL
-      local audio = signal == Protocol.Signal.AUDIO or signal == Protocol.Signal.ALL
-      local decoders = {}
-      if decoder == 0 then
-        for _, endpoint in ipairs(system:list(DEC)) do
-          decoders[#decoders + 1] = endpoint.id
-        end
-      else
-        decoders[1] = decoder
-      end
-      for _, target in ipairs(decoders) do
-        system:noteRoute(target, signal, encoder)
-        if video then
-          values:update(variableName(DEC, target, "Source"), encoder, "NUMBER")
-          notifyRoute(target, encoder, "VIDEO")
-        end
-        if audio then
-          notifyRoute(target, encoder, "AUDIO")
-        end
-      end
+  local routeKey = decoder .. ":" .. signal
+  routeIssued[routeKey] = (routeIssued[routeKey] or 0) + 1
+  local issue = routeIssued[routeKey]
+  return controller:request(command, { priority = HIGH, key = "Route:" .. routeKey }):next(function(lines)
+    -- A newer route for this leg replaced the queued command, and its reply
+    -- resolves this call too; only the newest reports.
+    if issue ~= routeIssued[routeKey] then
       return lines
-    end, function(err)
-      log:warn("'%s' failed: %s", command, err)
-      return reject(err)
-    end)
+    end
+    local video = signal == Protocol.Signal.VIDEO or signal == Protocol.Signal.ALL
+    local audio = signal == Protocol.Signal.AUDIO or signal == Protocol.Signal.ALL
+    local decoders = {}
+    if decoder == 0 then
+      for _, endpoint in ipairs(system:list(DEC)) do
+        decoders[#decoders + 1] = endpoint.id
+      end
+    else
+      decoders[1] = decoder
+    end
+    for _, target in ipairs(decoders) do
+      system:noteRoute(target, signal, encoder)
+      if video then
+        values:update(variableName(DEC, target, "Source"), encoder, "NUMBER")
+        notifyRoute(target, encoder, "VIDEO")
+      end
+      if audio then
+        notifyRoute(target, encoder, "AUDIO")
+      end
+    end
+    return lines
+  end, function(err)
+    log:warn("'%s' failed: %s", command, err)
+    return reject(err)
+  end)
 end
 
 --- Turns a decoder's HDMI output on or off. Every output write goes through
---- here, so the next room selection always sees the driver's last write.
+--- here, and the intent is recorded when the command is issued, so a room
+--- selection that arrives while it is queued or in flight still sees it.
 --- @param decoder integer The decoder id.
 --- @param on boolean True to turn the output on.
---- @param onDone fun()|nil Called after the controller accepts the command.
-local function setDecoderOutput(decoder, on, onDone)
+local function setDecoderOutput(decoder, on)
+  system:noteOutput(decoder, on)
+  outputTurnedOff[decoder] = (not on) or nil
   controller
     :request(Protocol.decoderOutput(decoder, on), { priority = HIGH, key = "Output:" .. decoder })
-    :next(function()
-      system:noteOutput(decoder, on)
-      outputTurnedOff[decoder] = nil
-      if onDone then
-        onDone()
-      end
-    end, function(err)
+    :next(nil, function(err)
       log:warn("Could not turn decoder %d output %s: %s", decoder, on and "on" or "off", err)
+      -- The output's state is unknown; the next selection turns it on again.
+      outputTurnedOff[decoder] = true
     end)
 end
 
@@ -950,9 +957,7 @@ local function roomOff(decoder, video, audio)
       routeSignal(decoder, 0, Protocol.Signal.AUDIO)
     end
   elseif action == "Turn Off Decoder Output" and video then
-    setDecoderOutput(decoder, false, function()
-      outputTurnedOff[decoder] = true
-    end)
+    setDecoderOutput(decoder, false)
   end
 end
 
