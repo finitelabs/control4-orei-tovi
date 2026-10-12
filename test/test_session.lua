@@ -2,9 +2,12 @@
 -- desynchronize: a prompt split across reads, CRLF split across reads, a connect
 -- banner with its own prompt, an echoing server, a reply that times out and then
 -- arrives late, the RESET confirmation question, and queue priority/coalescing.
--- Pins synchronizing in particular: the session leaves guest mode with EXITGUEST,
--- tries each way of framing it, and is ready only on the controller's own answers,
--- never on a prompt that was coming anyway.
+-- Pins synchronizing in particular: the session writes nothing until the
+-- controller's greeting has arrived, then a bare CR, and is ready on the prompt
+-- that answers it, or failing that on the status block that answers TOV GET
+-- STATUS. EXITGUEST goes only to a controller that answered neither, once, and
+-- never again after a connection that closed on it. Nothing a connection learned
+-- carries over to the next.
 -- Also pins the Telnet filter that sits underneath it.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_session.lua)
@@ -13,6 +16,7 @@ local T = require("testlib")
 local Local = require("c4_local")
 local Session = require("tovi.session")
 local TelnetFilter = require("tovi.telnet")
+local log = require("lib.logging")
 
 local sessions = 0
 
@@ -21,7 +25,7 @@ local sessions = 0
 local function newSession(opts)
   opts = opts or {}
   sessions = sessions + 1
-  local h = { writes = {}, ready = 0, lost = {} }
+  local h = { writes = {}, ready = 0, answered = 0, lost = {} }
   h.session = Session:new({
     name = opts.name or ("Test" .. sessions),
     write = function(data)
@@ -30,6 +34,9 @@ local function newSession(opts)
     onReady = function()
       h.ready = h.ready + 1
     end,
+    onAnswered = function()
+      h.answered = h.answered + 1
+    end,
     onLost = function(reason)
       h.lost[#h.lost + 1] = reason
     end,
@@ -37,11 +44,24 @@ local function newSession(opts)
   return h
 end
 
+local BANNER = "\r\nWelcome to X4UH-CB\r\nX4UH-CB> "
 local EXITED = "[SUCCESS]Exit guest.\r\nX4UH-CB> "
+local STATUS = table.concat({
+  "================================",
+  "              X4UH-CB Status Info",
+  "",
+  "ENC     Type            EDID    IP               NET/Sig",
+  "001     X4UH-UC-ETX     DF000   169.254.010.001  On /On",
+  "",
+  "DEC     Type            From    IP               NET/HDMI  Res  Mode",
+  "001     X4UH-KVM-ERX    001     169.254.020.001  On /On    00   MX",
+  "================================",
+  "X4UH-CB> ",
+}, "\r\n")
+local NOT_ANSWERING = "The controller is not answering commands"
 
---- Answers a sync as a controller at a normal prompt does: EXITGUEST, then the CR.
+--- Answers a sync as a controller at a normal prompt does: a prompt for the CR.
 local function answerSync(h)
-  h.session:feed(EXITED)
   h.session:feed("X4UH-CB> ")
   Local.advance(400)
 end
@@ -49,7 +69,28 @@ end
 --- Opens a session and completes the sync.
 local function openReady(h)
   h.session:open()
+  h.session:feed(BANNER)
+  Local.advance(300)
   answerSync(h)
+end
+
+--- How long an unanswered CR is waited for, then an unanswered status request.
+local CR_WAIT, STATUS_WAIT = 5300, 20000
+
+--- Opens a session on a controller that answers nothing, up to EXITGUEST.
+local function openSilent(h)
+  h.session:open()
+  Local.advance(300)
+  Local.advance(CR_WAIT)
+  Local.advance(STATUS_WAIT)
+end
+
+--- Runs fn with logging on and returns what it printed.
+local function logged(fn)
+  log:setLogMode("Print")
+  local _, _, output = T.capture(fn)
+  log:setLogMode("")
+  return output
 end
 
 --- Captures a request's outcome.
@@ -63,136 +104,149 @@ local function capture(d)
   return result
 end
 
+--- How many of a session's writes carried EXITGUEST.
+local function exits(h)
+  local count = 0
+  for _, data in ipairs(h.writes) do
+    if data:find("EXITGUEST", 1, true) then
+      count = count + 1
+    end
+  end
+  return count
+end
+
 T.section("Sync before the first command")
 do
   local h = newSession()
   h.session:open()
-  T.eq("leaves guest mode first", h.writes, { "EXITGUEST\r" })
   local r = capture(h.session:request("TOV GET STATUS"))
-  -- The banner's prompt was coming anyway and proves nothing.
-  h.session:feed("\r\nWelcome\r\nX4UH-CB> ")
-  Local.advance(500)
-  T.eq("a prompt alone does not make it ready", { h.ready, #h.writes }, { 0, 1 })
-  h.session:feed(EXITED)
-  T.eq("the controller's answer does, and a CR asks for a prompt", h.writes[2], "\r")
-  T.eq("holds commands until synced", #h.writes, 2)
+  T.eq("nothing is written on connect", h.writes, {})
+  h.session:feed("\r\nWelcome to X4UH-CB\r\n")
+  Local.advance(200)
   h.session:feed("X4UH-CB> ")
-  Local.advance(900)
+  Local.advance(299)
+  T.eq("nor while the greeting is still arriving", h.writes, {})
+  Local.advance(1)
+  T.eq("then a bare CR, as a person pressing Enter", h.writes, { "\r" })
+  Local.advance(2000)
+  T.eq("the greeting's prompt does not make it ready", { h.ready, #h.writes }, { 0, 1 })
+  h.session:feed("X4UH-CB> ")
+  T.eq("holds commands until the line has gone quiet", #h.writes, 1)
+  Local.advance(2300)
   T.eq("ready once", h.ready, 1)
-  T.eq("command sent after the line went quiet", h.writes[3], "TOV GET STATUS\r")
+  T.eq("command sent after the sync", h.writes[2], "TOV GET STATUS\r")
   h.session:feed("[SUCCESS]ok\r\nX4UH-CB> ")
   T.eq("reply not confused by the sync's prompts", r.lines, { "[SUCCESS]ok" })
+  T.eq("and a working controller is never sent EXITGUEST", exits(h), 0)
 end
 
-T.section("Banner and answer in one read")
+T.section("A greeting that keeps arriving")
 do
   local h = newSession()
   h.session:open()
-  -- The prompt has no newline, so the answer to EXITGUEST joins the banner's prompt.
-  h.session:feed("\r\nWelcome to X4UH-CB\r\nX4UH-CB> [SUCCESS]Exit guest.\r\nX4UH-CB> ")
-  T.eq("the answer is found behind the banner's prompt", h.writes[2], "\r")
+  for _ = 1, 9 do
+    h.session:feed("noise\r\n")
+    Local.advance(200)
+  end
+  h.session:feed("noise\r\n")
+  Local.advance(199)
+  T.eq("holds the session up for two seconds", h.writes, {})
+  Local.advance(1)
+  T.eq("and no longer", h.writes, { "\r" })
+end
+
+T.section("No greeting at all")
+do
+  -- The controller's rear RS-232 port, or firmware that waits to be spoken to.
+  local h = newSession()
+  h.session:open()
+  Local.advance(300)
+  T.eq("the CR goes out anyway", h.writes, { "\r" })
+  answerSync(h)
+  T.eq("and its prompt is enough", h.ready, 1)
+end
+
+T.section("A banner that arrives after the CR")
+do
+  local h = newSession()
+  h.session:open()
+  Local.advance(300)
+  h.session:feed(BANNER)
+  Local.advance(2000)
+  T.eq("is not taken for the CR's answer", h.ready, 0)
   h.session:feed("X4UH-CB> ")
-  Local.advance(400)
-  T.eq("ready", h.ready, 1)
+  Local.advance(2300)
+  T.eq("the prompt behind it is", h.ready, 1)
+
+  -- Both in one read: on one line (a prompt has no newline after it), or with
+  -- the CR LF a command line usually prints before its prompt.
+  for name, both in pairs({
+    ["one line"] = BANNER .. "X4UH-CB> ",
+    ["two lines"] = BANNER .. "\r\nX4UH-CB> ",
+  }) do
+    h = newSession()
+    h.session:open()
+    Local.advance(300)
+    local output = logged(function()
+      h.session:feed(both)
+      Local.advance(400)
+    end)
+    T.eq(name .. ": the second prompt answers the CR", { h.ready, h.writes }, { 1, { "\r" } })
+    T.excludes(name .. ": and nothing is said about carriage returns", output, "carriage return")
+  end
 end
 
-T.section("Any verdict on EXITGUEST shows a working command line")
+T.section("An echoing server")
 do
   local h = newSession()
   h.session:open()
-  h.session:feed("[ERROR]Command not found.\r\nX4UH-CB> ")
-  h.session:feed("X4UH-CB> ")
+  Local.advance(300)
+  h.session:feed("\r\nX4UH-CB> ")
   Local.advance(400)
-  T.eq("ready", h.ready, 1)
+  T.eq("an echoed CR in front of the prompt is still nothing", h.ready, 1)
 end
 
-T.section("Only a prompt after the session's own CR counts")
+T.section("The line must go quiet after the prompt")
 do
   local h = newSession()
   h.session:open()
-  h.session:feed(EXITED)
-  Local.advance(1000)
-  T.eq("not ready on the answer alone", h.ready, 0)
+  Local.advance(300)
   h.session:feed("X4UH-CB> ")
   Local.advance(200)
   h.session:feed("X4UH-CB> ")
   Local.advance(200)
-  T.eq("nor until the line has gone quiet", h.ready, 0)
+  T.eq("not ready while prompts are still arriving", h.ready, 0)
   Local.advance(200)
   T.eq("then ready", h.ready, 1)
-end
-
-T.section("EXITGUEST is tried in each framing")
-do
-  local h = newSession()
-  h.session:open()
-  h.session:feed("X4UH-CB> ")
-  Local.advance(900)
-  T.eq("the documented form waits a second for its answer", h.writes, { "EXITGUEST\r" })
-  Local.advance(200)
-  T.eq("then the token with nothing after it", h.writes, { "EXITGUEST\r", "EXITGUEST" })
-  T.eq("still not ready", h.ready, 0)
-  h.session:feed(EXITED)
-  T.eq("whichever is answered moves on to the prompt", h.writes[3], "\r")
-  h.session:feed("X4UH-CB> ")
-  Local.advance(1600)
-  T.eq("ready", h.ready, 1)
-end
-
-T.section("A controller that never answers EXITGUEST but does answer a CR")
-do
-  local h = newSession()
-  h.session:open()
-  -- The first form earns a prompt and nothing else.
-  h.session:feed("X4UH-CB> ")
-  Local.advance(2100)
-  T.eq("every framing was tried, then a bare CR", h.writes, { "EXITGUEST\r", "EXITGUEST", "\r" })
-  h.session:feed("X4UH-CB> ")
-  Local.advance(400)
-  T.eq("its prompt is enough", h.ready, 1)
 end
 
 T.section("A slow controller's answers are not taken for each other")
 do
-  -- Leaving guest mode earns the answer and then a prompt for the CR after the
-  -- token, as separate reads, half a second after the session wrote.
   local h = newSession()
   h.session:open()
+  h.session:feed(BANNER)
   local r = capture(h.session:request("TOV GET STATUS"))
-  Local.advance(500)
-  h.session:feed(EXITED)
+  Local.advance(300)
+  Local.advance(900)
   h.session:feed("X4UH-CB> ")
-  Local.advance(400)
-  T.eq("the prompt already on its way does not make it ready", { h.ready, #h.writes }, { 0, 2 })
+  Local.advance(1100)
+  T.eq("the line must stay quiet as long as the answer took", { h.ready, #h.writes }, { 0, 1 })
   Local.advance(100)
-  h.session:feed("X4UH-CB> ")
-  Local.advance(700)
-  T.eq("nor does the next one, until the line has been quiet as long as the answer took", h.ready, 0)
-  Local.advance(200)
   T.eq("then ready", h.ready, 1)
   h.session:feed("status\r\nX4UH-CB> ")
   T.eq("and the command gets its own reply", r.lines, { "status" })
 end
 
-T.section("An answer that arrives after the session stopped waiting for it")
+T.section("A prompt late in the wait still counts")
 do
-  -- Three seconds per answer: both framings have gone unanswered and the bare CR
-  -- is out when the first answer lands, and the CR's own answer is still owed.
   local h = newSession()
   h.session:open()
-  local r = capture(h.session:request("TOV GET STATUS"))
-  Local.advance(3000)
-  T.eq("everything has been written", h.writes, { "EXITGUEST\r", "EXITGUEST", "\r" })
-  h.session:feed(EXITED)
-  Local.advance(2000)
-  T.eq("its prompt does not make the session ready", { h.ready, #h.writes }, { 0, 3 })
-  h.session:feed(EXITED)
-  Local.advance(3200)
-  T.eq("nor does the next, until the line has been quiet as long as an answer takes", h.ready, 0)
-  Local.advance(200)
-  T.eq("then ready, without starting over", { h.ready, h.writes[4] }, { 1, "TOV GET STATUS\r" })
-  h.session:feed("status\r\nX4UH-CB> ")
-  T.eq("and the command gets its own reply", r.lines, { "status" })
+  Local.advance(300)
+  Local.advance(4900)
+  h.session:feed("X4UH-CB> ")
+  Local.advance(5200)
+  T.eq("ready", h.ready, 1)
+  T.eq("without starting over", h.writes, { "\r" })
 end
 
 T.section("A reply still arriving keeps the line busy")
@@ -200,29 +254,360 @@ do
   local h = newSession()
   h.session:open()
   local r = capture(h.session:request("TOV GET STATUS"))
-  h.session:feed(EXITED)
+  Local.advance(300)
   h.session:feed("X4UH-CB> ")
   Local.advance(200)
   h.session:feed("====\r\nlate status")
   Local.advance(200)
-  T.eq("not ready on data that has not reached its prompt", { h.ready, #h.writes }, { 0, 2 })
+  T.eq("not ready on data that has not reached its prompt", { h.ready, #h.writes }, { 0, 1 })
   h.session:feed("\r\n====\r\nX4UH-CB> ")
   Local.advance(400)
-  T.eq("the command goes out after it", h.writes[3], "TOV GET STATUS\r")
+  T.eq("the command goes out after it", h.writes[2], "TOV GET STATUS\r")
   h.session:feed("[SUCCESS]ok\r\nX4UH-CB> ")
   T.eq("and gets its own reply", r.lines, { "[SUCCESS]ok" })
 end
 
-T.section("A prompt late in the wait still counts")
+T.section("A controller that answers commands but not a bare CR")
+do
+  -- Not seen on an X4UH-CB either way, so it must still connect.
+  local h = newSession()
+  h.session:open()
+  h.session:feed(BANNER)
+  Local.advance(300)
+  Local.advance(CR_WAIT - 1)
+  T.eq("waits for the CR's prompt", h.writes, { "\r" })
+  Local.advance(1)
+  T.eq("then asks for the status, which a real controller answers", h.writes[2], "TOV GET STATUS\r")
+  T.eq("not ready on the asking", h.ready, 0)
+  local output = logged(function()
+    h.session:feed(STATUS)
+    Local.advance(4999)
+    T.eq("one status block looks like another, so the line must stay quiet for 5 s", h.ready, 0)
+    Local.advance(1)
+  end)
+  T.eq("the status block shows a working command line", h.ready, 1)
+  T.contains("and the log says how it connected", output, "does not answer a carriage return")
+  T.eq("without EXITGUEST", exits(h), 0)
+  -- The same after a timeout.
+  h.session:request("TOV SET DEC 001 OUTPUT OFF", { timeoutMs = 1000 })
+  local second = capture(h.session:request("TOV SET DEC 001 OUTPUT ON"))
+  Local.advance(1100)
+  Local.advance(CR_WAIT)
+  T.eq("the resync asks for the status too", h.writes[#h.writes], "TOV GET STATUS\r")
+  -- The reply that timed out turns up now. It is not the status.
+  h.session:feed("[SUCCESS]Set decoder 001 output off.\r\nX4UH-CB> ")
+  Local.advance(2000)
+  T.eq("a reply that was still owed is not taken for it", h.writes[#h.writes], "TOV GET STATUS\r")
+  h.session:feed(STATUS)
+  Local.advance(7100)
+  T.eq("the status block is, and the next command goes out", h.writes[#h.writes], "TOV SET DEC 001 OUTPUT ON\r")
+  T.eq("still without EXITGUEST", exits(h), 0)
+  h.session:feed("[SUCCESS]ok\r\nX4UH-CB> ")
+  T.eq("and is answered", second.lines, { "[SUCCESS]ok" })
+end
+
+T.section("A status reply that takes as long as a status poll may")
 do
   local h = newSession()
   h.session:open()
+  h.session:feed(BANNER)
+  Local.advance(300)
+  Local.advance(CR_WAIT)
+  Local.advance(15000)
+  T.eq("is waited for", { h.ready, h.writes }, { 0, { "\r", "TOV GET STATUS\r" } })
+  h.session:feed(STATUS)
+  Local.advance(60 * 1000)
+  T.eq("and makes the session ready", h.ready, 1)
+  T.eq("with EXITGUEST never sent", exits(h), 0)
+end
+
+T.section("The CR's prompt arriving while the status is being asked for")
+do
+  local h = newSession()
+  h.session:open()
+  Local.advance(300)
+  Local.advance(CR_WAIT)
+  h.session:feed("X4UH-CB> ")
+  Local.advance(4000)
+  T.eq("is not the status reply", h.ready, 0)
+  h.session:feed(STATUS)
+  Local.advance(20 * 1000)
+  T.eq("which still makes it ready", h.ready, 1)
+  T.eq("without EXITGUEST", exits(h), 0)
+end
+
+T.section("A controller that answers, but not as expected")
+do
+  -- An earlier build took any prompt after its CR. Nothing it could connect to
+  -- may be refused, so prompts that are not the two answers still count in the end.
+  local h = newSession()
+  h.session:open()
+  Local.advance(300)
+  h.session:feed("unexpected\r\nX4UH-CB> ")
+  Local.advance(CR_WAIT)
+  Local.advance(STATUS_WAIT - 1)
+  T.eq("the session asks for both answers first", { h.ready, h.writes }, { 0, { "\r", "TOV GET STATUS\r" } })
+  local output = logged(function()
+    Local.advance(1)
+  end)
+  T.eq("then goes on with what it did hear", h.ready, 1)
+  T.contains("and says so", output, "answered neither a carriage return nor TOV GET STATUS as expected")
+  T.eq("without EXITGUEST", exits(h), 0)
+end
+
+T.section("A controller that answers nothing is sent EXITGUEST")
+do
+  local h = newSession()
+  h.session:open()
+  -- A controller in guest mode still greets a new connection.
+  h.session:feed(BANNER)
+  Local.advance(300)
+  Local.advance(CR_WAIT)
+  Local.advance(STATUS_WAIT - 1)
+  T.eq("not before a CR and a status request have both gone unanswered", h.writes, { "\r", "TOV GET STATUS\r" })
+  T.eq("and its greeting did not make it ready", h.ready, 0)
+  Local.advance(1)
+  T.eq("then once, as the API reference gives it", h.writes[3], "EXITGUEST\r")
+  -- A prompt alone proves nothing here.
+  h.session:feed("X4UH-CB> ")
+  Local.advance(4000)
+  T.eq("its verdict is waited for", { h.ready, #h.writes }, { 0, 3 })
+  local output = logged(function()
+    h.session:feed(EXITED)
+    T.eq("and is followed by the bare CR again", h.writes[4], "\r")
+    h.session:feed("X4UH-CB> ")
+    Local.advance(20 * 1000)
+  end)
+  T.eq("ready", h.ready, 1)
+  T.contains("and the log says what it took", output, "was not answering until it was sent EXITGUEST")
+  T.eq("having asked once", exits(h), 1)
+end
+
+T.section("Any verdict on EXITGUEST shows a working command line")
+do
+  local h = newSession()
+  openSilent(h)
+  h.session:feed("[ERROR]Command not found.\r\nX4UH-CB> ")
+  h.session:feed("X4UH-CB> ")
+  Local.advance(20 * 1000)
+  T.eq("ready", h.ready, 1)
+end
+
+T.section("EXITGUEST that is taken without a word")
+do
+  local h = newSession()
+  openSilent(h)
+  Local.advance(4999)
+  T.eq("the verdict is waited for", #h.writes, 3)
+  Local.advance(1)
+  T.eq("then the bare CR is tried again", h.writes[4], "\r")
+  local output = logged(function()
+    h.session:feed("X4UH-CB> ")
+    Local.advance(400)
+  end)
+  T.eq("and its prompt is enough", h.ready, 1)
+  T.contains("the log says it was not acknowledged", output, "which it did not acknowledge")
+end
+
+T.section("EXITGUEST is not sent twice")
+do
+  -- A real controller hangs up on EXITGUEST at a normal prompt, which is where
+  -- a second one would land once the first has worked.
+  -- A controller that leaves guest mode but prints no prompt for a bare CR.
+  local h = newSession()
+  openSilent(h)
   h.session:feed(EXITED)
-  Local.advance(1900)
+  Local.advance(CR_WAIT)
+  T.eq("an unanswered CR after the verdict leads to the status request", h.writes[#h.writes], "TOV GET STATUS\r")
+  h.session:feed(STATUS)
+  Local.advance(5100)
+  T.eq("whose reply makes it ready", h.ready, 1)
+  T.eq("having asked once", exits(h), 1)
+
+  -- A controller that takes three seconds over every answer.
+  h = newSession()
+  openSilent(h)
+  Local.advance(3000)
+  T.eq("nothing more is written while the verdict is on its way", #h.writes, 3)
+  h.session:feed(EXITED)
+  h.session:feed("X4UH-CB> ")
+  Local.advance(3000)
+  h.session:feed("X4UH-CB> ")
+  Local.advance(3200)
+  T.eq("the line must stay quiet as long as the verdict took", h.ready, 0)
+  Local.advance(200)
+  T.eq("then ready", h.ready, 1)
+  T.eq("having asked once", exits(h), 1)
+
+  -- A verdict, and then nothing at all.
+  h = newSession()
+  openSilent(h)
+  h.session:feed(EXITED)
+  Local.advance(60 * 1000)
+  T.eq("a controller that answered it is not asked again", exits(h), 1)
+  T.eq("nor given up on", { h.ready, h.lost }, { 1, {} })
+end
+
+T.section("A verdict on EXITGUEST that arrives after the session stopped waiting for it")
+do
+  local h = newSession()
+  openSilent(h)
+  local r = capture(h.session:request("TOV GET STATUS"))
+  Local.advance(5000)
+  T.eq("the bare CR is out", h.writes[4], "\r")
+  Local.advance(1000)
+  h.session:feed(EXITED)
+  h.session:feed("X4UH-CB> ")
+  Local.advance(6200)
+  T.eq("the line must stay quiet as long as the verdict took", { h.ready, #h.writes }, { 0, 4 })
+  Local.advance(200)
+  T.eq("then ready, without starting over", { h.ready, h.writes[5] }, { 1, "TOV GET STATUS\r" })
+  h.session:feed(STATUS)
+  T.eq("and the command gets its own reply", r.lines ~= nil, true)
+  T.eq("having asked once", exits(h), 1)
+end
+
+T.section("A connection that closes just after EXITGUEST")
+do
+  -- What a real X4UH-CB did to a driver that opened with EXITGUEST.
+  local h = newSession()
+  openSilent(h)
+  T.eq("EXITGUEST is out", h.writes[#h.writes], "EXITGUEST\r")
+  Local.advance(200)
+  local output = logged(function()
+    h.session:transportLost()
+    h.session:close("Connection closed by the controller")
+  end)
+  T.contains("is blamed on it", output, "closed 0.2 s after the controller was asked to leave guest mode")
+  for _ = 1, 3 do
+    h.session:open()
+    Local.advance(60 * 1000)
+    h.session:transportLost()
+    h.session:close("Connection closed by the controller")
+  end
+  T.eq("and EXITGUEST is never sent again", exits(h), 1)
+  T.eq("a silent controller is still reported", h.lost[#h.lost], NOT_ANSWERING)
+  h.session:open()
+  h.session:feed(BANNER)
+  Local.advance(300)
+  answerSync(h)
+  T.eq("and one that answers still connects", h.ready, 1)
+end
+
+T.section("A connection that closes later is not blamed on EXITGUEST")
+do
+  -- Still synchronizing, but long after.
+  local h = newSession()
+  openSilent(h)
+  Local.advance(5000)
+  Local.advance(1)
+  local output = logged(function()
+    h.session:transportLost()
+    h.session:close("Connection closed by the controller")
+  end)
+  T.excludes("while still synchronizing", output, "leave guest mode")
+  openSilent(h)
+  T.eq("so EXITGUEST is tried again", exits(h), 2)
+  -- Connected through EXITGUEST, and dropped a minute on.
+  h.session:feed(EXITED)
   h.session:feed("X4UH-CB> ")
   Local.advance(400)
   T.eq("ready", h.ready, 1)
-  T.eq("without starting over", h.writes, { "EXITGUEST\r", "\r" })
+  Local.advance(60 * 1000)
+  output = logged(function()
+    h.session:transportLost()
+    h.session:close("Connection closed by the controller")
+  end)
+  T.eq("a working connection that drops is the transport's to report", output, "")
+  openSilent(h)
+  T.eq("and EXITGUEST is tried again", exits(h), 3)
+end
+
+T.section("Nothing carries over from one connection to the next")
+do
+  -- A connection that ended with EXITGUEST unanswered.
+  local h = newSession()
+  h.session:open()
+  Local.advance(60 * 1000)
+  T.eq("the first connection gave up", { h.lost, exits(h) }, { { NOT_ANSWERING }, 1 })
+  local written = #h.writes
+  h.session:open()
+  -- A greeting in two reads.
+  h.session:feed(BANNER)
+  Local.advance(120)
+  h.session:feed("\r\n")
+  Local.advance(299)
+  T.eq("the next is not ready on its greeting", { h.ready, #h.writes - written }, { 0, 0 })
+  Local.advance(1)
+  T.eq("it starts with the bare CR", { #h.writes - written, h.writes[#h.writes] }, { 1, "\r" })
+  Local.advance(CR_WAIT)
+  T.eq("then the status request", h.writes[#h.writes], "TOV GET STATUS\r")
+  Local.advance(STATUS_WAIT - 1)
+  T.eq("and only then EXITGUEST", exits(h), 1)
+  Local.advance(1)
+  T.eq("again", exits(h), 2)
+  h.session:close("Reconnecting")
+
+  -- A connection that closes during its greeting has been asked nothing.
+  h.session:open()
+  h.session:feed("X4UH-CB> ")
+  Local.advance(100)
+  local output = logged(function()
+    h.session:transportLost()
+    h.session:close("Connection closed by the controller")
+  end)
+  T.excludes("a close during the greeting is not blamed on EXITGUEST", output, "leave guest mode")
+  openSilent(h)
+  T.eq("which is still tried afterwards", exits(h), 3)
+end
+
+T.section("A connection that closes before the session is ready")
+do
+  local h = newSession()
+  h.session:open()
+  h.session:feed(BANNER)
+  Local.advance(400)
+  local output = logged(function()
+    h.session:transportLost()
+  end)
+  T.contains("is reported with how long it lasted", output, "closed 0.4 s after the controller accepted it")
+  T.contains("and what the controller had sent", output, "having sent 'Welcome to X4UH-CB X4UH-CB>'")
+  T.excludes("without blaming EXITGUEST", output, "leave guest mode")
+  h.session:close("Connection closed by the controller")
+
+  h.session:open()
+  output = logged(function()
+    h.session:transportLost()
+  end)
+  T.contains("or that it had sent nothing", output, "having sent nothing")
+  h.session:close("Connection closed by the controller")
+  output = logged(function()
+    h.session:transportLost()
+  end)
+  T.eq("a transport that never came up has nothing to report", output, "")
+
+  openReady(h)
+  output = logged(function()
+    h.session:transportLost()
+  end)
+  T.eq("a working connection that drops is the transport's to report", output, "")
+end
+
+T.section("The first answered command is reported")
+do
+  local h = newSession()
+  openReady(h)
+  T.eq("a prompt is not an answer", h.answered, 0)
+  h.session:request("TOV GET STATUS")
+  h.session:feed("status\r\nX4UH-CB> ")
+  h.session:request("TOV GET STATUS")
+  h.session:feed("status\r\nX4UH-CB> ")
+  T.eq("once", h.answered, 1)
+  h.session:close("Reconnecting")
+  openReady(h)
+  h.session:request("TOV GET DEC 999 STATUS")
+  h.session:feed("[ERROR]Decoder 999 does not exist.\r\nX4UH-CB> ")
+  T.eq("and again on the next connection, an error being an answer too", h.answered, 2)
 end
 
 T.section("Split prompt and split CRLF")
@@ -263,13 +648,36 @@ do
   local second = capture(h.session:request("TOV SET DEC 001 OUTPUT ON"))
   Local.advance(1100)
   T.eq("first timed out", first.err, "Timed out waiting for the controller")
-  T.eq("resync sent, not the next command", h.writes[#h.writes], "EXITGUEST\r")
-  -- The late status reply arrives, then the answers to the resync.
+  T.eq("resync sent, not the next command", h.writes[#h.writes], "\r")
+  -- The late status reply arrives. Its prompt is not the answer to the resync.
   h.session:feed("====\r\nlate status\r\n====\r\nX4UH-CB> ")
+  Local.advance(2000)
+  T.eq("the late reply does not end the resync", h.writes[#h.writes], "\r")
   answerSync(h)
+  Local.advance(2000)
   T.eq("next command sent after resync", h.writes[#h.writes], "TOV SET DEC 001 OUTPUT ON\r")
   h.session:feed("[SUCCESS]Set decoder 001 output on.\r\nX4UH-CB> ")
   T.eq("gets its own reply", second.lines, { "[SUCCESS]Set decoder 001 output on." })
+end
+
+T.section("A late reply and the resync's prompt in one read")
+do
+  -- A controller that was busy writes both back to back, with the CR LF a
+  -- command line prints before its prompt.
+  local h = newSession()
+  openReady(h)
+  h.session:request("TOV SET DEC 001 OUTPUT OFF", { timeoutMs = 1000 })
+  local second = capture(h.session:request("TOV SET DEC 001 OUTPUT ON"))
+  Local.advance(1100)
+  local writes = #h.writes
+  h.session:feed("[SUCCESS]Set decoder 001 output off.\r\nX4UH-CB> \r\nX4UH-CB> ")
+  Local.advance(400)
+  T.eq("the second prompt ends the resync", { #h.writes - writes, h.writes[#h.writes] }, {
+    1,
+    "TOV SET DEC 001 OUTPUT ON\r",
+  })
+  h.session:feed("[SUCCESS]Set decoder 001 output on.\r\nX4UH-CB> ")
+  T.eq("and the next command gets its own reply", second.lines, { "[SUCCESS]Set decoder 001 output on." })
 end
 
 T.section("Three timeouts give up")
@@ -291,17 +699,49 @@ do
   T.eq("refuses new work while closed", after.err, "Not connected to the controller")
 end
 
-T.section("A command line that executes nothing")
+T.section("A controller that never prints anything")
 do
-  -- In guest mode, with EXITGUEST unrecognized: a prompt on connect, then silence.
   local h = newSession()
   h.session:open()
-  h.session:feed("X4UH-CB> ")
-  Local.advance(12 * 1000)
+  Local.advance(55 * 1000)
   T.eq("never ready", h.ready, 0)
-  T.eq("not lost before three attempts", h.lost, {})
-  Local.advance(2 * 1000)
-  T.eq("then reported as not answering", h.lost, { "The controller is not answering commands" })
+  T.eq("not lost before the second attempt has run out", h.lost, {})
+  T.eq("which began with EXITGUEST", exits(h), 1)
+  T.eq("and went on to the CR and the status request again", { h.writes[4], h.writes[5] }, {
+    "\r",
+    "TOV GET STATUS\r",
+  })
+  Local.advance(1000)
+  T.eq("then reported as not answering", h.lost, { NOT_ANSWERING })
+end
+
+T.section("A command line that stops executing")
+do
+  -- Something put it in guest mode: commands time out and a CR draws nothing.
+  local h = newSession()
+  openReady(h)
+  h.session:request("TOV GET STATUS", { timeoutMs = 1000 })
+  local second = capture(h.session:request("TOV SET DEC 001 OUTPUT ON"))
+  Local.advance(1100)
+  T.eq("the resync starts with a bare CR", h.writes[#h.writes], "\r")
+  Local.advance(CR_WAIT)
+  T.eq("then asks for the status", h.writes[#h.writes], "TOV GET STATUS\r")
+  Local.advance(STATUS_WAIT)
+  T.eq("and only then tries EXITGUEST", h.writes[#h.writes], "EXITGUEST\r")
+  h.session:feed(EXITED)
+  h.session:feed("X4UH-CB> ")
+  Local.advance(500)
+  T.eq("after which the waiting command goes out", h.writes[#h.writes], "TOV SET DEC 001 OUTPUT ON\r")
+  h.session:feed("[SUCCESS]ok\r\nX4UH-CB> ")
+  T.eq("and is answered", second.lines, { "[SUCCESS]ok" })
+  T.eq("on the same connection", h.lost, {})
+  -- The next time a command times out, the ladder starts from the CR again.
+  h.session:request("TOV GET STATUS", { timeoutMs = 1000 })
+  Local.advance(1100)
+  T.eq("a later resync starts with a bare CR again", h.writes[#h.writes], "\r")
+  Local.advance(CR_WAIT)
+  T.eq("then the status request", h.writes[#h.writes], "TOV GET STATUS\r")
+  T.eq("with no second EXITGUEST before both have gone unanswered", exits(h), 1)
 end
 
 T.section("A failure handler that queues another command")
@@ -313,7 +753,7 @@ do
     retried = capture(h.session:request("TOV SET DEC 001 IR SEND 0001"))
   end)
   Local.advance(1100)
-  T.eq("the resync goes first", h.writes[#h.writes], "EXITGUEST\r")
+  T.eq("the resync goes first", h.writes[#h.writes], "\r")
   answerSync(h)
   T.eq("then the queued command", h.writes[#h.writes], "TOV SET DEC 001 IR SEND 0001\r")
   h.session:feed("[SUCCESS]ok\r\nX4UH-CB> ")
@@ -341,14 +781,14 @@ do
   end)
   written = #h.writes
   Local.advance(1100)
-  T.eq("reopening: the new sync starts once", { #h.writes - written, h.writes[#h.writes] }, { 1, "EXITGUEST\r" })
+  Local.advance(300)
+  T.eq("reopening: the new sync starts once", { #h.writes - written, h.writes[#h.writes] }, { 1, "\r" })
 end
 
 T.section("Output nobody asked for")
 do
   local h = newSession()
   openReady(h)
-  local log = require("lib.logging")
   local function warnings(fn)
     log:setLogMode("Print")
     local ok, _, output = T.capture(fn)

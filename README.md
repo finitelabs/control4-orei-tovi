@@ -205,12 +205,20 @@ what it sends.
 
 - Over the network, the controller accepted the connection but is not executing
   anything. Another client may have left it in OREI's serial guest
-  (pass-through) mode, which the driver tries to leave each time it connects. If
-  the status does not clear within a minute, power-cycle the X4UH-CB.
+  (pass-through) mode. The driver asks the controller to leave that mode once it
+  has answered nothing at all for about half a minute. If the status does not
+  clear within two minutes, power-cycle the X4UH-CB.
 - Over RS-232, nothing is coming back on the serial line. Check the cable, that
   the **Controller RS-232** connection is bound to the Control4 serial port the
   cable is on, and that the controller's rear port is still at 57600 baud, 8
   data bits, no parity, 1 stop bit. Only then suspect guest mode.
+
+If it says `Connection closed by the controller` and keeps retrying, the
+controller is accepting the connection and then hanging up. Check that no other
+Telnet or SSH session is open to the controller, then power-cycle the X4UH-CB.
+With [`Log Mode`](#log-mode--off--print--log--print-and-log-) set to `Print`,
+the Lua output shows how long each connection lasted and what the controller
+sent before closing it.
 
 ## Rooms and Sources
 

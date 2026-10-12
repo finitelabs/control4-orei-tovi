@@ -20,10 +20,14 @@ Control4 IR or serial device driver to the driver's endpoint bindings and the lo
 shows exactly what reaches the controller (Pronto words, serial bytes).
 
 test/tovi_fixtures.lua is the in-process emulator the unit tests use. It has the
-same command line, plus options for what the firmware may do differently.
+same command line, plus options for what the firmware may do differently. Two of
+them are here too: --exit-closes hangs up on a client that sends EXITGUEST at a
+normal prompt, which is what a real X4UH-CB did to a driver that sent it on
+connect, and --no-cr-prompt prints no prompt for an empty line.
 
 Usage:
     python3 test/emulator/tovi_emulator.py [--port 2323] [--encoders 4] [--decoders 4]
+        [--exit-closes] [--no-cr-prompt]
 
 While it runs, type on stdin:
     offline dec 2 | online dec 2 | signal enc 1 off | hdmi dec 1 off
@@ -85,7 +89,10 @@ class Endpoint:
 
 
 class Controller:
-    def __init__(self, encoders, decoders):
+    def __init__(self, encoders, decoders, exit_closes=False, cr_prompt=True):
+        self.exit_closes = exit_closes
+        self.cr_prompt = cr_prompt
+        self.sender = None
         self.encoders = {
             i: Endpoint("ENC", i, f"TX{i}") for i in range(1, encoders + 1)
         }
@@ -252,7 +259,7 @@ class Controller:
         """Returns the reply text before the prompt, or None for no reply at all."""
         cmd = line.strip().upper()
         if cmd == "":
-            return ""
+            return "" if self.cr_prompt else None
         if self.pending_reset:
             self.pending_reset = False
             return (
@@ -261,6 +268,10 @@ class Controller:
                 else "[ERROR]Error answer, RESET process ignored."
             )
         if cmd == "EXITGUEST":
+            if self.exit_closes and self.sender:
+                log("EXITGUEST at a prompt: closing the sender's connection")
+                self.sender.transport.close()
+                return None
             return "[SUCCESS]Exit guest."
         if cmd in ("?", "HELP"):
             return "/*Help And Status Commands*/\r\n?/HELP: Print help information.\r\nTOV GET STATUS: Get all status."
@@ -391,7 +402,9 @@ class Session(asyncio.Protocol):
         log("disconnect")
 
     def data_received(self, data):
+        self.controller.sender = self
         self.controller.receive(self.unframe(data))
+        self.controller.sender = None
 
     def unframe(self, data):
         """Strips Telnet negotiation and un-doubles 0xFF, across split reads."""
@@ -480,8 +493,20 @@ async def main():
     parser.add_argument("--port", type=int, default=2323)
     parser.add_argument("--encoders", type=int, default=4)
     parser.add_argument("--decoders", type=int, default=4)
+    parser.add_argument(
+        "--exit-closes",
+        action="store_true",
+        help="close the connection of a client that sends EXITGUEST at a normal prompt",
+    )
+    parser.add_argument(
+        "--no-cr-prompt",
+        action="store_true",
+        help="print no prompt for an empty line",
+    )
     args = parser.parse_args()
-    controller = Controller(args.encoders, args.decoders)
+    controller = Controller(
+        args.encoders, args.decoders, args.exit_closes, not args.no_cr_prompt
+    )
     server = await asyncio.get_running_loop().create_server(
         lambda: Session(controller), "0.0.0.0", args.port
     )

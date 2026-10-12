@@ -9,7 +9,8 @@
 -- second client on it garbles the first.
 --
 -- Reconnects back off exponentially (2 s doubling to 1 min) and reset to the
--- floor once the session synchronizes.
+-- floor once the controller answers a command: a prompt alone can come from a
+-- controller that executes nothing.
 
 local log = require("lib.logging")
 local Session = require("tovi.session")
@@ -85,10 +86,12 @@ function Controller:new(opts)
       instance:_write(data)
     end,
     onReady = function()
-      instance._backoffMs = RECONNECT_MIN_MS
       instance._lastError = nil
       instance:_setState(State.CONNECTED)
       instance._onReady()
+    end,
+    onAnswered = function()
+      instance._backoffMs = RECONNECT_MIN_MS
     end,
     onLost = function(reason)
       instance:_dropped(reason)
@@ -103,6 +106,7 @@ function Controller:new(opts)
       instance._session:feed(text)
     end,
     onClose = function(reason)
+      instance._session:transportLost()
       instance:_dropped(reason)
     end,
   })

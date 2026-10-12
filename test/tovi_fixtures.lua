@@ -13,14 +13,18 @@
 -- lasts, whatever any client sends goes out of the endpoint's RS-232 port, and
 -- closing a connection does not end it; only EXITGUEST does. That is the model
 -- that reproduces a log from a real X4UH-CB line for line. The API reference does
--- not describe it, so what the model has to guess is an option: how the firmware
--- wants EXITGUEST framed (`exitMatch`), how it answers EXITGUEST at a normal
--- prompt (`exitAtPrompt`), and how long it takes to answer anything
--- (`answerDelayMs`).
+-- not describe it, so what the model has to guess is an option: where guest mode
+-- looks for EXITGUEST (`exitMatch`), what the firmware does with EXITGUEST at a
+-- normal prompt (`exitAtPrompt`, where "close" is what a real one did to a driver
+-- that sent it on connect: hang up) and in guest mode (`exitInGuest`), whether a
+-- bare CR earns a prompt (`answerBlank`) and what is printed in front of it
+-- (`blankPrefix`), whether it executes anything at all (`executes`), and how long
+-- it takes to answer (`answerDelayMs`, `statusDelayMs`).
 --
--- test/emulator/tovi_emulator.py serves the same command line over real Telnet,
--- with each of those options at its default, for testing against a live Control4
--- controller.
+-- test/emulator/tovi_emulator.py serves the same command line over real Telnet
+-- for testing against a live Control4 controller. Its --exit-closes and
+-- --no-cr-prompt flags are `exitAtPrompt = "close"` and `answerBlank = false`;
+-- every other option is at its default there.
 
 local Local = require("c4_local")
 
@@ -52,8 +56,9 @@ Emulator.__index = Emulator
 
 --- Creates an emulator.
 --- @param opts table|nil { encoders = { [id] = {...} }, decoders = { [id] = {...} }, banner = bool, echo = bool,
----   exitMatch = "anywhere" | "write" | "bare" | "line" | "never", exitAtPrompt = "success" | "error" | "silent",
----   answerDelayMs = integer }
+---   exitMatch = "anywhere" | "write" | "line" | "never",
+---   exitAtPrompt = "success" | "error" | "silent" | "close", exitInGuest = "success" | "close",
+---   answerBlank = bool, blankPrefix = string, executes = bool, answerDelayMs = integer, statusDelayMs = integer }
 function Fixtures.emulator(opts)
   opts = opts or {}
   local emu = setmetatable({}, Emulator)
@@ -73,13 +78,24 @@ function Fixtures.emulator(opts)
   emu.console = {}
   emu.listeners = {}
   -- Where guest mode looks for EXITGUEST: anywhere in what it receives, only at
-  -- the start of a write, only as a write of its own ("bare"), only as a whole
-  -- CR-terminated line, or never.
+  -- the start of a write, only as a whole CR-terminated line, or never.
   emu.exitMatch = opts.exitMatch or "anywhere"
   -- What EXITGUEST gets at a normal prompt: the documented [SUCCESS], the
-  -- [ERROR] any unknown word gets, or only a prompt.
+  -- [ERROR] any unknown word gets, only a prompt, or the sender's connection closed.
   emu.exitAtPrompt = opts.exitAtPrompt or "success"
+  -- What leaving guest mode gets: the documented [SUCCESS], or the sender's
+  -- connection closed.
+  emu.exitInGuest = opts.exitInGuest or "success"
+  -- Whether an empty line earns a prompt, and what is printed in front of it
+  -- (a command line usually starts a new line first: "\r\n").
+  emu.answerBlank = opts.answerBlank ~= false
+  emu.blankPrefix = opts.blankPrefix or ""
+  -- False for a command line that prints a prompt for an empty line and does
+  -- nothing with anything else.
+  emu.executes = opts.executes ~= false
   emu.answerDelayMs = opts.answerDelayMs or 0
+  -- How long TOV GET STATUS takes, when that differs from everything else.
+  emu.statusDelayMs = opts.statusDelayMs
   for id, e in pairs(opts.encoders or { [1] = {}, [2] = {} }) do
     emu.encoders[id] = {
       type = e.type or "X4UH-UC-ETX",
@@ -266,10 +282,6 @@ function Emulator:_scanGuest(data)
     if data:sub(1, 9) == "EXITGUEST" then
       return "", data:sub(10)
     end
-  elseif match == "bare" then
-    if data == "EXITGUEST" then
-      return "", ""
-    end
   elseif match == "line" then
     -- Line buffered: a line goes out of the port when its CR arrives.
     self.guestLine = (self.guestLine or "") .. data
@@ -308,6 +320,10 @@ function Emulator:receive(data)
         return
       end
       self.console.guest = nil
+      if self.exitInGuest == "close" then
+        self:_hangUp()
+        return
+      end
       self:_answer("[SUCCESS]Exit guest.\r\n" .. PROMPT)
       data = rest
     else
@@ -323,7 +339,9 @@ function Emulator:receive(data)
           local response = self:handle(line, self.console)
           if response ~= nil then
             local echo = self.echo and (line .. "\r\n") or ""
-            self:_answer(echo .. (response ~= "" and (response .. "\r\n") or "") .. PROMPT)
+            local body = response ~= "" and (response .. "\r\n") or self.blankPrefix
+            local isStatus = line:upper():match("^%s*TOV GET STATUS") ~= nil
+            self:_answer(echo .. body .. PROMPT, isStatus and self.statusDelayMs or nil)
           end
         end
         if self.console.guest then
@@ -336,11 +354,25 @@ function Emulator:receive(data)
   end
 end
 
+--- Closes the connection of the client whose bytes are being handled.
+function Emulator:_hangUp()
+  local writer = self.writer
+  if writer then
+    C4:SetTimer(1, function()
+      if writer.open then
+        writer:drop()
+      end
+    end)
+  end
+end
+
 --- Emits an answer, `answerDelayMs` late when that is set.
 --- @param text string The answer.
-function Emulator:_answer(text)
-  if self.answerDelayMs > 0 then
-    C4:SetTimer(self.answerDelayMs, function()
+--- @param delayMs integer|nil A delay to use instead.
+function Emulator:_answer(text, delayMs)
+  delayMs = delayMs or self.answerDelayMs
+  if delayMs > 0 then
+    C4:SetTimer(delayMs, function()
       self:emit(text)
     end)
   else
@@ -356,7 +388,13 @@ function Emulator:handle(line, conn)
   table.insert(self.log, line)
   local upper = line:upper():gsub("^%s+", ""):gsub("%s+$", "")
   if upper == "" then
-    return ""
+    if self.answerBlank then
+      return ""
+    end
+    return nil
+  end
+  if not self.executes then
+    return nil
   end
   if conn.pendingReset then
     conn.pendingReset = false
@@ -366,6 +404,10 @@ function Emulator:handle(line, conn)
     return "[ERROR]Error answer, RESET process ignored."
   end
   if upper == "EXITGUEST" then
+    if self.exitAtPrompt == "close" then
+      self:_hangUp()
+      return nil
+    end
     if self.exitAtPrompt == "silent" then
       return ""
     end
@@ -626,7 +668,9 @@ function Fixtures.network(emu, opts)
     end
     function client:Write(data)
       table.insert(self.written, data)
+      emu.writer = self
       emu:receive(unframe(data))
+      emu.writer = nil
       return self
     end
     function client:Close()
@@ -707,7 +751,7 @@ function Fixtures.boot(opts)
   OnDriverInit()
   OnDriverLateInit()
   if opts.connect ~= false then
-    -- Connect, sync past the banner (300 ms settle), first poll and details.
+    -- Connect, sync (300 ms for the greeting, 300 ms of quiet), first poll and details.
     Local.advance(2000)
   end
   return { emu = emu, net = net, Local = Local }

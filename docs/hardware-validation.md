@@ -15,9 +15,10 @@ action cover most of the checks.
 
 | Check | How | Driver assumes |
 | --- | --- | --- |
-| Connect and prompt | Set the IP address. `Driver Status` reaches `Connected`. | A prompt `X4UH-CB>` with no newline is printed on connect, and is not trusted. The driver sends `EXITGUEST` + CR and waits for the controller's `[SUCCESS]` or `[ERROR]` answer, then a bare CR and its prompt, then for the line to stay quiet for 300 ms plus however long that answer took. The Ultra log shows each step as `sync ->` and `sync <-`. Record the answer to `EXITGUEST`. |
-| EXITGUEST framing | Ultra log of a connect. | `EXITGUEST` + CR is answered within a second. If the log shows a second `sync -> EXITGUEST` (the token alone, with no CR), or `did not answer EXITGUEST`, record it. |
-| Left in guest mode | With the driver's IP address cleared, type `TOV SET DEC ddd GUEST` in a Telnet session and close it. Set the IP address again. | The command line is still in guest mode and executes nothing. The driver's `EXITGUEST` takes it out and `Driver Status` reaches `Connected`. If it says `The controller is not answering commands` instead, record the Ultra log, then run `Leaving guest mode` in section 5 before power-cycling the X4UH-CB. |
+| Connect and prompt | Set the IP address. `Driver Status` reaches `Connected`. | The driver sends no command until what the controller prints on connect has arrived (300 ms of quiet, 2 s at most; Telnet option requests are refused as they arrive). It then sends a bare CR and waits for a prompt `X4UH-CB>` with nothing in front of it, then for the line to stay quiet for 300 ms plus however long that prompt took. The Ultra log shows each step as `sync ->` and `sync <-`. Record what the controller prints on connect. |
+| Bare CR | Info log of a connect. | A bare CR earns a prompt. If none comes within 5 s the driver sends `TOV GET STATUS`, waits up to 15 s for the status block, and takes that as proof of a working command line instead; the log then says `does not answer a carriage return` and every connect takes about 10 s longer. Record that line if it appears. |
+| `EXITGUEST` on connect | Info log of a connect. | It is not sent. An X4UH-CB closed the connection of a driver build that opened every connection with `EXITGUEST` (`Connection closed by the controller` within a second, on every attempt), though the API reference shows `[SUCCESS]Exit guest.` at a normal prompt. If a connection still closes before `Connected`, the log says how long it lasted and what the controller had sent. Record it. |
+| Left in guest mode | With the driver's IP address cleared, type `TOV SET DEC ddd GUEST` in a Telnet session and close it. Set the IP address again. | The command line is still in guest mode and executes nothing. When a bare CR and then `TOV GET STATUS` have both gone unanswered, about 26 s after connecting, the driver sends `EXITGUEST` + CR once and waits 5 s for the controller's `[SUCCESS]` or `[ERROR]`, then sends the bare CR again. `Driver Status` reaches `Connected` and the log says `was not answering until it was sent EXITGUEST`, with the controller's answer or `did not acknowledge`. If the connection closes within 5 s of `EXITGUEST` instead, the log says `asked to leave guest mode` and the driver does not send `EXITGUEST` again until it is reloaded. Record either, and the Ultra log. If the status says `The controller is not answering commands`, run `Leaving guest mode` in section 5 before power-cycling the X4UH-CB. |
 | Echo | Ultra log after connect. | Echoed command lines are dropped if the controller echoes. |
 | `TOV` prefix | Works if status polls succeed. | Every command starts with `TOV`, as the API reference shows. |
 | Session survives idle | Leave the system idle for an hour. | No idle timeout, or the driver reconnects with backoff. |
@@ -73,8 +74,8 @@ Disconnect the driver first and check `Driver Status`: with `Control Method` =
 `Network`, clear `IP Address` (it reads `Enter the controller's IP address`);
 with `Serial`, unbind the **Controller RS-232** connection (it reads
 `Bind the Controller RS-232 connection to a serial port`). A connected driver
-polls the same command line, and the `EXITGUEST` it sends after a timed-out poll
-ends guest mode in the middle of a check.
+polls the same command line, and the `EXITGUEST` it sends once its polls go
+unanswered ends guest mode in the middle of a check.
 
 Use a Telnet client that logs the session and sends each key as it is typed
 (local line editing off). A client that holds a line until Enter sends nothing
@@ -88,7 +89,7 @@ the display, to see what leaves the port and to answer by hand.
 | --- | --- | --- |
 | Shared output | In A send `TOV GET STATUS`. | Does the status block also appear in B? |
 | Shared input | In A type `TOV GET` without Enter; in B type a space, `STATUS`, and Enter. | Is it executed as one command, and where is it printed? |
-| `EXITGUEST` at a prompt | In A send `EXITGUEST`. | The exact text. |
+| `EXITGUEST` at a prompt | In A send `EXITGUEST`. | The exact text, and whether A and B are still connected afterwards. |
 | Entering guest mode | In A send `TOV SET DEC ddd GUEST`, then type a line in A and answer it from the serial terminal. | Is anything printed on entry? Does the line leave the port as it is typed or on Enter? Does the answer show in A, B, or both? |
 | Guest mode is global | With A in guest mode, press Enter in B and send `TOV GET STATUS`. | Does anything print in either window, and does the text come out of the port? |
 | Guest mode outlives a session | Close A without `EXITGUEST`; send `TOV GET STATUS` in B; open a third window. | Is B answered? What does the new window print on connect? |
