@@ -9,8 +9,9 @@
 -- second client on it garbles the first.
 --
 -- Reconnects back off exponentially (2 s doubling to 1 min) and reset to the
--- floor once the controller answers a command: a prompt alone can come from a
--- controller that executes nothing.
+-- floor once the controller answers a command (a prompt alone can come from a
+-- controller that executes nothing), or hangs up on being asked to leave guest
+-- mode, which only a command line that is reading can do.
 
 local log = require("lib.logging")
 local Session = require("tovi.session")
@@ -106,7 +107,10 @@ function Controller:new(opts)
       instance._session:feed(text)
     end,
     onClose = function(reason)
-      instance._session:transportLost()
+      if instance._session:transportLost() then
+        -- Hung up on for EXITGUEST: the command line is reading, so do not wait long.
+        instance._backoffMs = RECONNECT_MIN_MS
+      end
       instance:_dropped(reason)
     end,
   })

@@ -274,8 +274,8 @@ what it sends.
 - Over the network, the controller accepted the connection but is not executing
   anything. Another client may have left it in OREI's serial guest
   (pass-through) mode. The driver asks the controller to leave that mode once it
-  has answered nothing at all for about half a minute. If the status does not
-  clear within two minutes, power-cycle the X4UH-CB.
+  has answered nothing at all for about a minute. If the status does not clear
+  within three minutes, power-cycle the X4UH-CB.
 - Over RS-232, nothing is coming back on the serial line. Check the cable, that
   the **Controller RS-232** connection is bound to the Control4 serial port the
   cable is on, and that the controller's rear port is still at 57600 baud, 8

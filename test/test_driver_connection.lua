@@ -1,10 +1,12 @@
 -- Pins the controller connection: configuration states, reconnect with backoff,
 -- an unresponsive controller, Telnet echo and banner variations, a controller
 -- that hangs up on EXITGUEST at a normal prompt (so it must never reach one),
--- one that answers commands but not a bare CR, a slow one, a command line that
+-- one that answers commands but not a bare CR (with a slow status, and with
+-- another client on its command line), a slow one, a command line that
 -- something left in guest mode (wherever guest mode looks for EXITGUEST, and
--- when it cannot be left at all), serial control through the controller's rear
--- RS-232 port, and the operator actions.
+-- when it cannot be left at all), one that prompts but executes nothing,
+-- serial control through the controller's rear RS-232 port, and the operator
+-- actions.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_connection.lua)
 
@@ -191,9 +193,28 @@ do
   T.falsy("on the same connection", Local.fired("Controller Disconnected"))
   T.eq("without EXITGUEST", exitsSent(h.net), before)
   h.emu.statusDelayMs = nil
-  h.emu.answerBlank = true
-  -- Let the replies still on their way arrive before the next section.
+  -- Let the replies still on their way arrive.
   Local.advance(8000)
+
+  -- And has another client asking for its status every four seconds, so its
+  -- command line is never quiet for the five the driver would like.
+  local other = h.net.connect()
+  Local.advance(100)
+  local chatter = C4:SetTimer(4000, function()
+    other:Write("TOV GET STATUS\r")
+  end, true)
+  local output = logged(function()
+    reconnect()
+    Local.advance(30 * 1000)
+  end)
+  T.eq("a command line that is never quiet still connects", Properties["Driver Status"], "Connected")
+  T.contains("and the log says what is in the way", output, "its command line has not gone quiet")
+  T.eq("without EXITGUEST", exitsSent(h.net), before)
+  chatter:Cancel()
+  other:Close()
+  h.emu.answerBlank = true
+  reconnect()
+  Local.advance(5000)
 end
 
 T.section("A command line left in guest mode")
@@ -207,12 +228,12 @@ do
     h.emu.decoders[1].routes.video = 1
     local before = exitsSent(h.net)
     reconnect()
-    Local.advance(25 * 1000)
+    Local.advance(50 * 1000)
     T.falsy(
       case .. ": the greeting's prompt is not taken for a working controller",
       Local.fired("Controller Connected")
     )
-    T.eq(case .. ": EXITGUEST waits for a CR and a status request to go unanswered", exitsSent(h.net), before)
+    T.eq(case .. ": EXITGUEST waits for two rounds of CR and status request, and a CR", exitsSent(h.net), before)
     Local.advance(wait)
     T.falsy(case .. ": the driver leaves guest mode", h.emu.console.guest)
     T.eq(case .. ": connected", Properties["Driver Status"], "Connected")
@@ -228,13 +249,30 @@ do
     h.emu.exitMatch = exitMatch
     -- A half-typed line some earlier client left behind.
     h.emu.guestLine = exitMatch == "line" and "xb 01 9" or nil
-    leave(exitMatch, 3000)
+    leave(exitMatch, 9000)
   end
   h.emu.exitMatch = "anywhere"
   -- On a controller that prints no prompt for the CR that follows.
   h.emu.answerBlank = false
-  leave("no prompt for a bare CR", 15 * 1000)
+  leave("no prompt for a bare CR", 20 * 1000)
   h.emu.answerBlank = true
+end
+
+T.section("Reconnecting just after EXITGUEST")
+do
+  -- The driver closing its own connection is not the controller hanging up.
+  h.emu.exitMatch = "never"
+  h.emu.console.guest = { kind = "DEC", id = 1 }
+  local before = exitsSent(h.net)
+  reconnect()
+  Local.advance(58 * 1000)
+  T.eq("EXITGUEST is out", exitsSent(h.net) - before, 1)
+  reconnect()
+  h.emu.exitMatch = "anywhere"
+  Local.advance(60 * 1000)
+  T.eq("it is tried again on the next connection", exitsSent(h.net) - before, 2)
+  T.falsy("and leaves guest mode", h.emu.console.guest)
+  T.eq("connected", Properties["Driver Status"], "Connected")
 end
 
 T.section("Guest mode entered while connected")
@@ -244,7 +282,7 @@ do
   h.emu.console.guest = { kind = "DEC", id = 1 }
   h.emu.decoders[1].routes.video = 1
   Local.resetRecords()
-  Local.advance(90 * 1000)
+  Local.advance(2 * 60 * 1000)
   T.falsy("the driver leaves it", h.emu.console.guest)
   T.eq("and carries on", Variables["Decoder 1 Source"], "1")
   T.falsy("without dropping the connection", Local.fired("Controller Disconnected"))
@@ -270,7 +308,7 @@ do
     local before = exitsSent(h.net)
     local output = logged(function()
       reconnect()
-      Local.advance(60 * 1000)
+      Local.advance(90 * 1000)
     end)
     T.eq(case .. ": connected", Properties["Driver Status"], "Connected")
     T.eq(case .. ": the first poll gets its own reply", Variables["Decoder 1 Source"], "1")
@@ -308,16 +346,19 @@ do
   -- The prompt on connect must not pass for a working controller.
   h.emu.exitMatch = "never"
   h.emu.console.guest = { kind = "DEC", id = 1 }
-  reconnect()
-  Local.advance(60 * 1000)
+  local output = logged(function()
+    reconnect()
+    Local.advance(90 * 1000)
+  end)
   T.contains("says what is wrong", Properties["Driver Status"], "The controller is not answering commands")
+  T.contains("and what the controller did send", output, "having sent 'Welcome to X4UH-CB X4UH-CB>'")
   T.falsy("never reports the controller connected", Local.fired("Controller Connected"))
   T.eq("or online", Variables["Controller Online"], "0")
   local attempts = #h.net.clients
   Local.advance(10 * 60 * 1000)
-  T.check("and backs off, having had no answer", #h.net.clients - attempts <= 8, #h.net.clients - attempts)
+  T.check("and backs off, having had no answer", #h.net.clients - attempts <= 6, #h.net.clients - attempts)
   h.emu.exitMatch = "anywhere"
-  Local.advance(2 * 60 * 1000)
+  Local.advance(3 * 60 * 1000)
   T.eq("connects once it can be", Properties["Driver Status"], "Connected")
   T.falsy("out of guest mode", h.emu.console.guest)
 end
@@ -406,7 +447,7 @@ do
   h.emu.decoders[2].routes.video = 2
   local output = logged(function()
     ExecuteCommand("LUA_ACTION", { ACTION = "Reconnect" })
-    Local.advance(60 * 1000)
+    Local.advance(90 * 1000)
   end)
   T.eq("a slow one connects too", Properties["Driver Status"], "Connected")
   T.eq("with replies paired to their commands", Variables["Decoder 2 Source"], "2")
@@ -449,7 +490,7 @@ end
 
 T.section("A controller that hangs up when asked to leave guest mode")
 do
-  -- Last, because what the driver learns here lasts until it is reloaded.
+  -- It leaves guest mode, and closes the connection that asked.
   h.emu.exitInGuest = "close"
   h.emu.exitAtPrompt = "close"
   h.emu.console.guest = { kind = "DEC", id = 1 }
@@ -457,19 +498,54 @@ do
   local before = exitsSent(h.net)
   local output = logged(function()
     reconnect()
-    Local.advance(40 * 1000)
+    Local.advance(70 * 1000)
   end)
-  T.contains("is reported", output, "after the controller was asked to leave guest mode")
+  T.contains("is reported", output, "of the controller being asked to leave guest mode")
   T.eq("the driver reconnects", Properties["Driver Status"], "Connected")
   T.eq("and works", Variables["Decoder 1 Source"], "1")
   T.eq("having asked once", exitsSent(h.net) - before, 1)
-  -- Guest mode again, with the driver now knowing better than to ask.
+  -- Guest mode again. The controller has answered commands since.
   h.emu.console.guest = { kind = "DEC", id = 1 }
-  Local.advance(5 * 60 * 1000)
-  T.eq("it does not ask again", exitsSent(h.net) - before, 1)
-  T.contains("and says what is wrong", Properties["Driver Status"], "The controller is not answering commands")
+  h.emu.decoders[1].routes.video = 2
+  Local.advance(3 * 60 * 1000)
+  T.eq("once it has answered commands again, it is asked again", exitsSent(h.net) - before, 2)
+  T.falsy("and leaves guest mode", h.emu.console.guest)
+  T.eq("connected", Properties["Driver Status"], "Connected")
+  T.eq("and working", Variables["Decoder 1 Source"], "2")
+
+  -- A hang-up on EXITGUEST shows a command line that is reading, so the driver
+  -- comes straight back, however long it had been leaving between attempts.
+  h.emu.console.guest = { kind = "DEC", id = 1 }
+  h.net.refuse = true
+  reconnect()
+  Local.advance(40 * 1000)
+  h.net.refuse = false
+  before = exitsSent(h.net)
+  for _ = 1, 200 do
+    if exitsSent(h.net) > before then
+      break
+    end
+    Local.advance(1000)
+  end
+  local clients = #h.net.clients
+  Local.advance(3000)
+  T.eq("a hang-up on EXITGUEST is followed by a prompt reconnect", #h.net.clients, clients + 1)
+  Local.advance(5000)
+  T.eq("which connects", Properties["Driver Status"], "Connected")
+
+  -- It hangs up and stays in guest mode: asking did not help, so the driver stops.
+  h.emu.exitInGuest = "refuse"
+  h.emu.console.guest = { kind = "DEC", id = 1 }
+  before = exitsSent(h.net)
+  Local.advance(9 * 60 * 1000)
+  T.eq("a controller that only hangs up is asked once", exitsSent(h.net) - before, 1)
+  T.contains(
+    "and the status says what is wrong",
+    Properties["Driver Status"],
+    "The controller is not answering commands"
+  )
   h.emu.console.guest = nil
-  Local.advance(2 * 60 * 1000)
+  Local.advance(3 * 60 * 1000)
   T.eq("until the controller answers", Properties["Driver Status"], "Connected")
   h.emu.exitInGuest = "success"
   h.emu.exitAtPrompt = "success"

@@ -57,7 +57,7 @@ Emulator.__index = Emulator
 --- Creates an emulator.
 --- @param opts table|nil { encoders = { [id] = {...} }, decoders = { [id] = {...} }, banner = bool, echo = bool,
 ---   exitMatch = "anywhere" | "write" | "line" | "never",
----   exitAtPrompt = "success" | "error" | "silent" | "close", exitInGuest = "success" | "close",
+---   exitAtPrompt = "success" | "error" | "silent" | "close", exitInGuest = "success" | "close" | "refuse",
 ---   answerBlank = bool, blankPrefix = string, executes = bool, answerDelayMs = integer, statusDelayMs = integer }
 function Fixtures.emulator(opts)
   opts = opts or {}
@@ -83,8 +83,9 @@ function Fixtures.emulator(opts)
   -- What EXITGUEST gets at a normal prompt: the documented [SUCCESS], the
   -- [ERROR] any unknown word gets, only a prompt, or the sender's connection closed.
   emu.exitAtPrompt = opts.exitAtPrompt or "success"
-  -- What leaving guest mode gets: the documented [SUCCESS], or the sender's
-  -- connection closed.
+  -- What EXITGUEST gets in guest mode: guest mode left with the documented
+  -- [SUCCESS], left with the sender's connection closed, or not left and the
+  -- sender's connection closed ("refuse").
   emu.exitInGuest = opts.exitInGuest or "success"
   -- Whether an empty line earns a prompt, and what is printed in front of it
   -- (a command line usually starts a new line first: "\r\n").
@@ -317,6 +318,10 @@ function Emulator:receive(data)
         table.insert(self.serialSends, { kind = guest.kind, id = guest.id, data = forwarded, guest = true })
       end
       if not rest then
+        return
+      end
+      if self.exitInGuest == "refuse" then
+        self:_hangUp()
         return
       end
       self.console.guest = nil
@@ -576,7 +581,7 @@ function Fixtures.network(emu, opts)
   local real = C4.CreateTCPClient
 
   -- Like a real socket, everything sent within one latency window arrives as one
-  -- read, so a banner prompt and the prompt answering the driver's CR can share a line.
+  -- read, so a reply and the prompt after the next one can share a line.
   local function deliver(client, text)
     if net.separateReads then
       -- Each thing the controller prints arrives as a read of its own.

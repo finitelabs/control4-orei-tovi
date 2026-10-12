@@ -284,7 +284,7 @@ do
   T.truthy("the command line is in guest mode", emu.console.guest)
   local log = #emu.log
   ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1000", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
-  Local.advance(60 * 1000)
+  Local.advance(90 * 1000)
   T.falsy("the driver took it back", emu.console.guest)
   T.eq("without reconnecting", { connections(), Local.fired("Controller Disconnected") }, { 1, false })
   T.contains("and polls again", table.concat(emu.log, "|", log + 1), "TOV GET STATUS")

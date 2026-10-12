@@ -30,11 +30,12 @@
 --
 -- EXITGUEST, which leaves guest mode, is a last resort. The API reference calls
 -- it harmless at a normal prompt, but a real controller hung up on a driver that
--- opened every connection with it. So it is written only straight after a CR
--- and a status request have both gone unanswered, when there is no working
--- session to lose, and it is followed by the same CR and status request before
--- anything else is tried. If a connection closes within seconds of it, it is
--- never written again.
+-- opened every connection with it. So it is written only after two rounds of CR
+-- and status request, and then one more CR, have drawn nothing that looks like a
+-- command line: there is no working session to lose, and the last of that
+-- silence is 5 s old. It is written once, and followed by the same CR and status
+-- request. If the connection closes within seconds of it, it is not written
+-- again until the controller has answered a command or ten minutes have passed.
 --
 -- The transport is injected (write function + feed()), so the same session runs
 -- over a Control4 TCP client, the controller's rear RS-232 port, or a test fake.
@@ -53,16 +54,23 @@ local GREETING_QUIET_MS = 300
 --- The longest the session waits for that quiet.
 local GREETING_MAX_MS = 2 * ONE_SECOND
 
---- Waiting for the prompt that answers a bare CR.
+--- Waiting for the prompt that answers a bare CR. With the quiet period that
+--- would follow it, an unanswered CR is given 5.3 s.
 local PROMPT_TIMEOUT_MS = 5 * ONE_SECOND
 
 --- Waiting for the status block when the CR went unanswered: as long as the
---- driver gives a status poll.
+--- driver gives a status poll. With the quiet period that would follow it, an
+--- unanswered status request is given 20 s.
 local PROBE_TIMEOUT_MS = 15 * ONE_SECOND
 
 --- Waiting for the controller's verdict on EXITGUEST before going on without
 --- one, and how soon after it a closed connection is blamed on it.
 local EXIT_ANSWER_MS = 5 * ONE_SECOND
+
+--- How long a connection that closed on EXITGUEST rules it out, unless a command
+--- is answered sooner. Asking again then costs at most a connection that was
+--- not working.
+local EXIT_REFUSED_MS = 10 * ONE_MINUTE
 
 --- How long the line must stay quiet after the answer that ends synchronizing
 --- before the session is ready. Whatever the controller still owes must land
@@ -78,10 +86,14 @@ local PROBE_SETTLE_MS = 5 * ONE_SECOND
 --- kept, to report if the connection then closes.
 local RECEIVED_KEEP = 80
 
---- Sync attempts before the session reports the controller unresponsive. One is
---- a CR and then a status request, about 25 s when neither is answered. The
---- second starts with EXITGUEST, 5 s more, unless that has been ruled out.
-local MAX_SYNC_ATTEMPTS = 2
+--- Sync attempts before the session reports the controller unresponsive. Each is
+--- a CR and then a status request, about 25 s when neither is answered.
+local MAX_SYNC_ATTEMPTS = 3
+
+--- How many of those must draw nothing before the next one, after its CR has
+--- drawn nothing either, goes on to EXITGUEST. A controller that is only slow to
+--- wake gets the second attempt, and the third one's CR, to answer.
+local SILENT_BEFORE_EXIT = 2
 
 --- Why the session gave up synchronizing.
 local NOT_ANSWERING = "The controller is not answering commands"
@@ -139,10 +151,14 @@ local Priority = {
 --- @field _syncStartMs number When the write now awaiting an answer went out.
 --- @field _syncLatencyMs number The longest the controller took to answer in the current sync attempt.
 --- @field _syncSawPrompt boolean Whether the current sync attempt's CR or status request has been answered.
---- @field _syncHeard boolean Whether any other prompt-terminated output has followed the attempt's writes.
---- @field _guestSuspected boolean Whether a CR and a status request both drew nothing, so EXITGUEST is next.
---- @field _exitRefused boolean Whether a connection closed just after EXITGUEST was written. Never cleared.
---- @field _exitWrittenMs number|nil When EXITGUEST was last written on this connection.
+--- @field _syncHeard boolean Whether the attempt's CR or status request drew output that shows a command
+--- line without being the answer, or EXITGUEST drew a verdict.
+--- @field _silentAttempts integer Sync attempts in a row that drew nothing.
+--- @field _exitTried boolean Whether EXITGUEST has been written since the session was last ready or opened.
+--- @field _exitRecent boolean Whether EXITGUEST was written in the last few seconds.
+--- @field _exitRefused boolean Whether a connection closed just after EXITGUEST was written, in the last ten
+--- minutes, and no command has been answered since.
+--- @field _exitWrittenMs number When EXITGUEST was last written.
 --- @field _openMs number When open() was called.
 --- @field _received string The start of what the controller sent before the session was first ready.
 --- @field _answered boolean Whether a command has been answered since open().
@@ -177,9 +193,11 @@ function Session:new(opts)
   instance._syncLatencyMs = 0
   instance._syncSawPrompt = false
   instance._syncHeard = false
-  instance._guestSuspected = false
+  instance._silentAttempts = 0
+  instance._exitTried = false
+  instance._exitRecent = false
   instance._exitRefused = false
-  instance._exitWrittenMs = nil
+  instance._exitWrittenMs = 0
   instance._openMs = 0
   instance._received = ""
   instance._answered = false
@@ -224,8 +242,9 @@ function Session:open()
   self._warnedUnsolicited = false
   self._timeouts = 0
   self._syncAttempts = 0
-  self._guestSuspected = false
-  self._exitWrittenMs = nil
+  self._silentAttempts = 0
+  self._exitTried = false
+  self._exitRecent = false
   self._received = ""
   self._openMs = C4:GetTime()
   self._state = "syncing"
@@ -233,32 +252,52 @@ function Session:open()
   self:_resetAttempt()
   self._syncPhase = "greeting"
   CancelTimer(self:_timerId("Settle"))
+  CancelTimer(self:_timerId("ExitRecent"))
   self:_awaitGreeting()
 end
 
 --- Tells the session that its transport went down under it. Call it before close().
+--- @return boolean blamed True when the close is put down to EXITGUEST, which only a
+--- command line that is reading can have reacted to.
 function Session:transportLost()
   if self._state == "closed" then
-    return
+    return false
   end
-  local now = C4:GetTime()
-  local sinceExit = self._exitWrittenMs and (now - self._exitWrittenMs) or -1
-  if sinceExit >= 0 and sinceExit <= EXIT_ANSWER_MS and not self._exitRefused then
+  local blamed = self._exitRecent
+  if blamed and not self._exitRefused then
     self._exitRefused = true
+    SetTimer(self:_timerId("ExitRefused"), EXIT_REFUSED_MS, function()
+      self._exitRefused = false
+    end)
     log:warn(
-      "The connection closed %.1f s after the controller was asked to leave guest mode (EXITGUEST); "
-        .. "this driver will not ask it again",
-      sinceExit / ONE_SECOND
+      "The connection closed within %d s of the controller being asked to leave guest mode (EXITGUEST); "
+        .. "this driver will not ask again until the controller has answered a command",
+      EXIT_ANSWER_MS / ONE_SECOND
     )
   end
   if not self._everReady then
-    local received = self._received:gsub("%c+", " "):gsub("^%s+", ""):gsub("%s+$", "")
     log:info(
       "The connection closed %.1f s after the controller accepted it, the controller having sent %s",
-      math.max(0, now - self._openMs) / ONE_SECOND,
-      received ~= "" and ("'" .. received .. "'") or "nothing"
+      self:_openSeconds(),
+      self:_receivedText()
     )
   end
+  return blamed
+end
+
+--- How long ago open() was called.
+--- @private
+--- @return number seconds The seconds.
+function Session:_openSeconds()
+  return math.max(0, C4:GetTime() - self._openMs) / ONE_SECOND
+end
+
+--- The start of what the controller sent before the session was first ready, for a log line.
+--- @private
+--- @return string text The text in quotes, or "nothing".
+function Session:_receivedText()
+  local received = self._received:gsub("%c+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+  return received ~= "" and ("'" .. received .. "'") or "nothing"
 end
 
 --- Detaches the session from its transport and fails everything pending.
@@ -274,6 +313,8 @@ function Session:close(reason)
   CancelTimer(self:_timerId("Sync"))
   CancelTimer(self:_timerId("Settle"))
   CancelTimer(self:_timerId("Timeout"))
+  CancelTimer(self:_timerId("ExitRecent"))
+  self._exitRecent = false
   local inFlight, queue = self._inFlight, self._queue
   self._inFlight, self._queue = nil, {}
   local message = reason or "Connection closed"
@@ -351,6 +392,8 @@ function Session:feed(text)
     return
   end
   if self._state == "syncing" then
+    -- Output that never reaches a prompt is not framed, so show it as it arrives.
+    log:ultra("Session(%s) sync <~ %s", self._name, (text:gsub("\r", "<CR>"):gsub("\n", "<LF>")))
     if self._syncPhase == "greeting" then
       -- The greeting is still arriving.
       self:_awaitGreeting()
@@ -415,6 +458,8 @@ function Session:_checkComplete()
   self._timeouts = 0
   if not self._answered then
     self._answered = true
+    -- A controller that answers commands can be asked to leave guest mode again.
+    self._exitRefused = false
     if self._onAnswered then
       local ok, handlerErr = pcall(self._onAnswered)
       if not ok then
@@ -532,11 +577,7 @@ function Session:_startSync()
   self:_resetAttempt()
   self._syncAttempts = self._syncAttempts + 1
   CancelTimer(self:_timerId("Settle"))
-  if self._guestSuspected and not self._exitRefused then
-    self:_syncExit()
-  else
-    self:_syncPrompt()
-  end
+  self:_syncPrompt()
 end
 
 --- @private
@@ -562,15 +603,23 @@ function Session:_noteLatency(sinceMs)
   self._syncLatencyMs = math.max(self._syncLatencyMs, took)
 end
 
---- Asks the controller to leave guest mode. Only _startSync calls this, after a
---- bare CR and a status request have both gone unanswered.
+--- Asks the controller to leave guest mode. Only _syncExpired calls this, when
+--- rounds of CR and status request, and then one more CR, have drawn nothing.
 --- @private
 function Session:_syncExit()
   self._syncPhase = "exit"
   self._syncExits = true
+  self._exitTried = true
   self._buffer = ""
   self._exitWrittenMs = C4:GetTime()
+  -- A timer, not the clock, says how recent it is: the clock can step.
+  self._exitRecent = true
   local generation = self._generation
+  SetTimer(self:_timerId("ExitRecent"), EXIT_ANSWER_MS, function()
+    if generation == self._generation then
+      self._exitRecent = false
+    end
+  end)
   SetTimer(self:_timerId("Sync"), EXIT_ANSWER_MS, function()
     if generation == self._generation and self._state == "syncing" and self._syncPhase == "exit" then
       self:_syncPrompt()
@@ -629,12 +678,12 @@ function Session:_syncOutput(lines, prompts)
       -- The controller executed EXITGUEST, so its command line works.
       self._syncAnswer = answer
       self._syncHeard = true
-      self._guestSuspected = false
+      self._silentAttempts = 0
       self:_noteLatency(self._exitWrittenMs)
       if self._syncPhase == "exit" then
         self:_syncPrompt()
+        return
       end
-      return
     end
   end
   if self._syncPhase == "exit" then
@@ -665,40 +714,85 @@ function Session:_syncOutput(lines, prompts)
   if not self._syncSawPrompt then
     self._syncSawPrompt = true
     self:_noteLatency(self._syncStartMs)
-    -- The wait now knows how slow the controller is.
-    self:_syncWait()
+    -- The line gets 5 s beyond the quiet period to go quiet in.
+    local generation = self._generation
+    SetTimer(self:_timerId("Sync"), self:_settleMs() + PROMPT_TIMEOUT_MS, function()
+      if generation == self._generation and self._state == "syncing" then
+        self:_syncExpired()
+      end
+    end)
   end
   self:_armSettle()
 end
 
---- The wait for the CR's prompt or for the status block ran out.
+--- Counts output that has not reached a prompt at its end but has a line that
+--- starts with one, such as a reply with another client's typing after it.
+--- @private
+function Session:_scanBuffer()
+  local text = self._buffer:gsub("\r\n", "\n"):gsub("\r", "\n")
+  for line in (text .. "\n"):gmatch("(.-)\n") do
+    if line:match("^%s*[%w%-]+>") then
+      self._syncHeard = true
+      return
+    end
+  end
+end
+
+--- The wait for the CR's prompt, for the status block, or for the quiet after
+--- either ran out.
 --- @private
 function Session:_syncExpired()
-  if not self._syncSawPrompt then
-    if self._syncPhase == "prompt" then
+  if self._syncSawPrompt then
+    -- An answer shows a working command line. The quiet after it only guards
+    -- against replies that were still owed.
+    log:info(
+      "The controller answered, but its command line has not gone quiet. If another Telnet, SSH, or RS-232 "
+        .. "client is using the controller, close it: its command line is shared"
+    )
+    self:_ready()
+    return
+  end
+  self:_scanBuffer()
+  if self._syncPhase == "prompt" then
+    if
+      self._silentAttempts >= SILENT_BEFORE_EXIT
+      and not self._syncHeard
+      and not self._exitTried
+      and not self._exitRefused
+    then
+      -- Nothing in two rounds, and nothing for the CR written 5 s ago.
+      self:_syncExit()
+    else
       log:debug("The controller did not answer a carriage return; asking for its status instead")
       self:_syncProbe()
-      return
     end
-    if self._syncHeard then
-      -- It is printing prompts in answer to something, just not the two answers
-      -- that were asked for. Late output can be taken for a reply from here, but
-      -- refusing a controller that an earlier build would have accepted is worse.
-      log:info(
-        "The controller answered neither a carriage return nor %s as expected; continuing on what it did send",
-        Protocol.getStatus()
-      )
-      self:_ready()
-      return
-    end
-    self._guestSuspected = true
+    return
   end
-  if self._syncAttempts >= MAX_SYNC_ATTEMPTS then
-    self:_lost(NOT_ANSWERING)
-  else
-    log:debug("The controller is not answering yet; retrying")
+  if self._syncHeard then
+    -- It is printing prompts in answer to something, just not the two answers
+    -- that were asked for. Late output can be taken for a reply from here, but
+    -- refusing a controller that an earlier build would have accepted is worse.
+    log:info(
+      "The controller answered neither a carriage return nor %s as expected; continuing on what it did send",
+      Protocol.getStatus()
+    )
+    self:_ready()
+    return
+  end
+  self._silentAttempts = self._silentAttempts + 1
+  if self._syncAttempts < MAX_SYNC_ATTEMPTS then
+    log:debug("The controller has answered nothing yet; trying again")
     self:_startSync()
+    return
   end
+  if not self._everReady then
+    log:info(
+      "The controller has answered nothing in the %.0f s since the connection opened, having sent %s",
+      self:_openSeconds(),
+      self:_receivedText()
+    )
+  end
+  self:_lost(NOT_ANSWERING)
 end
 
 --- @private
@@ -719,7 +813,8 @@ function Session:_ready()
   self._state = "ready"
   self._buffer = ""
   self._syncAttempts = 0
-  self._guestSuspected = false
+  self._silentAttempts = 0
+  self._exitTried = false
   local first = not self._everReady
   self._everReady = true
   if self._syncAnswer then
@@ -727,7 +822,10 @@ function Session:_ready()
   elseif self._syncExits then
     log:info("The controller was not answering until it was sent EXITGUEST, which it did not acknowledge")
   elseif self._syncSawPrompt and self._syncPhase == "probe" then
-    log:info("The controller does not answer a carriage return, only commands; connecting takes 10 s longer")
+    log:info(
+      "The controller did not answer a carriage return in time; its status reply was used instead, "
+        .. "which takes at least 10 s longer"
+    )
   else
     log:debug("Session(%s) synchronized with the controller", self._name)
   end
