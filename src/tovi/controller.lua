@@ -120,6 +120,16 @@ end
 --- Replaces the configuration. Takes effect on the next start().
 --- @param config ControllerConfig The configuration.
 function Controller:configure(config)
+  local old = self._config
+  if
+    old.method ~= config.method
+    or old.host ~= config.host
+    or old.port ~= config.port
+    or old.serialBinding ~= config.serialBinding
+  then
+    -- A different controller, or a different way to this one, has refused nothing.
+    self._session:forgetRefusal()
+  end
   self._config = config
 end
 

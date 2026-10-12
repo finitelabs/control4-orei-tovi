@@ -35,7 +35,8 @@
 -- command line: there is no working session to lose, and the last of that
 -- silence is 5 s old. It is written once, and followed by the same CR and status
 -- request. If the connection closes within seconds of it, it is not written
--- again until the controller has answered a command or ten minutes have passed.
+-- again until the controller has answered a command, ten minutes have passed,
+-- or the driver is pointed at a different controller.
 --
 -- The transport is injected (write function + feed()), so the same session runs
 -- over a Control4 TCP client, the controller's rear RS-232 port, or a test fake.
@@ -157,7 +158,7 @@ local Priority = {
 --- @field _exitTried boolean Whether EXITGUEST has been written since the session was last ready or opened.
 --- @field _exitRecent boolean Whether EXITGUEST was written in the last few seconds.
 --- @field _exitRefused boolean Whether a connection closed just after EXITGUEST was written, in the last ten
---- minutes, and no command has been answered since.
+--- minutes, and neither a command has been answered nor the refusal forgotten since.
 --- @field _exitWrittenMs number When EXITGUEST was last written.
 --- @field _openMs number When open() was called.
 --- @field _received string The start of what the controller sent before the session was first ready.
@@ -283,6 +284,13 @@ function Session:transportLost()
     )
   end
   return blamed
+end
+
+--- Forgets that a connection closed on EXITGUEST. For when what the session is
+--- about to be attached to is a different controller, or a different way to it.
+function Session:forgetRefusal()
+  self._exitRefused = false
+  CancelTimer(self:_timerId("ExitRefused"))
 end
 
 --- How long ago open() was called.

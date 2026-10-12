@@ -694,6 +694,14 @@ do
   Local.advance(10 * 60 * 1000)
   openSilent(h)
   T.eq("it is tried again after ten minutes", exits(h), 3)
+
+  -- Or the session is about to be attached to a different controller.
+  Local.advance(1000)
+  h.session:transportLost()
+  h.session:close("Connection closed by the controller")
+  h.session:forgetRefusal()
+  openSilent(h)
+  T.eq("or once the refusal is forgotten", exits(h), 4)
 end
 
 T.section("A connection that closes just after EXITGUEST was answered")

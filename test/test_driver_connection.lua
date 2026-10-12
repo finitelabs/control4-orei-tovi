@@ -537,17 +537,25 @@ do
   h.emu.exitInGuest = "refuse"
   h.emu.console.guest = { kind = "DEC", id = 1 }
   before = exitsSent(h.net)
-  Local.advance(9 * 60 * 1000)
+  Local.advance(5 * 60 * 1000)
   T.eq("a controller that only hangs up is asked once", exitsSent(h.net) - before, 1)
   T.contains(
     "and the status says what is wrong",
     Properties["Driver Status"],
     "The controller is not answering commands"
   )
-  h.emu.console.guest = nil
-  Local.advance(3 * 60 * 1000)
-  T.eq("until the controller answers", Properties["Driver Status"], "Connected")
+  reconnect()
+  Local.advance(90 * 1000)
+  T.eq("reconnecting to the same controller does not change that", exitsSent(h.net) - before, 1)
+
+  -- A different address is a different controller, which has refused nothing.
   h.emu.exitInGuest = "success"
+  Properties["IP Address"] = "192.168.6.150"
+  OnPropertyChanged("IP Address")
+  Local.advance(70 * 1000)
+  T.eq("a controller at a new address is asked", exitsSent(h.net) - before, 2)
+  T.falsy("and leaves guest mode", h.emu.console.guest)
+  T.eq("connected", Properties["Driver Status"], "Connected")
   h.emu.exitAtPrompt = "success"
 end
 
