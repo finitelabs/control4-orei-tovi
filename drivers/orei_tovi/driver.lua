@@ -16,7 +16,7 @@
 -- comes from polling; the API reference this is built against is FW 1.10.03.
 
 --#ifdef DRIVERCENTRAL
-DC_PID = 0 -- TODO: Assign DriverCentral product ID
+DC_PID = 962
 DC_X = nil
 DC_FILENAME = "orei_tovi___SIZE__.c4z"
 --#else
