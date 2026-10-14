@@ -6,9 +6,10 @@
 -- "X4UH-CB>" prompt. Nothing is pushed unsolicited, so state comes from polling.
 --
 -- Everything here is pure (no C4 calls, no I/O) so it can be pinned by tests
--- against the literal responses in the vendor API reference. The status blocks
--- pad their columns with runs of spaces (and a tab in the Power/IR/Baud row), so
--- the parsers tokenize on whitespace instead of matching whole header strings.
+-- against the literal responses in the vendor API reference and against the
+-- blocks a controller on firmware 1.10.03 printed. The status blocks pad their
+-- columns with runs of spaces (and a tab in the Power/IR/Baud row), so the
+-- parsers tokenize on whitespace instead of matching whole header strings.
 
 local Protocol = {}
 
@@ -370,10 +371,11 @@ end
 -- Responses
 --------------------------------------------------------------------------------
 
---- Whether a line is the controller's prompt (e.g. "X4UH-CB>"). The prompt has no
---- newline after it, so it is only ever matched against the unterminated tail of
---- the receive buffer. Because of that, a prompt answering a bare CR lands on the
---- same line as the one before it ("X4UH-CB> X4UH-CB> "), which also counts.
+--- Whether a line is the controller's prompt (e.g. "X4UH-CB>") and nothing else.
+--- The prompt has no newline after it, so two printed back to back land on one
+--- line ("X4UH-CB> X4UH-CB> "), which also counts. This is the test for the
+--- unterminated tail of the receive buffer; Protocol.frame also finds a prompt
+--- where it starts a line in the middle of the buffer, with output behind it.
 --- @param line string The line.
 --- @return boolean prompt True if the line is one or more prompts.
 function Protocol.isPrompt(line)
@@ -388,6 +390,130 @@ function Protocol.isPrompt(line)
     end
   end
   return true
+end
+
+--- The shortest typed line that is looked for at the end of a longer line of
+--- output. A shorter one, such as the answer to a question, must be the whole line.
+--- @type integer
+Protocol.ECHO_SUFFIX_MIN = 8
+
+--- The shortest the echo of a longer typed line may have been cut to. The
+--- longest echo seen from a controller was 56 characters, and it was whole, so
+--- how a longer one comes back is not known: one that stops short of the line
+--- still counts, from this many characters on.
+--- @type integer
+Protocol.ECHO_PREFIX = 48
+
+--- Whether text is the echo of a typed line with nothing in front of it: the
+--- line, or text shorter than the line, of ECHO_PREFIX characters or more, that
+--- the line starts with, which is the echo cut short. Text as long as the line
+--- or longer is the line or it is another command, however much of its start
+--- is the same.
+--- @param got string The text, trimmed.
+--- @param want string What was typed, trimmed.
+--- @return boolean echo True if it is.
+local function isWholeEcho(got, want)
+  return got == want or (#got >= Protocol.ECHO_PREFIX and want:sub(1, #got) == got)
+end
+
+--- Splits received text at the prompts in it. A prompt has no newline after it,
+--- so whatever the controller prints next lands on the prompt's line: a prompt
+--- ends a unit of output wherever a line starts with one, not only at the end.
+--- Prompts printed back to back end one unit, as Protocol.isPrompt counts them.
+--- What was typed may itself start like a prompt, a command pasted with the
+--- prompt it was copied behind: its echo, whole or still arriving, ends nothing.
+--- @param buffer string The received text.
+--- @param typed string|nil The line whose echo is expected in it, without its terminator.
+--- @return string[] bodies The text in front of each prompt, with LF line ends.
+--- @return string rest What follows the last prompt: the start of a unit still arriving.
+function Protocol.frame(buffer, typed)
+  local text = "\n" .. buffer:gsub("\r\n", "\n"):gsub("\r", "\n")
+  local want = (typed or ""):match("^%s*(.-)%s*$")
+  -- The echo comes once: the prompt behind the reply is a prompt again.
+  local echoDue = true
+  local function isEcho(at)
+    if not echoDue then
+      return false
+    end
+    local word = text:find("[^ \t]", at)
+    local lineEnd = text:find("\n", word, true)
+    local got = text:sub(word, lineEnd and lineEnd - 1 or -1):gsub("%s+$", "")
+    if not lineEnd then
+      -- The line is still arriving: it is the echo as far as it has come.
+      return want:sub(1, #got) == got
+    end
+    if isWholeEcho(got, want) then
+      echoDue = false
+      return true
+    end
+    return false
+  end
+  local bodies = {}
+  local start, from = 2, 1
+  while true do
+    local newline, finish = text:find("\n[ \t]*[%w%-]+> ?", from)
+    if not newline then
+      break
+    end
+    if isEcho(newline + 1) then
+      from = newline + 1
+    else
+      while true do
+        local _, more = text:find("^[ \t]*[%w%-]+> ?", finish + 1)
+        if not more or isEcho(finish + 1) then
+          break
+        end
+        finish = more
+      end
+      bodies[#bodies + 1] = text:sub(start, newline - 1)
+      start, from = finish + 1, finish + 1
+    end
+  end
+  local rest = text:sub(start)
+  if buffer:sub(-1) == "\r" then
+    -- Half of a CR LF: the LF may be in the next read.
+    rest = rest:sub(1, -2) .. "\r"
+  end
+  return bodies, rest
+end
+
+--- Whether a line of output is the echo of a line that was typed. With both
+--- trimmed, it is when the line of output:
+---  * equals what was typed; or
+---  * ends with it, what was typed being ECHO_SUFFIX_MIN characters or more:
+---    what another client had half typed is in front of it; or
+---  * is shorter than what was typed, ECHO_PREFIX characters or more, and what
+---    was typed starts with it: the echo was cut short.
+--- So a line as long as what was typed or longer is its echo only where it ends
+--- with it, and two commands of one length are never each other's echo. A
+--- command that is the first ECHO_PREFIX characters or more of a longer one
+--- cannot be told from the longer one's echo cut short, and counts as it.
+--- @param line string The line of output.
+--- @param typed string|nil What was typed, without its terminator.
+--- @return boolean echo True if the line is that echo.
+function Protocol.isEchoOf(line, typed)
+  local want = (typed or ""):match("^%s*(.-)%s*$")
+  local got = line:match("^%s*(.-)%s*$")
+  if want == "" then
+    return false
+  end
+  if isWholeEcho(got, want) then
+    return true
+  end
+  -- What another client had half typed is on the same line, in front of it.
+  return #want >= Protocol.ECHO_SUFFIX_MIN and got:sub(-#want) == want
+end
+
+--- Whether output holds the greeting a controller prints when a connection opens.
+--- @param lines string[] The output's lines.
+--- @return boolean greeting True if one of them is the greeting's title.
+function Protocol.isGreeting(lines)
+  for _, line in ipairs(lines or {}) do
+    if line:match("^%s*Welcome To .+ Terminal Control System%s*$") then
+      return true
+    end
+  end
+  return false
 end
 
 --- Finds the first [ERROR] line of a response.
@@ -414,6 +540,30 @@ function Protocol.responseVerdict(lines)
     local verdict = line:match("(%[SUCCESS%].-)%s*$") or line:match("(%[ERROR%].-)%s*$")
     if verdict then
       return verdict
+    end
+  end
+  return nil
+end
+
+--- Finds the controller's verdict on EXITGUEST in output that followed it: a
+--- [SUCCESS] or [ERROR] that is the first thing the output says, behind nothing
+--- but empty lines, prompts and the echo of the token. Every connection is sent
+--- the output of every other connection's commands, and that opens with the echo
+--- of the command: a verdict further down is the reply to somebody else.
+--- @param lines string[] The output's lines.
+--- @return string|nil verdict The verdict, trimmed, or nil when the output does not open with one.
+function Protocol.exitVerdict(lines)
+  for _, line in ipairs(lines or {}) do
+    local said = line:match("^%s*(.-)%s*$")
+    while true do
+      local behind = said:match("^[%w%-]+>%s*(.*)$")
+      if not behind then
+        break
+      end
+      said = behind
+    end
+    if said ~= "" and said ~= Protocol.guestExit() then
+      return (said:match("^%[SUCCESS%]") or said:match("^%[ERROR%]")) and said or nil
     end
   end
   return nil
@@ -454,21 +604,30 @@ end
 --- @field resolution integer|nil Configured output resolution code.
 --- @field mode string|nil "MX" (matrix) or "VW" (video wall).
 
+--- @class StatusLanStatic
+--- @field ip string|nil IP address.
+--- @field gateway string|nil Gateway address.
+--- @field mask string|nil Subnet mask.
+
 --- @class StatusLan
 --- @field dhcp boolean|nil Whether the port uses DHCP.
 --- @field ip string|nil IP address.
 --- @field gateway string|nil Gateway address.
 --- @field mask string|nil Subnet mask.
 --- @field loading boolean True while DHCP is still acquiring an address.
+--- @field static StatusLanStatic|nil The static configuration the controller prints under a port that uses DHCP.
 
 --- @class SystemStatus
 --- @field firmware string|nil Controller firmware, e.g. "1.10.03(L)".
 --- @field power string|nil Controller power state.
+--- @field ir string|nil The IR column beside it, "On" or "Off".
 --- @field baud integer|nil Rear RS-232 baud rate.
 --- @field encoders table<integer, StatusEncoder> Registered encoders by id.
 --- @field decoders table<integer, StatusDecoder> Registered decoders by id.
 --- @field lan table<string, StatusLan> LAN ports by name ("01_POE", "02_CTRL").
 --- @field telnetPort integer|nil Telnet port, nil when Telnet is off.
+--- @field ssh string|nil The SSH column as printed; "Off" when SSH is off.
+--- @field https string|nil The HTTPS column as printed; "Off" when HTTPS is off.
 --- @field macs string[] Controller MAC addresses.
 --- @field hostname string|nil mDNS host name.
 
@@ -481,6 +640,8 @@ function Protocol.parseStatus(lines)
   local status = { encoders = {}, decoders = {}, lan = {}, macs = {} }
   local section = nil
   local sawTable = false
+  --- @type StatusLan|nil
+  local lastLan = nil
   for _, rawLine in ipairs(lines or {}) do
     local line = rawLine:gsub("%s+$", "")
     local firmware = line:match("FW Version:%s*(%S+)")
@@ -505,6 +666,7 @@ function Protocol.parseStatus(lines)
     elseif section == "power" then
       local tokens = tokenize(line)
       status.power = tokens[1]
+      status.ir = tokens[2]
       status.baud = tonumber(tokens[3])
       section = nil
     elseif section == "enc" or section == "dec" then
@@ -546,19 +708,30 @@ function Protocol.parseStatus(lines)
       end
     elseif section == "lan" then
       local name, rest = line:match("^(%d+_%S+)%s+(.*)$")
+      local static = line:match("^%s*%(static:%s*(.-)%)")
       if name then
         local tokens = tokenize(rest)
-        status.lan[name] = {
+        lastLan = {
           dhcp = Protocol.onOff(tokens[1]),
           ip = Protocol.normalizeIp(tokens[2]),
           gateway = Protocol.normalizeIp(tokens[3]),
           mask = Protocol.normalizeIp(tokens[4]),
           loading = rest:find("Loading", 1, true) ~= nil,
         }
+        status.lan[name] = lastLan
+      elseif static and lastLan then
+        local tokens = tokenize(static)
+        lastLan.static = {
+          ip = Protocol.normalizeIp(tokens[1]),
+          gateway = Protocol.normalizeIp(tokens[2]),
+          mask = Protocol.normalizeIp(tokens[3]),
+        }
       end
     elseif section == "services" then
       local tokens = tokenize(line)
       status.telnetPort = tonumber(tokens[1])
+      status.ssh = tokens[2]
+      status.https = tokens[3]
       for _, token in ipairs(tokens) do
         if token:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then
           status.macs[#status.macs + 1] = token:upper()
@@ -614,7 +787,8 @@ end
 --- @field muted boolean|nil Decoder only: output muted.
 --- @field fixedArc integer|nil Encoder only: pinned ARC decoder id.
 --- @field selectedArc integer|nil Encoder only: effective ARC decoder id.
---- @field sac string|nil "ARC", "CEC", or "OFF".
+--- @field sac string|nil "ARC", "CEC", or "Off".
+--- @field osp integer|nil Decoder only: the OSP column beside it.
 --- @field guestEnabled boolean|nil Whether the RS-232 guest port is enabled.
 --- @field guestBaud integer|nil Guest port baud rate.
 --- @field guestBits string|nil Guest port framing, e.g. "8n1".
@@ -624,6 +798,8 @@ end
 --- @field ipMode string|nil "Static", "DHCP", ...
 --- @field mac string|nil MAC address.
 --- @field ip string|nil IP address.
+--- @field gateway string|nil Gateway address.
+--- @field mask string|nil Subnet mask.
 
 --- Parses a "001 /001 /001 /001 /001 /001" route line.
 --- @param line string The line.
@@ -758,7 +934,12 @@ function Protocol.parseEndpointStatus(kind, lines)
       local tokens = tokenize(trimmed)
       current.sac = tokens[1]
       -- Decoders carry an extra OSP column before the guest triple.
-      parseGuest(current, tokens, kind == Protocol.Kind.DECODER and 3 or 2)
+      if kind == Protocol.Kind.DECODER then
+        current.osp = tonumber(tokens[2])
+        parseGuest(current, tokens, 3)
+      else
+        parseGuest(current, tokens, 2)
+      end
       expect = nil
     elseif current and expect == "pin" then
       local pin, rest = trimmed:match("^%((%d)%)%s+(.*)$")
@@ -787,7 +968,10 @@ function Protocol.parseEndpointStatus(kind, lines)
       current.mac = mac and mac:upper() or nil
       expect = nil
     elseif current and expect == "ip" then
-      current.ip = Protocol.normalizeIp(trimmed:match("^(%S+)"))
+      local tokens = tokenize(trimmed)
+      current.ip = Protocol.normalizeIp(tokens[1])
+      current.gateway = Protocol.normalizeIp(tokens[2])
+      current.mask = Protocol.normalizeIp(tokens[3])
       expect = nil
     end
   end

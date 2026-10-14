@@ -4,7 +4,8 @@
 -- assumes the worst: it strips every IAC sequence (including subnegotiation),
 -- refuses every option the server offers or asks for (WILL -> DONT, DO -> WONT),
 -- un-doubles escaped 0xFF bytes, and carries a sequence split across reads over
--- to the next one. Refusing ECHO keeps the server from echoing commands back.
+-- to the next one. Refusing ECHO does not stop an X4UH-CB echoing what is typed:
+-- it goes on whatever is refused, so the echo is the session's to deal with.
 -- Each option is refused once so a chatty server cannot start a reply loop.
 
 local IAC = 255

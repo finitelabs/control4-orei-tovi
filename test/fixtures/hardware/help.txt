@@ -1,0 +1,264 @@
+================================================================
+              X4UH-CB Help Information
+              FW Version: 1.10.03
+
+/*Help And Status Commands*/
+?/HELP: Print help information.
+TOV GET STATUS: Get all status.
+/*Commands For System Control*/
+TOV SET RS232BAUDRATE [a] : Set RS-232 baud rate to a bps.
+              a=[0:115200 1:57600, 2:38400, 3:19200, 4:9600]
+TOV SET RESET : Reset controller system settings.
+TOV SET RESET NETWORK : Reset controller network settings.
+TOV SET RESET ALL : Reset controller system and network settings.
+              (Type "Yes" To Confirm, "No" To Cancle).
+TOV SET REBOOT : Reboot controller.
+/*Commands For Encoder And Decoder Control*/
+TOV SET ENC PRESET IPMODE [mode] : Preset encoder ip mode.
+TOV SET ENC PRESET START IP [ip] : Preset encoder start ip address.
+TOV SET ENC PRESET END IP [ip] : Preset encoder end ip address.
+TOV SET ENC PRESET GW [gw] : Preset encoder gateway address.
+TOV SET ENC PRESET SM [mask] : Preset encoder subnet mask address.
+TOV SET ENC PRESET APPLY : Apply the encoder preset ip configuration.
+TOV SET ENC [enc] IPMODE DHCP/STATIC : Set the encoder ip mode.
+TOV SET ENC [enc] STATIC IP [ip] : Set the encoder static ip address.
+TOV SET ENC [enc] STATIC GATEWAY [gw] : Set the encoder static gateway address.
+TOV SET ENC [enc] STATIC MASK [mask] : Set the encoder static subnet mask address.
+TOV SET ENC [enc] NETWORK REBOOT : Set the encoder network reboot.
+TOV SET ENC [enc] LANMODE 1/2 : Set the encoder LAN mode.
+TOV SET ENC [enc] LAN2 IPMODE DHCP/STATIC : Set the encoder LAN2 ip mode.
+TOV SET ENC [enc] LAN2 STATIC IP [ip] : Set the encoder LAN2 static ip address.
+TOV SET ENC [enc] LAN2 STATIC GATEWAY [gw] : Set the encoder LAN2 static gateway address.
+TOV SET ENC [enc] LAN2 STATIC MASK [mask] : Set the encoder LAN2 static subnet mask address.
+TOV SET ENC [enc] ID [id] : Set the index ID of the encoder.
+TOV SET ENC [enc] NAME [name] : Set the name of the encoder.
+TOV SET ENC [enc] SWITCH [dec] ARC : Set the encoder switch ARC only signals.
+              Note: If dec=0, the encoder's signal routing will be closed.
+TOV SET ENC [enc] LED ON/OFF : Set the encoder flash power LED or disable flash power LED.
+TOV SET ENC [enc] LED ON 90 : Set the encoder flash power LED timeout in 90 seconds.
+TOV SET ENC [enc] AUDIO INPUT HDMI/ANA : Set the encoder audio input HDMI or embedded analogue L/R.
+TOV SET ENC [enc] EDID COPY [dec] : Set the encoder EDID copy from decoder.
+TOV SET ENC [enc] EDID DEFAULT [edid] : Set the encoder Default EDID.
+TOV SET ENC [enc] IR VOL 5V/12V : Set the encoder IR voltage 5V or 12V.
+TOV SET ENC [enc] IO VOL 5V/12V : Set the encoder IO voltage 5V or 12V.
+TOV SET ENC [enc] IO 1 DIR IN/OUT : Set the encoder IO 1 as input or output port.
+TOV SET ENC [enc] IO 2 DIR IN/OUT : Set the encoder IO 2 as input or output port.
+TOV SET ENC [enc] IO 1 OUT 0/1 : Set the encoder IO 1 output low(0)/high(1) level.
+TOV SET ENC [enc] IO 2 OUT 0/1 : Set the encoder IO 2 output low(0)/high(1) level.
+TOV SET ENC [enc] RELAY 1 OPEN/CLOSE : Set the encoder relay 1 to open or close.
+TOV SET ENC [enc] RELAY 2 OPEN/CLOSE : Set the encoder relay 2 to open or close.
+TOV SET ENC [enc] SAC ARC/CEC/OFF : Set the encoder select ARC or CEC or disable ARC and CEC.
+TOV SET ENC [enc] NET AUTO/FIBER/COPPER : Set the encoder network interface.
+TOV SET ENC [enc] USBMODE AUTO/HOST/TYPEC : Set the encoder usb mode.
+TOV SET ENC [enc] SOURCE AUTO/HDMI/TYPEC : Set the encoder video source.
+TOV SET ENC [enc] SOURCE AUTO NONE/HDMI/TYPEC : Set the encoder video source auto priority.
+TOV SET ENC [enc] FAN SILENT/LOW/STANDARD/HIGH/AUTO : Set the encoder fan speed.
+TOV SET ENC [enc] CEC SEND xx xx : Send CEC data to the encoder, xx is hex data.
+TOV SET ENC [enc] IR SEND xxxx xxxx : Send IR data to the encoder, xxxx is hex data.
+TOV SET ENC [enc] GUEST ON/OFF BR [br] BIT [bit] : Set the encoder serial guest configuration.
+TOV SET ENC [enc] SENDGUEST ASCII [message]: Send ASCII message to the encoder RS-232 port.
+TOV SET ENC [enc] SENDGUEST HEX [message]: Send HEX message to the encoder RS-232 port.
+TOV SET ENC [enc] GUEST : Start serial guest mode to encoder.
+              Note: To close guest mode use command EXITGUEST.
+TOV SET ENC [enc] DELETE : Delete the encoder in the current configuration.
+TOV SET ENC [enc] REBOOT : Set the encoder reboot.
+TOV SET ENC [enc] RESET : Set the encoder factory reset.
+TOV GET ENC [enc] STATUS : Get the encoder status.
+TOV SET DEC PRESET IPMODE [mode] : Preset decoder ip mode.
+TOV SET DEC PRESET START IP [ip] : Preset decoder start ip address.
+TOV SET DEC PRESET END IP [ip] : Preset decoder end ip address.
+TOV SET DEC PRESET GW [gw] : Preset decoder gateway address.
+TOV SET DEC PRESET SM [mask] : Preset decoder subnet mask address.
+TOV SET DEC PRESET APPLY : Apply the decoder preset ip configuration.
+TOV SET DEC [dec] IPMODE DHCP/STATIC : Set the decoder ip mode.
+TOV SET DEC [dec] STATIC IP [ip] : Set the decoder static ip address.
+TOV SET DEC [dec] STATIC GATEWAY [gw] : Set the decoder static gateway address.
+TOV SET DEC [dec] STATIC MASK [mask] : Set the decoder static subnet mask address.
+TOV SET DEC [dec] NETWORK REBOOT : Set the decoder network reboot.
+TOV SET DEC [dec] LANMODE 1/2 : Set the decoder LAN mode.
+TOV SET DEC [dec] LAN2 IPMODE DHCP/STATIC : Set the decoder LAN2 ip mode.
+TOV SET DEC [dec] LAN2 STATIC IP [ip] : Set the decoder LAN2 static ip address.
+TOV SET DEC [dec] LAN2 STATIC GATEWAY [gw] : Set the decoder LAN2 static gateway address.
+TOV SET DEC [dec] LAN2 STATIC MASK [mask] : Set the decoder LAN2 static subnet mask address.
+TOV SET DEC [dec] ID [id] : Set the index ID of the decoder.
+TOV SET DEC [dec] NAME [name] : Set the name of the decoder.
+TOV SET DEC [dec] SWITCH [enc] ALL : Set the decoder switch all signals.
+              Note: If enc=0, the decoder switch to no source.
+TOV SET DEC [dec] SWITCH [enc] VIDEO : Set the decoder switch video only signals.
+TOV SET DEC [dec] SWITCH [enc] AUDIO : Set the decoder switch audio only signals.
+TOV SET DEC [dec] SWITCH [enc] IR : Set the decoder switch IR only signals.
+TOV SET DEC [dec] SWITCH [enc] RS232 : Set the decoder switch RS232 only signals.
+TOV SET DEC [dec] SWITCH [enc] USB : Set the decoder switch USB only signals.
+TOV SET DEC [dec] SWITCH [enc] CEC : Set the decoder switch CEC only signals.
+              Note: If enc=0, the decoder's signal routing will return to follow mode.
+TOV SET DEC [dec] LED ON/OFF : Set the decoder flash power LED or disable flash power LED.
+TOV SET DEC [dec] LED ON 90 : Set the decoder flash power LED timeout in 90 seconds.
+TOV SET DEC [dec] OUTPUT ON/OFF : Set the decoder output on or off.
+TOV SET DEC [dec] OUTPUT MUTE ON/OFF : Set the decoder output mute on or off.
+TOV SET DEC [dec] OUTPUT OSD ON/OFF : Set the decoder output to show ID OSD or hide ID OSD.
+TOV SET DEC [dec] OUTPUT RESOLUTION [res] : Set the decoder output resolution.
+TOV SET DEC [dec] OUTPUT ROTATE [rtt] : Set the decoder output rotate.
+TOV SET DEC [dec] OUTPUT FLIP HOR/VER/OFF : Set the decoder output flip horizontally or vertically.
+TOV SET DEC [dec] MODE MX/VW : Set the decoder output mode to matrix or video wall.
+TOV SET DEC [dec] IR VOL 5V/12V : Set the decoder IR voltage 5V or 12V.
+TOV SET DEC [dec] IO VOL 5V/12V : Set the decoder IO voltage 5V or 12V.
+TOV SET DEC [dec] IO 1 DIR IN/OUT : Set the decoder IO 1 as input or output port.
+TOV SET DEC [dec] IO 2 DIR IN/OUT : Set the decoder IO 2 as input or output port.
+TOV SET DEC [dec] IO 1 OUT 0/1 : Set the decoder IO 1 output low(0)/high(1) level.
+TOV SET DEC [dec] IO 2 OUT 0/1 : Set the decoder IO 2 output low(0)/high(1) level.
+TOV SET DEC [dec] RELAY 1 OPEN/CLOSE : Set the decoder relay 1 to open or close.
+TOV SET DEC [dec] RELAY 2 OPEN/CLOSE : Set the decoder relay 2 to open or close.
+TOV SET DEC [dec] ARP ARC/SPDIF : Set the decoder Audio Return Path to ARC or S/PDIF.
+TOV SET DEC [dec] EARC DOWNGRADE ON/OFF : Set the decoder eARC downgrade to ARC.
+TOV SET DEC [dec] SAC ARC/CEC/OFF : Set the decoder select ARC or CEC or disable ARC and CEC.
+TOV SET DEC [dec] NET AUTO/FIBER/COPPER : Set the decoder network interface.
+TOV SET DEC [dec] USB DATA ON/OFF : Set the decoder USB data enable or disable.
+TOV SET DEC [dec] ULL ON/OFF : Set the decoder ultra low latency mode on or off.
+TOV SET DEC [dec] CEC SEND xx xx : Send CEC data to the decoder, xx is hex data.
+TOV SET DEC [dec] IR SEND xxxx xxxx : Send IR data to the decoder, xxxx is hex data.
+TOV SET DEC [dec] HOTKEY [nn] KEY [k0 k1] ACTION PULL/PUSH SRC [src] : Set the decoder hotkey configuration.
+TOV SET DEC [dec] HOTKEY [nn] DEL : Delete the decoder hotkey configuration.
+TOV SET DEC [dec] GUEST ON/OFF BR [br] BIT [bit] : Set the decoder serial guest configuration.
+TOV SET DEC [dec] SENDGUEST ASCII [message]: Send ASCII message to the decoder RS-232 port.
+TOV SET DEC [dec] SENDGUEST HEX [message]: Send HEX message to the decoder RS-232 port.
+TOV SET DEC [dec] GUEST : Start serial guest mode to decoder.
+              Note: To close guest mode use command EXITGUEST.
+TOV SET DEC [dec] DELETE : Delete the decoder in the current configuration.
+TOV SET DEC [dec] REBOOT : Set the decoder reboot.
+TOV SET DEC [dec] RESET : Set the decoder factory reset.
+TOV GET DEC [dec] STATUS : Get the decoder status.
+EXITGUEST : Exit encoder or decoder guest mode.
+              dec=0: All decoders
+              dec=[1...762]: One decoder
+              enc=0: All encoders
+              enc=[1...762]: One encoder
+              id=[1...762]
+              name: max 16 characters
+              edid=[00: 1080P,Stereo Audio 2.0 SDR
+                    01: 1080P,Dolby/DTS 5.1 SDR
+                    02: 1080P,HD Audio 7.1 SDR
+                    03: 1080I,Stereo Audio 2.0 SDR
+                    04: 1080I,Dolby/DTS 5.1 SDR
+                    05: 1080I,HD Audio 7.1 SDR
+                    06: 3D,Stereo Audio 2.0 SDR
+                    07: 3D,Dolby/DTS 5.1 SDR
+                    08: 3D,HD Audio 7.1 SDR
+                    09: 4K2K30_444,Stereo Audio 2.0 SDR
+                    10: 4K2K30_444,Dolby/DTS 5.1 SDR
+                    11: 4K2K30_444,HD Audio 7.1 SDR
+                    12: 4K2K60_420,Stereo Audio 2.0 SDR (10/12-bit)
+                    13: 4K2K60_420,Dolby/DTS 5.1 SDR (10/12-bit)
+                    14: 4K2K60_420,HD Audio 7.1 SDR (10/12-bit)
+                    15: 4K2K60_444,Stereo Audio 2.0 SDR (10/12-bit)
+                    16: 4K2K60_444,Dolby/DTS 5.1 SDR (10/12-bit)
+                    17: 4K2K60_444,HD Audio 7.1 SDR (10/12-bit)
+                    18: 4K2K60_444,Stereo Audio 2.0 HDR (10/12-bit)
+                    19: 4K2K60_444,Dolby/DTS 5.1 HDR (10/12-bit)
+                    20: 4K2K60_444,HD Audio 7.1 HDR (10/12-bit)
+                    21: DVI 1280x1024@60Hz, Audio None
+                    22: DVI 1920x1080@60Hz, Audio None
+                    23: DVI 1920x1200@60Hz, Audio None
+                    25: User EDID 1
+                    26: User EDID 2]
+              res=[00: Bypass
+                   01: 1080p@50
+                   02: 1080p@60
+                   03: 720p@50
+                   04: 720p@60
+                   05: 2160p@24
+                   06: 2160p@30
+                   07: 2160p@50
+                   08: 2160p@60
+                   09: 1280x1024@60
+                   10: 1360x768@60
+                   11: 1440x900@60
+                   12: 1680x1050@60
+                   13: 1920x1200@60]
+              rtt=[0:0 1:90 2:180 3:270]
+              mode=[0:AUTOIP 1:DHCP 2:STATIC]
+              br=[0:300   1:600   2:1200  3:2400  4:4800  5:9600]
+                 [6:19200 7:38400 8:57600 9:115200]
+              bit=Data Bits + Parity + Stop Bits, example: 8n1
+                  Data Bits=[5...8], Parity=[n o e], Stop Bits=[1..2]
+              ip=[xxx.xxx.xxx.xxx]
+              gw=[xxx.xxx.xxx.xxx]
+              mask=[xxx.xxx.xxx.xxx]
+              nn=[1...20]: Hotkey number
+              k0=[01: Left Ctrl
+                  02: Right Ctrl
+                  03: Left Shift
+                  04: Right Shift
+                  05: Left Alt
+                  06: Right Alt
+                  07: Left Ctrl + Left Shift
+                  08: Left Ctrl + Left Alt
+                  09: Left Shift + Left Alt
+              k1=ASCII code
+              src=ID of the encoder or decoder
+/*Commands For Video Wall Control*/
+TOV CREATE WALL HANDLE [hdl] : Create video wall.
+TOV DELETE WALL HANDLE [hdl] : Delete video wall.
+TOV SET WALL [hdl] NAME [name] : Set the video wall name.
+TOV SET WALL [hdl] C [c] R [r] : Set the video wall columns and rows.
+TOV SET WALL [hdl] DEC [dec] H [h] V [v] : Set the video wall position (h,v) decoder.
+TOV CREATE WALL [hdl] PRESET [prs] : Create video wall preset.
+TOV DELETE WALL [hdl] PRESET [prs] : Delete video wall preset.
+TOV SET WALL [hdl] PRESET [prs] NAME [name] : Set the video wall preset name.
+TOV APPLY WALL [hdl] PRESET [prs] : Apply video wall preset.
+TOV SET WALL [hdl] PRESET [prs] CLASS [cls] H [h] V [v] : Set the video wall preset position (h,v) as class.
+TOV SET WALL [hdl] PRESET [prs] CLASS [cls] SOURCE [enc] : Set the video wall preset class from the source.
+TOV SET WALL [hdl] PRESET [prs] MATRIX H [h] V [v] : Set the video wall preset to specify the location as a matrix mode.
+TOV SET WALL [hdl] PRESET [prs] MATRIX H [h] V [v] SOURCE [enc] : Set the video wall preset class from the source.
+TOV SET WALL [hdl] H [h] V [v] WIDTH BEZEL BW [b] IW [i] : Set the video wall position (h,v) base width and image width.
+TOV SET WALL [hdl] H [h] V [v] HEIGHT BEZEL BH [b] IH [i] : Set the video wall position (h,v) base height and image height.
+TOV GET WALL [hdl] STATUS : Get the video wall Status.
+              hdl=[01...09]: Video wall handle
+              prs=[01...09]: Preset index
+              cls=[A...G]:   Class index
+              c=[01...09]: Number of columns in video wall
+              r=[01...09]: Number of rows in video wall
+              h=[01...09]: Horizontal position in video wall
+              v=[01...09]: Vertical position in video wall
+              b=[100...1000]: Screen base width/height
+              i=[100...1000]: Screen image width/height
+              enc=[001...n]: One encoder
+              dec=0: Remove decoder from position
+              dec=[001...n]: One decoder
+              name: Max 16 characters
+/*Commands For Device Management*/
+TOV SEARCH : Search all encoders and decoders.
+TOV GET SEARCH STATUS : Get the search status.
+TOV SEARCH RESET : Reset search encoders and decoders.
+TOV ADD DEV [dev] ENC [enc] : Add new encoder devices.
+TOV ADD DEV [dev] DEC [dec] : Add new decoder devices.
+TOV ADD DEV RESET : Reset all encoders/decoders/videowall/search configurations.
+TOV ADD AUTO ALL : Automatically add encoders and decoders for all new searches.
+              dev=[01...n]:  Search list index value
+              enc=[001...n]: One encoder
+              dec=[001...n]: One decoder
+/*Commands For GPIO Control*/
+TOV SET GPIO [gpio] DIR IN/OUT : Set the controller gpio as input or output.
+TOV SET GPIO [gpio] LEVEL Low/High : Set the controller gpio output low level or high level.
+TOV GET GPIO [gpio] LEVEL : Get the controller gpio input level.
+TOV GET GPIO [gpio] STATUS : Get the controller gpio status.
+              gpio=00: All IO ports
+              gpio=[01...04]: One IO port
+/*Commands For Network Control*/
+TOV SET NETWORK [lan] DHCP ON/OFF : Set the controller network dhcp on or off.
+TOV SET NETWORK [lan] STATIC IP [ip] : Set the controller network static ip address.
+TOV SET NETWORK [lan] STATIC GATEWAY [gw] : Set the controller network static gateway address.
+TOV SET NETWORK [lan] STATIC MASK [mask] : Set the controller network static subnet mask address.
+TOV SET NETWORK REBOOT : Set the controller network reboot.
+TOV SET NETWORK TELNET ON/OFF : Set the controller network telnet on or off.
+TOV SET NETWORK TELNET PORT [port] : Set the controller network telnet port.
+TOV SET NETWORK SSH ON/OFF : Set the controller network ssh on or off.
+TOV SET NETWORK SSH PORT [port] : Set the controller network ssh port.
+TOV SET NETWORK HTTPS ON/OFF : Set the controller network https on or off.
+TOV SET NETWORK DNS hostname : Set the controller network domain name to hostname.
+              lan=LAN1: Video LAN(POE)
+              lan=LAN2: Control LAN(Web GUI)
+              ip=[xxx.xxx.xxx.xxx]
+              gw=[xxx.xxx.xxx.xxx]
+              mask=[xxx.xxx.xxx.xxx]
+              port=[22...65535]
+================================================================

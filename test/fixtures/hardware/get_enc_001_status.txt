@@ -1,0 +1,20 @@
+================================================================
+              X4UH-CB Encoder Info
+              FW Version: 1.10.03
+
+ID    Type            Net    Sig   Ver      EDID   Aud   MCast   Name
+001   X4UH-KVM-ETX    On     On    1.10.01  DF020  HDMI  On      Source Player 01
+    >>Fix    Arc 
+             000 
+    >>Sel    Arc 
+             000 
+    >>SAC    SGEn/Br/Bit
+      ARC    Off /9 /8n1
+    >>Pin    IOVOL/IODIR/IODAT IRVOL RLY   PHY
+      (1)    12    Out   0     12    Open  Copper
+      (2)    12    Out   0           Open
+    >>IM     MAC
+      DHCP   6C:DF:FB:00:00:03
+    >>IP               GW               SM
+      192.168.020.023  192.168.020.001  255.255.255.000
+================================================================

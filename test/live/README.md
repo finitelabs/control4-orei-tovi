@@ -5,19 +5,47 @@ hardware. Nothing here ships or runs in CI.
 
 - `../emulator/tovi_emulator.py` serves the ToVi command line over Telnet. Run it
   on a machine the controller can reach (`make emulator`, port 2323), and point
-  the driver's **IP Address** and **Port** at it. To change what it does, run it
-  directly, `python3 test/emulator/tovi_emulator.py --port 2323`, with any of:
-  - `--exit-closes`: hang up on a client that sends `EXITGUEST` at a normal
-    prompt.
+  the driver's **IP Address** and **Port** at it. With no flags it does what an
+  X4UH-CB on firmware 1.10.03 does: it sends the Telnet options and the greeting
+  on connect, echoes what is typed, hangs up on a client that sends `EXITGUEST`
+  at a normal prompt, and keeps guest mode for the one command line every client
+  shares. It reads the `HELP` text from `../fixtures/hardware/help.txt` and
+  prints three lines of it when that file is missing. To change what it does,
+  run it directly, `python3 test/emulator/tovi_emulator.py --port 2323`, with
+  any of:
+  - `--exit-succeeds`: answer `EXITGUEST` at a normal prompt with
+    `[SUCCESS]Exit guest.` and keep the connection, as the API reference says.
+  - `--prompt-after-exit`: print an empty line and a prompt after the verdict on
+    `EXITGUEST` in guest mode. Without it the verdict is all there is, and the
+    prompt comes with the next CR.
+  - `--no-echo`: echo nothing, and print no empty line in front of a block.
+  - `--echo-fragments`: send the echo a few characters at a time, each in a
+    write of its own and the last of it with the reply.
+  - `--reference-wording`: word two replies as the API reference does:
+    `[ERROR]GET unknow param.` for a word `TOV GET` does not know, and `usb` in
+    small letters.
   - `--no-cr-prompt`: print no prompt for an empty line.
   - `--no-blank-line`: print the prompt straight after a one-line reply, with no
     empty line between them.
   - `--no-sendguest`: reject `SENDGUEST`, as firmware older than 1.10.03 does.
   - `--guest-per-session`: put only the client that sends `... GUEST` into guest
     mode, and end it when that client disconnects as well as on `EXITGUEST`.
-    Without it guest mode belongs to the one command line every client shares.
-  - `--banner welcome|prompt|none`: what a client is sent on connect: a welcome
-    line and the prompt (the default), the prompt alone, or nothing.
+  - `--banner welcome|prompt|none`: what a client is sent on connect: the Telnet
+    options, the greeting and the prompt (the default), the prompt alone, or
+    nothing.
+
+  An endpoint's port has to be set `GUEST ON` before `... GUEST` enters guest
+  mode for it, for example `TOV SET DEC 001 GUEST ON BR 5 BIT 8n1`.
+
+  Two things an X4UH-CB did are states of an endpoint, and are typed into the
+  emulator's terminal while it runs. `guestport dec 2 off` makes
+  `TOV SET DEC 002 GUEST` answer
+  `[ERROR]Connect to decoder 002 guest port 6752 failed.` although the port is
+  set `GUEST ON`, and `guestport dec 2 on` lets it in again. `from dec 2 0`
+  prints `000` in that decoder's `From` column of `TOV GET STATUS` whatever is
+  routed to it, while its detail block goes on showing the route, and
+  `from dec 2 route` prints the route there again. `help` lists the other
+  commands.
 - `tovi_test_device/` is a minimal device driver that consumes IR (`IR_OUT`) and
   serial (`RS_232`) through the standard Director calls any device driver uses.
   Package it with

@@ -1,18 +1,17 @@
--- Pins the in-process ToVi emulator (tovi_fixtures.lua) to the vendor API
--- reference for FW 1.10.03, so the driver tests run against what a controller is
--- documented to print:
---   * the status and detail blocks, byte for byte against the reference's examples;
---   * a reply, an empty line, and the prompt; the prompt alone for a bare CR;
---   * every reply the reference gives word for word for a command the driver can
---     send, the error family each kind of unknown input gets, HELP, and the three
---     RESET questions with their answers;
---   * the settings the status blocks read back, the guest-port configuration
---     among them;
--- and to the two things real controllers did that the reference does not have:
--- refusing an RS-232 route to a decoder whose port is set GUEST ON, and not
--- knowing SENDGUEST on older firmware. The options a test can turn are pinned
--- here too: the prompt straight after a reply, the greeting, and guest mode that
--- belongs to the client that asked for it.
+-- Pins the in-process ToVi emulator (tovi_fixtures.lua) to what an X4UH-CB on
+-- firmware 1.10.03 does, so the driver tests run against what a controller prints:
+--   * its blocks, byte for byte against the ones in fixtures/hardware (each the
+--     bytes a controller sent from a block's opening rule to the CR LF after its
+--     closing one, with addresses and names replaced), in a controller's framing;
+--   * the greeting, the echo, a bare CR, CR LF, and the framing of a one-line
+--     reply and of a block;
+--   * every error and success a controller was seen to print, word for word;
+--   * EXITGUEST at a normal prompt, guest mode from entry to exit, and one
+--     command line shared by connections that each type their own line.
+-- What a controller was not asked is pinned to the vendor API reference, as
+-- before: its examples, its replies, HELP's fallback, and the RESET questions.
+-- So are the options a test can turn: what the reference describes and a
+-- controller does differently, what older firmware did, and timing.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_emulator.lua)
 
@@ -22,8 +21,25 @@ local Local = Fixtures.Local
 local Protocol = require("tovi.protocol")
 
 local PROMPT = "X4UH-CB> "
+local RULE = string.rep("=", 64)
 local UNKNOWN = ' unknow param. Type "HELP" for more reference.'
+local OPTIONS = "\255\251\3\255\251\1\255\254\1\255\253\0"
+local GREETING = "\r\n"
+  .. RULE
+  .. "\r\nWelcome To X4UH-CB Terminal Control System\r\nFW Version: 1.10.03\r\n"
+  .. 'Type "HELP" For More Information\r\n'
+  .. RULE
+  .. "\r\nX4UH-CB> "
+local EXITED = "\r\n[SUCCESS]Exit guest.\r\n"
 local HERE = debug.getinfo(1, "S").source:match("^@(.*)/") or "."
+
+--- A block a controller printed, byte for byte.
+local function hardware(name)
+  local file = assert(io.open(HERE .. "/fixtures/hardware/" .. name, "rb"))
+  local text = file:read("*a")
+  file:close()
+  return text
+end
 
 --- A reference example as a controller sends it: every line ends CR LF.
 local function reference(name)
@@ -33,37 +49,50 @@ local function reference(name)
   return (text:gsub("\r?\n", "\r\n"))
 end
 
---- What the command line prints for a reply: the reply, an empty line, the prompt.
-local function framed(reply)
-  return reply .. "\r\n\r\n" .. PROMPT
+--- What the command line prints for a one-line reply: the echo, the reply, an
+--- empty line, the prompt.
+local function line(command, reply)
+  return command .. "\r\n" .. reply .. "\r\n\r\n" .. PROMPT
+end
+
+--- And for a block: the echo, an empty line, the block, an empty line, the prompt.
+local function block(command, text)
+  return command .. "\r\n\r\n" .. text .. "\r\n" .. PROMPT
 end
 
 --- An emulator with one client connected to it.
 --- @param opts table|nil Emulator options.
---- @return table bench { emu, client, connect = fn, send = fn, ask = fn, lines = fn, close = fn }
+--- @return table bench { emu, client, connect = fn, type = fn, send = fn, ask = fn, reads = fn, lines = fn, close = fn }
 local function bench(opts)
   local emu = Fixtures.emulator(opts)
   local net = Fixtures.network(emu)
-  local b = { emu = emu }
+  local b = { emu = emu, net = net }
 
-  --- Connects another client; `received` collects what it is sent.
+  --- Connects another client; `received` collects what it is sent, and `got` each read.
   function b.connect()
     local client = net.connect()
-    client.received = ""
+    client.received, client.got = "", {}
     client:OnRead(function(_, text)
       client.received = client.received .. text
+      client.got[#client.got + 1] = text
     end)
     Local.advance(20)
     return client
   end
 
-  --- Writes bytes and returns what the client is sent in answer.
-  function b.send(bytes, client)
+  --- Writes bytes, keeping what the client has been sent so far.
+  function b.type(bytes, client)
     client = client or b.client
-    client.received = ""
     client:Write(bytes)
     Local.advance(20)
     return client.received
+  end
+
+  --- Writes bytes and returns what the client is sent in answer.
+  function b.send(bytes, client)
+    client = client or b.client
+    client.received, client.got = "", {}
+    return b.type(bytes, client)
   end
 
   --- Sends one command line and returns what the client is sent in answer.
@@ -71,11 +100,18 @@ local function bench(opts)
     return b.send(command .. "\r", client)
   end
 
+  --- The same, as the reads it arrives in.
+  function b.reads(bytes, client)
+    b.send(bytes, client)
+    return (client or b.client).got
+  end
+
   --- The same, as the lines a session hands to the driver's parsers.
   function b.lines(command)
+    local text = b.ask(command):gsub("\r\n", "\n"):gsub("\r", "\n")
     local lines = {}
-    for line in b.ask(command):gmatch("(.-)\r\n") do
-      lines[#lines + 1] = line
+    for one in text:gmatch("(.-)\n") do
+      lines[#lines + 1] = one
     end
     return lines
   end
@@ -88,75 +124,419 @@ local function bench(opts)
   return b
 end
 
-T.section("The status blocks are the reference's, byte for byte")
+--- The six sources of a decoder's >>Fix or >>Sel row.
+local function sources(video, audio, ir, serial, usb, cec)
+  return { video = video, audio = audio, ir = ir, serial = serial, usb = usb, cec = cec }
+end
+
+--- The system that printed the blocks in fixtures/hardware.
+local function installed()
+  local function endpoint(model, name, host, mac, more)
+    local e = {
+      type = model,
+      name = name,
+      version = "1.10.01",
+      edid = "DF020",
+      ip = "192.168.20." .. host,
+      gateway = "192.168.20.1",
+      mask = "255.255.255.0",
+      ipMode = "DHCP",
+      mac = "6C:DF:FB:00:00:" .. mac,
+    }
+    for key, value in pairs(more or {}) do
+      e[key] = value
+    end
+    return e
+  end
+  local function guestOn()
+    return { enabled = true, baudIndex = 5, bits = "8n1" }
+  end
+  return {
+    encoders = {
+      endpoint("X4UH-KVM-ETX", "Source Player 01", 23, "03"),
+      endpoint("X4UH-KVM-ETX", "Media Server 002", 32, "04", { sac = "Off" }),
+      endpoint("X4UH-KVM-ETX", "Encoder 003", 115, "05"),
+    },
+    decoders = {
+      endpoint("X4UH-KVM-ERX", "Main Screen", 172, "06", {
+        hdmi = false,
+        output = false,
+        sac = "Off",
+        fixed = sources(1, 1, 0, 1, 1, 0),
+        routes = sources(1, 1, 1, 1, 1, 1),
+      }),
+      -- Its From column read 000 in every status block, and its detail block
+      -- 003 in both rows every time.
+      endpoint("X4UH-KVM-ERX", "Zone 2", 175, "07", {
+        output = false,
+        guest = guestOn(),
+        fixed = sources(3, 3, 0, 0, 3, 0),
+        routes = sources(3, 3, 0, 0, 3, 0),
+        from = 0,
+      }),
+      endpoint("X4UH-KVM-ERX", "Zone 3", 176, "08", {
+        guest = guestOn(),
+        fixed = sources(2, 2, 0, 0, 2, 0),
+        routes = sources(2, 2, 0, 0, 2, 0),
+      }),
+    },
+    lan = {
+      {
+        name = "01_POE",
+        dhcp = true,
+        ip = "192.168.20.31",
+        gateway = "192.168.20.1",
+        mask = "255.255.255.0",
+        static = { ip = "192.168.20.2", gateway = "192.168.20.1", mask = "255.255.255.0" },
+      },
+      {
+        name = "02_CTRL",
+        dhcp = true,
+        ip = "192.168.10.20",
+        gateway = "192.168.10.1",
+        mask = "255.255.255.0",
+        static = { ip = "192.168.6.100", gateway = "192.168.6.1", mask = "255.255.255.0" },
+      },
+    },
+    macs = { "6C:DF:FB:00:00:01", "6C:DF:FB:00:00:02" },
+    hostname = "controller-00001.local",
+    searchOrder = { ENC = { 3, 1, 2 }, DEC = { 2, 3, 1 } },
+  }
+end
+
+T.section("The blocks are a controller's, byte for byte")
 do
-  local b = bench({
-    encoders = { [2] = { name = "TX4-1660 IN0058", signal = false }, [4] = { signal = false } },
-    decoders = { [3] = { name = "RX3-IN0058", source = 1 }, [5] = { source = 1, hdmi = false } },
-  })
-  b.emu.encoders[2].mac = "6C:DF:FB:05:96:54"
-  b.emu.decoders[3].mac = "6C:DF:FB:09:80:B5"
-  T.eq("TOV GET STATUS", b.ask("TOV GET STATUS"), reference("get_status.txt") .. "\r\n" .. PROMPT)
-  T.eq("which ignores trailing text", b.ask("TOV GET STATUS BAD"), reference("get_status.txt") .. "\r\n" .. PROMPT)
+  local b = bench(installed())
+  local emu = b.emu
+  -- The blocks were printed minutes apart. Two encoders' signals and one
+  -- decoder's Video column changed between them, and no route did.
+  emu.encoders[3].signal = false
+  local status = b.ask("TOV GET STATUS")
+  T.eq("TOV GET STATUS", status, block("TOV GET STATUS", hardware("get_status.txt")))
   T.eq(
-    "TOV GET ENC 002 STATUS",
-    b.ask("TOV GET ENC 002 STATUS"),
-    reference("get_enc_002_status.txt") .. "\r\n" .. PROMPT
+    "TOV GET ENC 001 STATUS",
+    b.ask("TOV GET ENC 001 STATUS"),
+    block("TOV GET ENC 001 STATUS", hardware("get_enc_001_status.txt"))
   )
   T.eq(
     "TOV GET DEC 003 STATUS",
     b.ask("TOV GET DEC 003 STATUS"),
-    reference("get_dec_003_status.txt") .. "\r\n" .. PROMPT
+    block("TOV GET DEC 003 STATUS", hardware("get_dec_003_status.txt"))
   )
+  T.eq(
+    "an id needs no zero padding",
+    b.ask("TOV GET DEC 3 STATUS"),
+    block("TOV GET DEC 3 STATUS", hardware("get_dec_003_status.txt"))
+  )
+
+  emu.decoders[3].output = false
+  local every = b.ask("TOV GET DEC 0 STATUS")
+  T.eq(
+    "TOV GET DEC 0 STATUS holds every decoder",
+    every,
+    block("TOV GET DEC 0 STATUS", hardware("get_dec_000_status.txt"))
+  )
+  T.contains("a decoder whose From column reads 000", status, "\r\n002     X4UH-KVM-ERX    000     192.168.020.175  ")
+  T.contains(
+    "has a video source in both rows of its detail block",
+    every,
+    "Zone 2\r\n"
+      .. "    >>Fix    Vid /Aud /IR  /Ser /USB /CEC   MCast Video Mute\r\n"
+      .. "             003 /003 /000 /000 /003 /000   On    Off   Off\r\n"
+      .. "    >>Sel    Vid /Aud /IR  /Ser /USB /CEC \r\n"
+      .. "             003 /003 /000 /000 /003 /000 \r\n"
+  )
+  emu.encoders[2].signal, emu.encoders[3].signal = false, true
+  T.eq(
+    "TOV GET ENC 000 STATUS holds every encoder",
+    b.ask("TOV GET ENC 000 STATUS"),
+    block("TOV GET ENC 000 STATUS", hardware("get_enc_000_status.txt"))
+  )
+
+  T.eq(
+    "TOV GET GPIO 1 STATUS",
+    b.ask("TOV GET GPIO 1 STATUS"),
+    block("TOV GET GPIO 1 STATUS", hardware("get_gpio_1_status.txt"))
+  )
+  T.eq(
+    "TOV GET SEARCH STATUS has no empty line in front of it",
+    b.ask("TOV GET SEARCH STATUS"),
+    "TOV GET SEARCH STATUS\r\n" .. hardware("get_search_status.txt") .. "\r\n" .. PROMPT
+  )
+  T.eq(
+    "TOV GET WALL 01 STATUS",
+    b.ask("TOV GET WALL 01 STATUS"),
+    block("TOV GET WALL 01 STATUS", hardware("get_wall_01_status.txt"))
+  )
+  T.eq("HELP", b.ask("HELP"), block("HELP", hardware("help.txt")))
+  T.eq("?", b.ask("?"), block("?", hardware("help.txt")))
+
+  T.contains("a bare LF ends the line under the baud row", hardware("get_status.txt"), "57600 \r\n\nENC")
+  T.contains("and the one under the search title", hardware("get_search_status.txt"), "Result Info\r\n\n==New Encoder")
   b.close()
 end
 
-T.section("A reply, an empty line, and the prompt")
+T.section("The reference's examples, as a controller prints them")
+do
+  local b = bench({
+    encoders = { [2] = { name = "TX4-1660 IN0058", signal = false }, [4] = { signal = false } },
+    decoders = { [3] = { name = "RX3-IN0058", source = 1 }, [5] = { source = 1, hdmi = false } },
+    searchOrder = { ENC = { 4, 2 } },
+  })
+  b.emu.encoders[2].mac = "6C:DF:FB:05:96:54"
+  b.emu.encoders[4].mac = "18:66:96:00:F3:35"
+  b.emu.decoders[3].mac = "6C:DF:FB:09:80:B5"
+  b.emu.decoders[5].mac = "6C:DF:FB:00:F3:37"
+  -- A document does not show that two of a block's lines end in a bare LF.
+  local status = reference("get_status.txt"):gsub("57600 \r\n\r\n", "57600 \r\n\n")
+  local search = reference("get_search_status.txt"):gsub("Result Info\r\n\r\n", "Result Info\r\n\n")
+  T.eq("TOV GET STATUS", b.ask("TOV GET STATUS"), block("TOV GET STATUS", status))
+  T.eq("which ignores trailing text", b.ask("TOV GET STATUS BAD"), block("TOV GET STATUS BAD", status))
+  T.eq(
+    "TOV GET ENC 002 STATUS",
+    b.ask("TOV GET ENC 002 STATUS"),
+    block("TOV GET ENC 002 STATUS", reference("get_enc_002_status.txt"))
+  )
+  T.eq(
+    "TOV GET DEC 003 STATUS",
+    b.ask("TOV GET DEC 003 STATUS"),
+    block("TOV GET DEC 003 STATUS", reference("get_dec_003_status.txt"))
+  )
+  T.eq(
+    "TOV GET SEARCH STATUS",
+    b.ask("TOV GET SEARCH STATUS"),
+    "TOV GET SEARCH STATUS\r\n" .. search .. "\r\n" .. PROMPT
+  )
+  T.eq("its GPIO block is a controller's", reference("get_gpio_status.txt"), hardware("get_gpio_1_status.txt"))
+  b.close()
+end
+
+T.section("An echo, a reply, an empty line, and the prompt")
 do
   local b = bench()
-  local success = "[SUCCESS]Set decoder 001 from encoder 001."
-  T.eq("after a success", b.ask("TOV SET DEC 001 SWITCH 001 ALL"), success .. "\r\n\r\n" .. PROMPT)
-  T.eq("after an error", b.ask("TOV GET ENC 999 STATUS"), "[ERROR]Encoder 999 does not exist.\r\n\r\n" .. PROMPT)
-  T.eq("a bare CR gets the prompt alone", b.ask(""), PROMPT)
-  T.eq("CR LF ends a command as CR does", b.send("TOV SET DEC 001 SWITCH 001 ALL\r\n"), framed(success))
-  local block = string.rep("=", 64) .. "\r\n\r\n" .. PROMPT
-  T.eq("a block ends with its own empty line", b.ask("TOV GET STATUS"):sub(-#block), block)
+  local level = "[SUCCESS]Get GPIO 01 real input level 1."
+  T.eq(
+    "after a success",
+    b.ask("TOV GET GPIO 1 LEVEL"),
+    "TOV GET GPIO 1 LEVEL\r\n[SUCCESS]Get GPIO 01 real input level 1.\r\n\r\nX4UH-CB> "
+  )
+  T.eq(
+    "after an error",
+    b.ask("TOV GET DEC 999 STATUS"),
+    "TOV GET DEC 999 STATUS\r\n[ERROR]Decoder 999 does not exist.\r\n\r\nX4UH-CB> "
+  )
+  T.eq("a bare CR is answered CR LF and the prompt", b.ask(""), "\r\nX4UH-CB> ")
+  T.eq("CR LF runs a command once", b.send("TOV GET GPIO 1 LEVEL\r\n"), line("TOV GET GPIO 1 LEVEL", level))
+  T.eq("and leaves nothing for the next", b.ask("TOV GET GPIO 1 LEVEL"), line("TOV GET GPIO 1 LEVEL", level))
+  T.eq("a LF alone is neither echoed nor run", b.send("\n"), "")
+  T.eq("keywords are read in any letter case", b.ask("tov get gpio 1 level"), line("tov get gpio 1 level", level))
+  local status = b.ask("TOV GET STATUS")
+  local opening = "TOV GET STATUS\r\n\r\n" .. RULE .. "\r\n"
+  local closing = RULE .. "\r\n\r\n" .. PROMPT
+  T.eq("an empty line between the echo and a block", status:sub(1, #opening), opening)
+  T.eq("and one between the block and the prompt", status:sub(-#closing), closing)
 
-  -- The reference's one captured session has no empty line in front of the prompt.
+  -- The one session the reference shows as captured has no empty line there.
   b.emu.blankBeforePrompt = false
-  T.eq("the prompt straight after a reply", b.ask("TOV SET DEC 001 SWITCH 001 ALL"), success .. "\r\n" .. PROMPT)
-  T.eq("leaves a block as it was", b.ask("TOV GET STATUS"):sub(-#block), block)
-  T.eq("and a bare CR too", b.ask(""), PROMPT)
+  T.eq(
+    "the prompt straight after a reply",
+    b.ask("TOV GET GPIO 1 LEVEL"),
+    "TOV GET GPIO 1 LEVEL\r\n" .. level .. "\r\n" .. PROMPT
+  )
+  T.eq("leaves a block as it was", b.ask("TOV GET STATUS"), status)
+  T.eq("and a bare CR too", b.ask(""), "\r\n" .. PROMPT)
   b.close()
 end
 
 T.section("What a connection is greeted with")
 do
   local b = bench()
-  T.eq("a welcome line and the prompt", b.client.received, "\r\nWelcome to X4UH-CB\r\n" .. PROMPT)
+  T.eq("four Telnet option requests, five lines and the prompt", b.client.received, OPTIONS .. GREETING)
+  T.eq("in one read", #b.client.got, 1)
   b.close()
+
   b = bench({ banner = "prompt" })
   T.eq("the prompt alone", b.client.received, PROMPT)
   b.close()
   b = bench({ banner = false })
   T.eq("or nothing", b.client.received, "")
-  T.eq("on a command line that works all the same", b.ask(""), PROMPT)
+  T.eq("on a command line that works all the same", b.ask(""), "\r\n" .. PROMPT)
+  b.close()
+
+  b = bench({ bannerDelayMs = 250 })
+  T.eq("a greeting that takes 250 ms has not come after 20", b.client.received, "")
+  T.eq("and nothing sent meanwhile is answered ahead of it", b.ask(""), "")
+  Local.advance(250)
+  T.eq("but behind it", b.client.received, OPTIONS .. GREETING .. "\r\n" .. PROMPT)
   b.close()
 end
 
-T.section("Replies the reference gives word for word")
+T.section("What is typed is echoed, to every connection")
+do
+  local b = bench()
+  local other = b.connect()
+  other.received = ""
+  local answer = b.ask("TOV GET GPIO 1 LEVEL")
+  T.eq("another connection reads the echo and the reply too", other.received, answer)
+  T.eq("a line is echoed as it is typed, before its CR", b.send("TOV GET GP"), "TOV GET GP")
+  T.eq(
+    "and the CR as CR LF, with the reply behind it",
+    b.send("IO 1 LEVEL\r"),
+    "IO 1 LEVEL\r\n[SUCCESS]Get GPIO 01 real input level 1.\r\n\r\nX4UH-CB> "
+  )
+  T.eq("in one read by default", b.reads("TOV GET GPIO 1 LEVEL\r"), { answer })
+  b.close()
+
+  -- The reference shows no echo.
+  b = bench({ echo = false })
+  T.eq(
+    "none: a reply, an empty line, and the prompt",
+    b.ask("TOV GET GPIO 1 LEVEL"),
+    "[SUCCESS]Get GPIO 01 real input level 1.\r\n\r\n" .. PROMPT
+  )
+  T.eq("the prompt alone for a bare CR", b.ask(""), PROMPT)
+  T.eq("nothing for half a line", b.send("TOV GET GP"), "")
+  b.send("IO 1 LEVEL\r")
+  local status = b.ask("TOV GET STATUS")
+  T.eq("and a block with nothing in front of it", status:sub(1, #RULE + 2), RULE .. "\r\n")
+  T.eq("and an empty line after it", status:sub(-(#RULE + 4 + #PROMPT)), RULE .. "\r\n\r\n" .. PROMPT)
+  b.close()
+
+  -- As a controller's arrives: the start of the line in pieces, the rest with the reply.
+  b = bench(installed())
+  b.emu.echo = "fragments"
+  T.eq("in pieces", b.reads("TOV GET DEC 003 STATUS\r"), {
+    "TOV GE",
+    "T",
+    " DE",
+    "C 003 STATUS\r\n\r\n" .. hardware("get_dec_003_status.txt") .. "\r\n" .. PROMPT,
+  })
+  T.eq("a bare CR's has nothing to split", b.reads("\r"), { "\r\n" .. PROMPT })
+  T.eq("nor has a short line's", b.reads("FOO\r"), { "FOO\r\n[ERROR]Command not found.\r\n\r\nX4UH-CB> " })
+  T.eq("half a line comes in pieces too", b.reads("TOV GET GP"), { "TOV GE", "T", " GP" })
+  b.close()
+end
+
+T.section("Each connection types its own line")
+do
+  local b = bench()
+  local a, other = b.client, b.connect()
+  T.eq("half a line on one connection", b.send("TOV GET GP", a), "TOV GET GP")
+  a.received = ""
+  T.eq("is not joined to what another types", b.send("IO 1 LEVEL", other), "IO 1 LEVEL")
+  T.eq("whose line is run by itself", b.send("\r", other), "\r\n[ERROR]Command not found.\r\n\r\nX4UH-CB> ")
+  T.eq(
+    "and the first is finished later, having read all of that",
+    b.type("\r", a),
+    "IO 1 LEVEL\r\n[ERROR]Command not found.\r\n\r\nX4UH-CB> "
+      .. '\r\n[ERROR]Unknown parameter. Type "HELP" for more reference.\r\n\r\nX4UH-CB> '
+  )
+  T.eq("commands run one after another", { b.emu.log[#b.emu.log - 1], b.emu.log[#b.emu.log] }, {
+    "IO 1 LEVEL",
+    "TOV GET GP",
+  })
+  a:Close()
+  local third = b.connect()
+  b.send("TOV GET GP", third)
+  third:Close()
+  T.eq(
+    "half a line dies with its connection",
+    b.ask("TOV GET GPIO 1 LEVEL", other),
+    line("TOV GET GPIO 1 LEVEL", "[SUCCESS]Get GPIO 01 real input level 1.")
+  )
+  b.close()
+end
+
+T.section("Errors, word for word")
+do
+  local b = bench({
+    encoders = { [1] = {}, [2] = {}, [3] = {} },
+    decoders = { [1] = {}, [2] = {}, [3] = { guest = { enabled = true, baudIndex = 5, bits = "8n1" } } },
+  })
+  local notFound = "[ERROR]Command not found."
+  local parameter = '[ERROR]Unknown parameter. Type "HELP" for more reference.'
+  for _, case in ipairs({
+    { "FOO", notFound },
+    { "TOV", notFound },
+    { "TOV FOO", notFound },
+    { "IO 1 LEVEL", notFound },
+    { "TOV GET INVALID", parameter },
+    { "TOV GET GP", parameter },
+    { "TOV SET DEC 003 FOO", "[ERROR]DEC" .. UNKNOWN },
+    { "TOV SET DEC 003 SWITCH 002 FOO", "[ERROR]DEC" .. UNKNOWN },
+    { "TOV SET DEC 003 OUTPUT FOO", "[ERROR]DEC" .. UNKNOWN },
+    { "TOV GET DEC ABC STATUS", "[ERROR]DEC" .. UNKNOWN },
+    { "TOV GET ENC ABC STATUS", "[ERROR]ENC" .. UNKNOWN },
+    { "TOV GET DEC 999 STATUS", "[ERROR]Decoder 999 does not exist." },
+    { "TOV GET DEC 763 STATUS", "[ERROR]Decoder 763 does not exist." },
+    { "TOV SET DEC 999 SWITCH 001 ALL", "[ERROR]Decoder 999 does not exist." },
+    { "TOV SET DEC 999 GUEST", "[ERROR]Decoder 999 does not exist." },
+    { "TOV SET DEC 003 SWITCH 999 VIDEO", "[ERROR]Encoder 999 does not exist." },
+    { "TOV SET DEC 003 SWITCH 002 RS232", "[ERROR]Decoder 003 can not change source in guest mode." },
+    {
+      "TOV SET ENC 001 GUEST",
+      '[ERROR]Enable encoder 001 serial guest mode first by "SET ENC [enc] GUEST ON BR [br] BIT [bit]".',
+    },
+  }) do
+    T.eq(case[1], b.ask(case[1]), line(case[1], case[2]))
+  end
+  T.eq(
+    "as a controller sent one",
+    b.ask("TOV GET INVALID"),
+    'TOV GET INVALID\r\n[ERROR]Unknown parameter. Type "HELP" for more reference.\r\n\r\nX4UH-CB> '
+  )
+  T.eq("none of them changed a route", b.emu.decoders[3].routes, sources(0, 0, 0, 0, 0, 0))
+  T.falsy("or put the command line in guest mode", b.emu.console.guest)
+  b.close()
+end
+
+T.section("Successes, word for word")
+do
+  local b = bench({
+    encoders = { [1] = {}, [2] = {}, [3] = {} },
+    decoders = { [1] = {}, [2] = {}, [3] = {} },
+  })
+  for _, case in ipairs({
+    { "TOV SET DEC 003 SWITCH 002 VIDEO", "[SUCCESS]Set decoder 003 video from encoder 002." },
+    { "TOV SET DEC 003 SWITCH 002 AUDIO", "[SUCCESS]Set decoder 003 audio from encoder 002." },
+    { "TOV SET DEC 003 SWITCH 002 USB", "[SUCCESS]Set decoder 003 USB from encoder 002." },
+    { "TOV SET DEC 003 SWITCH 000 IR", "[SUCCESS]Set decoder 003 unlocking IR signals." },
+    { "TOV SET DEC 003 SWITCH 000 CEC", "[SUCCESS]Set decoder 003 unlocking CEC signals." },
+    { "TOV SET DEC 003 GUEST ON BR 5 BIT 8n1", "[SUCCESS]Set serial guest mode config done." },
+    { "TOV SET DEC 003 SWITCH 000 RS232", "[SUCCESS]Set decoder 003 unlocking RS232 signals." },
+    { "TOV SET DEC 003 OUTPUT OFF", "[SUCCESS]Set decoder 003 output off." },
+    { "TOV SET DEC 003 OUTPUT MUTE OFF", "[SUCCESS]Set decoder 003 output mute off." },
+    {
+      "TOV SET DEC 003 SENDGUEST HEX 6B 61 20 30 31 20 66 66 0D",
+      "[SUCCESS]Set decoder 003 serial guest message success.",
+    },
+    { "TOV GET GPIO 1 LEVEL", "[SUCCESS]Get GPIO 01 real input level 1." },
+  }) do
+    T.eq(case[1], b.ask(case[1]), line(case[1], case[2]))
+  end
+  T.eq(
+    "as a controller sent one",
+    b.ask("TOV SET DEC 003 SWITCH 002 USB"),
+    "TOV SET DEC 003 SWITCH 002 USB\r\n[SUCCESS]Set decoder 003 USB from encoder 002.\r\n\r\nX4UH-CB> "
+  )
+  T.eq("the routes were made", b.emu.decoders[3].routes, sources(2, 2, 0, 0, 2, 0))
+  T.eq("and the bytes left the port", b.emu.serialSends[1], { kind = "DEC", id = 3, data = "ka 01 ff\r" })
+  local detail = Protocol.parseEndpointStatus("DEC", b.lines("TOV GET DEC 003 STATUS"))[3]
+  T.eq("the guest configuration shows in the detail block", { detail.guestEnabled, detail.guestBaud }, { true, 9600 })
+  T.contains("as On  /5 /8n1", b.ask("TOV GET DEC 003 STATUS"), "      ARC    4     On  /5 /8n1\r\n")
+  T.contains("where an untouched port reads Off /9 /8n1", b.ask("TOV GET DEC 001 STATUS"), "4     Off /9 /8n1\r\n")
+  b.close()
+end
+
+T.section("Replies no controller was asked for, as the reference gives them")
 do
   local b = bench()
   for _, case in ipairs({
     { "TOV SET DEC 001 SWITCH 001 ALL", "[SUCCESS]Set decoder 001 from encoder 001." },
-    { "TOV SET DEC 001 SWITCH 001 VIDEO", "[SUCCESS]Set decoder 001 video from encoder 001." },
-    { "TOV SET DEC 001 SWITCH 001 AUDIO", "[SUCCESS]Set decoder 001 audio from encoder 001." },
     { "TOV SET DEC 001 SWITCH 001 IR", "[SUCCESS]Set decoder 001 ir from encoder 001." },
     { "TOV SET DEC 001 SWITCH 001 RS232", "[SUCCESS]Set decoder 001 serial from encoder 001." },
-    { "TOV SET DEC 001 SWITCH 001 USB", "[SUCCESS]Set decoder 001 usb from encoder 001." },
     { "TOV SET DEC 001 SWITCH 001 CEC", "[SUCCESS]Set decoder 001 cec from encoder 001." },
-    { "TOV SET DEC 001 OUTPUT OFF", "[SUCCESS]Set decoder 001 output off." },
-    { "TOV SET DEC 001 OUTPUT MUTE OFF", "[SUCCESS]Set decoder 001 output mute off." },
+    { "TOV SET DEC 001 SWITCH 000 VIDEO", "[SUCCESS]Set decoder 001 video from encoder 000." },
     { "TOV SET DEC 001 OUTPUT OSD OFF", "[SUCCESS]Hide OSD on decoder 001." },
     { "TOV SET DEC 001 OUTPUT RESOLUTION 00", "[SUCCESS]Set decoder 001 resolution to Bypass." },
     { "TOV SET DEC 001 MODE MX", "[SUCCESS]Set decoder 001 to matrix mode." },
@@ -169,7 +549,6 @@ do
     { "TOV SET DEC 001 LED ON 90", "[SUCCESS]Set output 001 LED 90 seconds auto off." },
     { "TOV SET DEC 001 REBOOT", "[SUCCESS]Set decoder 001 reboot and apply all the new config." },
     { "TOV SET DEC 001 GUEST OFF BR 9 BIT 8n1", "[SUCCESS]Set serial guest mode config done." },
-    { "TOV SET DEC 001 SENDGUEST HEX 48 65", "[SUCCESS]Set decoder 001 serial guest message success." },
     { "TOV SET DEC 001 SENDGUEST ASCII Hello", "[SUCCESS]Set decoder 001 serial guest message success." },
     { "TOV SET ENC 001 AUDIO INPUT HDMI", "[SUCCESS]Set encoder 001 audio select HDMI." },
     { "TOV SET ENC 001 EDID COPY 001", "[SUCCESS]Copy decoder 001 edid to encoder 001." },
@@ -182,25 +561,39 @@ do
     { "TOV SET GPIO 01 LEVEL Low", "[SUCCESS]Set GPIO 01 output level 0." },
     { "TOV SET GPIO 01 DIR OUT", "[SUCCESS]Set GPIO 01 as Out port." },
     { "TOV APPLY WALL 01 PRESET 01", "[SUCCESS]Apply preset: NULL." },
-    { "EXITGUEST", "[SUCCESS]Exit guest." },
     { "TOV GET ENC 999 STATUS", "[ERROR]Encoder 999 does not exist." },
-    { "TOV GET DEC 999 STATUS", "[ERROR]Decoder 999 does not exist." },
     { "TOV SET DEC 999 SWITCH 001 RS232", "[ERROR]Decoder 999 does not exist." },
     { "TOV SET ENC 999 EDID COPY 001", "[ERROR]Encoder 999 does not exist." },
     { "TOV SET GPIO 09 LEVEL Low", "[ERROR]Param range error." },
     { "TOV SET GPIO 09 DIR OUT", "[ERROR]Param range error." },
+    { "TOV GET GPIO 9 LEVEL", "[ERROR]Param range error." },
     { "TOV APPLY WALL 99 PRESET 01", "[ERROR]Video wall index range: 1~9." },
-    { "TOV GET INVALID", "[ERROR]GET" .. UNKNOWN },
+    { "TOV GET WALL 99 STATUS", "[ERROR]Video wall index range: 1~9." },
     { "TOV SET DEC PRESET IPMODE BAD", "[ERROR]DEC" .. UNKNOWN },
     { "TOV SET ENC PRESET IPMODE BAD", "[ERROR]ENC" .. UNKNOWN },
     { "TOV SET NETWORK TELNET BAD", "[ERROR]NETWORK" .. UNKNOWN },
     { "TOV SET RESET BAD", "[ERROR]HELP" .. UNKNOWN },
     { "TOV SET RESET NETWORK BAD", "[ERROR]HELP" .. UNKNOWN },
     { "TOV SET RESET ALL BAD", "[ERROR]HELP" .. UNKNOWN },
-    { "EXITGUEST BAD", "[ERROR]Command not found." },
+    {
+      "TOV SET DEC 001 GUEST",
+      '[ERROR]Enable decoder 001 serial guest mode first by "SET DEC [dec] GUEST ON BR [br] BIT [bit]".',
+    },
   }) do
-    T.eq(case[1], b.ask(case[1]), framed(case[2]))
+    T.eq(case[1], b.ask(case[1]), line(case[1], case[2]))
   end
+  b.close()
+end
+
+T.section("Replies as the reference words them")
+do
+  local b = bench({ wording = "reference" })
+  T.eq("a word TOV GET does not know", b.ask("TOV GET INVALID"), line("TOV GET INVALID", "[ERROR]GET" .. UNKNOWN))
+  T.eq(
+    "USB in small letters",
+    b.ask("TOV SET DEC 001 SWITCH 001 USB"),
+    line("TOV SET DEC 001 SWITCH 001 USB", "[SUCCESS]Set decoder 001 usb from encoder 001.")
+  )
   b.close()
 end
 
@@ -210,16 +603,20 @@ do
   T.eq(
     "a kind TOV GET does not know is not a decoder",
     b.ask("TOV GET XYZ 001 STATUS"),
-    framed("[ERROR]GET" .. UNKNOWN)
+    line("TOV GET XYZ 001 STATUS", '[ERROR]Unknown parameter. Type "HELP" for more reference.')
   )
-  T.eq("an unknown word after an id", b.ask("TOV SET DEC 001 BANANA"), framed("[ERROR]DEC" .. UNKNOWN))
-  T.eq("nothing after an id", b.ask("TOV SET ENC 001"), framed("[ERROR]ENC" .. UNKNOWN))
-  T.eq("a first word that is no command", b.ask("BANANA"), framed("[ERROR]Command not found."))
-  -- Queries the reference documents and the emulator lacks: whatever they get,
-  -- it is not the answer for a word TOV GET does not know.
-  for _, query in ipairs({ "TOV GET GPIO 1 LEVEL", "TOV GET WALL 01 STATUS", "TOV GET SEARCH STATUS" }) do
-    T.excludes(query, b.ask(query), "GET unknow param")
-  end
+  T.eq(
+    "an unknown word after an id",
+    b.ask("TOV SET DEC 001 BANANA"),
+    line("TOV SET DEC 001 BANANA", "[ERROR]DEC" .. UNKNOWN)
+  )
+  T.eq("nothing after an id", b.ask("TOV SET ENC 001"), line("TOV SET ENC 001", "[ERROR]ENC" .. UNKNOWN))
+  T.eq(
+    "a status query without its last word",
+    b.ask("TOV GET DEC 001"),
+    line("TOV GET DEC 001", "[ERROR]DEC" .. UNKNOWN)
+  )
+  T.eq("a first word that is no command", b.ask("BANANA"), line("BANANA", "[ERROR]Command not found."))
   b.close()
 end
 
@@ -242,7 +639,7 @@ do
     "TOV SET DEC 001 AUDIO INPUT HDMI",
     "TOV SET DEC 001 EDID COPY 001",
   }) do
-    T.eq(command, b.ask(command), framed("[ERROR]DEC" .. UNKNOWN))
+    T.eq(command, b.ask(command), line(command, "[ERROR]DEC" .. UNKNOWN))
   end
   for _, command in ipairs({
     "TOV SET ENC 001 AUDIO INPUT BAD",
@@ -250,7 +647,7 @@ do
     "TOV SET ENC 001 SWITCH 001 VIDEO",
     "TOV SET ENC 001 MODE MX",
   }) do
-    T.eq(command, b.ask(command), framed("[ERROR]ENC" .. UNKNOWN))
+    T.eq(command, b.ask(command), line(command, "[ERROR]ENC" .. UNKNOWN))
   end
   T.eq("and change nothing", { b.emu.decoders[1].mode, b.emu.decoders[1].mute, b.emu.decoders[1].resolution }, {
     "MX",
@@ -280,24 +677,52 @@ do
   T.eq(
     "id 000 sets the mode of every decoder",
     b.ask("TOV SET DEC 000 MODE VW"),
-    framed("[SUCCESS]Set decoder 000 to video wall mode.")
+    line("TOV SET DEC 000 MODE VW", "[SUCCESS]Set decoder 000 to video wall mode.")
   )
   T.eq("each of them", { b.emu.decoders[1].mode, b.emu.decoders[2].mode }, { "VW", "VW" })
   status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
   T.eq("as the status shows", { status.decoders[1].mode, status.decoders[2].mode }, { "VW", "VW" })
+
+  b.ask("TOV SET GPIO 02 DIR OUT")
+  b.ask("TOV SET GPIO 02 LEVEL High")
+  T.contains("a GPIO port's direction and level too", b.ask("TOV GET GPIO 2 STATUS"), "\r\n02     Out    1     1\r\n")
+
+  b.ask("TOV SET DEC 001 SWITCH 002 VIDEO")
+  status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
+  T.eq("a video route shows in the From column", status.decoders[1].source, 2)
+  -- A controller's From column read 000 for a decoder with a video source.
+  b.emu.decoders[1].from = 0
+  b.ask("TOV SET DEC 001 SWITCH 001 VIDEO")
+  status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
+  detail = Protocol.parseEndpointStatus(Protocol.Kind.DECODER, b.lines("TOV GET DEC 001 STATUS"))[1]
+  T.eq("unless the decoder has one of its own, which no switch changes", status.decoders[1].source, 0)
+  T.eq("while the detail block shows the route", detail.selected.video, 1)
   b.close()
 end
 
 T.section("HELP")
 do
   local b = bench()
-  local help = framed(table.concat({
+  local list = hardware("help.txt")
+  T.eq("is the command list a controller prints", { list:sub(1, #RULE + 2), list:sub(-(#RULE + 2)), #list }, {
+    RULE .. "\r\n",
+    RULE .. "\r\n",
+    16803,
+  })
+  for _, command in ipairs({ "HELP", "?", "HELP BAD", "? TOV GET STATUS", "help" }) do
+    T.eq(command, b.ask(command), block(command, list))
+  end
+  b.close()
+
+  -- Without the list to print, the short text of before.
+  b = bench({ help = false })
+  local short = table.concat({
     "/*Help And Status Commands*/",
     "?/HELP: Print help information.",
     "TOV GET STATUS: Get all status.",
-  }, "\r\n"))
-  for _, command in ipairs({ "HELP", "?", "HELP BAD", "? TOV GET STATUS" }) do
-    T.eq(command, b.ask(command), help)
+  }, "\r\n")
+  for _, command in ipairs({ "HELP", "?" }) do
+    T.eq(command .. " without the list", b.ask(command), line(command, short))
   end
   b.close()
 end
@@ -306,30 +731,29 @@ T.section("RESET asks first")
 do
   local b = bench({ decoders = { [1] = { source = 2 } } })
   local function question(scope)
-    return framed(
-      string.format('Sure to RESET %s to default settings? Type "Yes" after next prompt to confirm...', scope)
-    )
+    return string.format('Sure to RESET %s to default settings? Type "Yes" after next prompt to confirm...', scope)
   end
+  local parameter = '[ERROR]Unknown parameter. Type "HELP" for more reference.'
   for _, case in ipairs({
     { "TOV SET RESET", "system" },
     { "TOV SET RESET NETWORK", "network config" },
     { "TOV SET RESET ALL", "system and network" },
   }) do
-    T.eq(case[1], b.ask(case[1]), question(case[2]))
-    T.eq(case[1] .. ": No cancels", b.ask("No"), framed("[SUCCESS]RESET process ignored."))
+    T.eq(case[1], b.ask(case[1]), line(case[1], question(case[2])))
+    T.eq(case[1] .. ": No cancels", b.ask("No"), line("No", "[SUCCESS]RESET process ignored."))
   end
   b.ask("TOV SET RESET")
-  T.eq("any other answer cancels too", b.ask("Maybe"), framed("[ERROR]Error answer, RESET process ignored."))
-  T.eq("and the question is no longer open", b.ask("No"), framed("[ERROR]Command not found."))
+  T.eq("any other answer cancels too", b.ask("Maybe"), line("Maybe", "[ERROR]Error answer, RESET process ignored."))
+  T.eq("and the question is no longer open", b.ask("No"), line("No", "[ERROR]Command not found."))
   b.ask("TOV SET RESET BAD")
-  T.eq("trailing text asks nothing", b.ask("TOV GET INVALID"), framed("[ERROR]GET" .. UNKNOWN))
+  T.eq("trailing text asks nothing", b.ask("TOV GET INVALID"), line("TOV GET INVALID", parameter))
 
   -- The reference gives Yes no reply: it starts the reset and can end the session.
   b.ask("TOV SET RESET ALL")
-  T.eq("Yes is not answered", b.ask("Yes"), "")
+  T.eq("Yes is echoed and not answered", b.ask("Yes"), "Yes\r\n")
   T.falsy("the connection that confirmed is closed", b.client.open)
   T.eq("and the emulator keeps its state", b.emu.decoders[1].routes.video, 2)
-  T.eq("with the question closed", b.ask("TOV GET INVALID", b.connect()), framed("[ERROR]GET" .. UNKNOWN))
+  T.eq("with the question closed", b.ask("TOV GET INVALID", b.connect()), line("TOV GET INVALID", parameter))
   b.close()
 end
 
@@ -340,7 +764,7 @@ do
     local detail = Protocol.parseEndpointStatus(kind, b.lines(Protocol.getEndpointStatus(kind, id)))[id]
     return { detail.guestEnabled, detail.guestBaud, detail.guestBits }
   end
-  T.eq("is off at 115200 8n1 to begin with, as in the reference", guest("DEC", 1), { false, 115200, "8n1" })
+  T.eq("is off at 115200 8n1 to begin with", guest("DEC", 1), { false, 115200, "8n1" })
   b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 7e2")
   T.eq("and reads back from the detail block once set", guest("DEC", 1), { true, 9600, "7e2" })
   T.eq("for that endpoint alone", guest("DEC", 2), { false, 115200, "8n1" })
@@ -357,38 +781,45 @@ end
 
 T.section("A decoder set GUEST ON refuses an RS-232 route")
 do
-  -- A real controller's answer; the reference has only the success.
   local b = bench()
+  local refused = "[ERROR]Decoder 001 can not change source in guest mode."
   b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1")
-  T.eq(
-    "refused",
-    b.ask("TOV SET DEC 001 SWITCH 002 RS232"),
-    framed("[ERROR]Decoder 001 can not change source in guest mode.")
-  )
+  T.eq("refused", b.ask("TOV SET DEC 001 SWITCH 002 RS232"), line("TOV SET DEC 001 SWITCH 002 RS232", refused))
   T.eq("and the route is left alone", b.emu.decoders[1].routes.serial, 0)
   T.eq(
     "another decoder takes it",
     b.ask("TOV SET DEC 002 SWITCH 002 RS232"),
-    framed("[SUCCESS]Set decoder 002 serial from encoder 002.")
+    line("TOV SET DEC 002 SWITCH 002 RS232", "[SUCCESS]Set decoder 002 serial from encoder 002.")
   )
+  -- Not seen on a controller.
   T.eq(
     "id 000 is refused for the one that would not",
     b.ask("TOV SET DEC 000 SWITCH 001 RS232"),
-    framed("[ERROR]Decoder 001 can not change source in guest mode.")
+    line("TOV SET DEC 000 SWITCH 001 RS232", refused)
   )
   T.eq("with no route changed", { b.emu.decoders[1].routes.serial, b.emu.decoders[2].routes.serial }, { 0, 2 })
   T.eq(
     "the other signals still switch",
     b.ask("TOV SET DEC 001 SWITCH 002 VIDEO"),
-    framed("[SUCCESS]Set decoder 001 video from encoder 002.")
+    line("TOV SET DEC 001 SWITCH 002 VIDEO", "[SUCCESS]Set decoder 001 video from encoder 002.")
   )
   -- Not seen on a controller either way.
-  T.eq("and so does ALL", b.ask("TOV SET DEC 001 SWITCH 002 ALL"), framed("[SUCCESS]Set decoder 001 from encoder 002."))
+  T.eq(
+    "and so does ALL",
+    b.ask("TOV SET DEC 001 SWITCH 002 ALL"),
+    line("TOV SET DEC 001 SWITCH 002 ALL", "[SUCCESS]Set decoder 001 from encoder 002.")
+  )
+  T.eq(
+    "encoder 000 is taken all the same",
+    b.ask("TOV SET DEC 001 SWITCH 000 RS232"),
+    line("TOV SET DEC 001 SWITCH 000 RS232", "[SUCCESS]Set decoder 001 unlocking RS232 signals.")
+  )
+  T.eq("and clears the route", b.emu.decoders[1].routes.serial, 0)
   b.ask("TOV SET DEC 001 GUEST OFF BR 5 BIT 8n1")
   T.eq(
     "GUEST OFF gives the route back",
     b.ask("TOV SET DEC 001 SWITCH 001 RS232"),
-    framed("[SUCCESS]Set decoder 001 serial from encoder 001.")
+    line("TOV SET DEC 001 SWITCH 001 RS232", "[SUCCESS]Set decoder 001 serial from encoder 001.")
   )
   T.eq("for real", b.emu.decoders[1].routes.serial, 1)
   b.close()
@@ -397,53 +828,208 @@ end
 T.section("SENDGUEST")
 do
   local b = bench()
-  b.ask("TOV SET DEC 001 SENDGUEST HEX 48 65 0d")
+  local other = b.connect()
+  other.received = ""
+  local verdict =
+    line("TOV SET DEC 001 SENDGUEST HEX 48 65 0d", "[SUCCESS]Set decoder 001 serial guest message success.")
+  T.eq("prints its verdict", b.ask("TOV SET DEC 001 SENDGUEST HEX 48 65 0d"), verdict)
+  Local.advance(5000)
+  T.eq("and nothing a device sends back, however long one waits", b.client.received, verdict)
+  T.eq("on any connection", other.received, verdict)
   b.ask("TOV SET ENC 002 SENDGUEST ASCII Hello there")
   T.eq("hex bytes reach the port", b.emu.serialSends[1], { kind = "DEC", id = 1, data = "He\r" })
   T.eq("and text as it was typed", b.emu.serialSends[2], { kind = "ENC", id = 2, data = "Hello there" })
+  T.falsy("without guest mode", b.emu.console.guest)
 
   -- Firmware older than 1.10.03, as a real controller answered.
   b.emu.sendGuest = "reject"
-  T.eq("hex refused", b.ask("TOV SET DEC 001 SENDGUEST HEX 48 65"), framed("[ERROR]DEC" .. UNKNOWN))
-  T.eq("text refused", b.ask("TOV SET ENC 001 SENDGUEST ASCII Hello"), framed("[ERROR]ENC" .. UNKNOWN))
+  T.eq(
+    "hex refused",
+    b.ask("TOV SET DEC 001 SENDGUEST HEX 48 65"),
+    line("TOV SET DEC 001 SENDGUEST HEX 48 65", "[ERROR]DEC" .. UNKNOWN)
+  )
+  T.eq(
+    "text refused",
+    b.ask("TOV SET ENC 001 SENDGUEST ASCII Hello"),
+    line("TOV SET ENC 001 SENDGUEST ASCII Hello", "[ERROR]ENC" .. UNKNOWN)
+  )
   T.eq("and nothing reaches a port", #b.emu.serialSends, 2)
   T.eq(
     "the port can still be configured",
     b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1"),
-    framed("[SUCCESS]Set serial guest mode config done.")
+    line("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1", "[SUCCESS]Set serial guest mode config done.")
   )
+  b.close()
+end
+
+T.section("EXITGUEST at a normal prompt closes the connection")
+do
+  local b = bench()
+  local other = b.connect()
+  other.received = ""
+  T.eq("after an empty line and a prompt", b.ask("EXITGUEST"), "EXITGUEST\r\n\r\nX4UH-CB> ")
+  T.falsy("the connection that sent it is closed", b.client.open)
+  T.eq("with no verdict for anyone", other.received, "EXITGUEST\r\n\r\nX4UH-CB> ")
+  T.truthy("and no other connection is", other.open)
+  T.eq("the same with text after it", b.ask("EXITGUEST BAD", other), "EXITGUEST BAD\r\n\r\nX4UH-CB> ")
+  T.falsy("closed too", other.open)
+
+  local third = b.connect()
+  T.eq("typed in two halves", { b.send("EXIT", third), b.send("GUEST", third) }, { "EXIT", "GUEST" })
+  T.eq("it is a command once its CR comes", b.send("\r", third), "\r\n\r\nX4UH-CB> ")
+  T.falsy("and closes that connection", third.open)
+  T.eq("in small letters too", b.ask("exitguest", b.connect()), "exitguest\r\n\r\nX4UH-CB> ")
+  local last = b.connect()
+  T.eq(
+    "a new connection finds the command line as it was",
+    b.ask("TOV GET GPIO 1 LEVEL", last),
+    line("TOV GET GPIO 1 LEVEL", "[SUCCESS]Get GPIO 01 real input level 1.")
+  )
+  b.close()
+
+  -- What the reference gives: a verdict, and nothing about the connection.
+  b = bench({ exitAtPrompt = "success" })
+  T.eq("the reference's verdict", b.ask("EXITGUEST"), line("EXITGUEST", "[SUCCESS]Exit guest."))
+  T.eq("and its error for text after it", b.ask("EXITGUEST BAD"), line("EXITGUEST BAD", "[ERROR]Command not found."))
+  T.truthy("on a connection that stays open", b.client.open)
+  b.emu.exitAtPrompt = "error"
+  T.eq("the error any unknown word gets", b.ask("EXITGUEST"), line("EXITGUEST", "[ERROR]Command not found."))
+  b.emu.exitAtPrompt = "silent"
+  T.eq("or a prompt alone", b.ask("EXITGUEST"), "EXITGUEST\r\n" .. PROMPT)
+  T.truthy("still open", b.client.open)
   b.close()
 end
 
 T.section("Guest mode on the one command line")
 do
-  local b = bench()
+  local b = bench({ encoders = { [1] = {} }, decoders = { [1] = {}, [2] = {}, [3] = {} } })
+  local emu = b.emu
+  local function enter(client)
+    return b.ask("TOV SET DEC 003 GUEST", client)
+  end
+  T.eq(
+    "a decoder that is not there is refused",
+    b.ask("TOV SET DEC 999 GUEST"),
+    line("TOV SET DEC 999 GUEST", "[ERROR]Decoder 999 does not exist.")
+  )
+  T.eq(
+    "and so is a port that is not set GUEST ON",
+    enter(),
+    line(
+      "TOV SET DEC 003 GUEST",
+      '[ERROR]Enable decoder 003 serial guest mode first by "SET DEC [dec] GUEST ON BR [br] BIT [bit]".'
+    )
+  )
+  emu.decoders[2].guest = { enabled = true, baudIndex = 5, bits = "8n1" }
+  emu.decoders[2].guestPortDown = true
+  T.eq(
+    "and a port set GUEST ON that the controller cannot connect to",
+    b.ask("TOV SET DEC 002 GUEST"),
+    "TOV SET DEC 002 GUEST\r\n[ERROR]Connect to decoder 002 guest port 6752 failed.\r\n\r\nX4UH-CB> "
+  )
+  T.falsy("none of them enters it", emu.console.guest)
+  T.eq("and the command line goes on", b.ask(""), "\r\n" .. PROMPT)
+
+  b.ask("TOV SET DEC 003 GUEST ON BR 5 BIT 8n1")
   local other = b.connect()
-  T.eq("entering it prints nothing", b.ask("TOV SET DEC 001 GUEST"), "")
-  T.truthy("the command line is in guest mode", b.emu.console.guest)
-  T.eq("another client's commands are not executed", b.ask("TOV GET INVALID", other), "")
-  T.eq("they go out of the port", b.emu.serialSends[#b.emu.serialSends], {
+  T.eq("entering it prints the echo and no prompt", enter(), "TOV SET DEC 003 GUEST\r\n")
+  T.truthy("the command line is in guest mode", emu.console.guest)
+  T.eq("nothing sent in it is echoed", b.send("ka 01 ff\r"), "")
+  T.eq("it goes out of the port", emu.serialSends[#emu.serialSends], {
     kind = "DEC",
-    id = 1,
-    data = "TOV GET INVALID\r",
+    id = 3,
+    data = "ka 01 ff\r",
     guest = true,
   })
+  local logged = #emu.log
+  T.eq("another connection's Enter draws nothing", b.send("\r", other), "")
+  T.eq("nor does its command", b.ask("TOV GET GPIO 1 LEVEL", other), "")
+  local third = b.connect()
+  T.eq("a new connection is greeted like any other", third.received, OPTIONS .. GREETING)
+  T.eq("and then has no command line", b.send("\r", third), "")
   b.client:Close()
-  T.truthy("and closing the connection that asked does not end it", b.emu.console.guest)
-  T.eq("EXITGUEST from anyone does", b.ask("EXITGUEST", other), framed("[SUCCESS]Exit guest.") .. PROMPT)
-  T.falsy("the command line is back", b.emu.console.guest)
+  T.truthy("closing the connection that asked does not end it", emu.console.guest)
+
+  other.received = ""
+  T.eq("EXITGUEST with no terminator is answered with no prompt", b.send("EXITGUEST", third), EXITED)
+  T.falsy("guest mode is over", emu.console.guest)
+  T.truthy("on a connection that stays open", third.open)
+  T.eq("and every connection is told", other.received, EXITED)
+  T.eq("the next CR is answered CR LF and the prompt", b.send("\r", third), "\r\n" .. PROMPT)
+  T.eq("what was swallowed is not run afterwards", #emu.log, logged + 1)
+  T.eq(
+    "commands are run again",
+    b.ask("TOV GET GPIO 1 LEVEL", third),
+    "TOV GET GPIO 1 LEVEL\r\n[SUCCESS]Get GPIO 01 real input level 1.\r\n\r\nX4UH-CB> "
+  )
+  T.eq(
+    "and the connection that was swallowed has read all of it by its next CR",
+    b.type("\r", other),
+    "\r\n[SUCCESS]Exit guest.\r\n\r\nX4UH-CB> TOV GET GPIO 1 LEVEL\r\n"
+      .. "[SUCCESS]Get GPIO 01 real input level 1.\r\n\r\nX4UH-CB> \r\nX4UH-CB> "
+  )
+
+  enter(third)
+  T.eq("the token is found anywhere in what is sent", b.send("abcEXITGUEST", third), EXITED)
+  T.eq("what came before it went out of the port", emu.serialSends[#emu.serialSends].data, "abc")
+  enter(third)
+  T.eq("in any letter case", b.send("exitguest", third), EXITED)
+  enter(third)
+  T.eq("its first half draws nothing", b.send("EXIT", third), "")
+  T.truthy("and leaves guest mode on", emu.console.guest)
+  T.eq("its second half, in a later write, ends it", b.send("GUEST", third), EXITED)
+  enter(third)
+  b.send("EXIT", third)
+  T.eq("but not from another connection", b.send("GUEST", other), "")
+  T.truthy("guest mode goes on", emu.console.guest)
+  T.eq("what follows the token is typed at the prompt", b.send("EXITGUEST\r", other), EXITED .. "\r\n" .. PROMPT)
+  b.close()
+
+  -- The reference shows a prompt after the verdict.
+  b = bench({ promptAfterExit = true })
+  b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1")
+  b.ask("TOV SET DEC 001 GUEST")
+  T.eq("with a prompt after the verdict", b.send("EXITGUEST"), "[SUCCESS]Exit guest.\r\n\r\n" .. PROMPT)
+  b.close()
+end
+
+T.section("Where guest mode looks for EXITGUEST")
+do
+  local function inGuest(exitMatch)
+    local b = bench({ exitMatch = exitMatch })
+    b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1")
+    b.ask("TOV SET DEC 001 GUEST")
+    return b
+  end
+  local b = inGuest("write")
+  T.eq("at the start of a write: not behind other bytes", b.send("abcEXITGUEST"), "")
+  T.eq("at the start of a write", b.send("EXITGUEST"), EXITED)
+  b.close()
+  b = inGuest("line")
+  T.eq("as a whole line: not without its CR", b.send("EXITGUEST"), "")
+  T.eq("as a whole line", b.send("\r"), EXITED)
+  b.close()
+  b = inGuest("never")
+  T.eq("or nowhere", b.send("EXITGUEST\r"), "")
+  T.truthy("which leaves guest mode on", b.emu.console.guest)
   b.close()
 end
 
 T.section("Guest mode that belongs to the client that asked for it")
 do
   -- What the reference describes.
-  local b = bench({ guestScope = "session" })
+  local parameter = '[ERROR]Unknown parameter. Type "HELP" for more reference.'
+  local function ported(exitMatch)
+    local b = bench({ guestScope = "session", exitMatch = exitMatch })
+    b.ask("TOV SET DEC 000 GUEST ON BR 5 BIT 8n1")
+    return b
+  end
+  local b = ported()
   local other = b.connect()
-  T.eq("entering it prints nothing", b.ask("TOV SET DEC 001 GUEST"), "")
+  T.eq("entering it prints the echo", b.ask("TOV SET DEC 001 GUEST"), "TOV SET DEC 001 GUEST\r\n")
   T.falsy("the command line is not in guest mode", b.emu.console.guest)
-  T.eq("another client keeps the command line", b.ask("TOV GET INVALID", other), framed("[ERROR]GET" .. UNKNOWN))
-  T.eq("which the client in guest mode does not read", b.client.received, "")
+  T.eq("another client keeps the command line", b.ask("TOV GET INVALID", other), line("TOV GET INVALID", parameter))
+  T.eq("which the client in guest mode does not read", b.client.received, "TOV SET DEC 001 GUEST\r\n")
   T.eq("what that client sends is not executed", b.ask("TOV SET DEC 001 OUTPUT OFF"), "")
   T.eq("it goes out of the port", b.emu.serialSends[#b.emu.serialSends], {
     kind = "DEC",
@@ -452,19 +1038,19 @@ do
     guest = true,
   })
   T.eq("the output stayed on", b.emu.decoders[1].output, true)
-  T.eq("EXITGUEST from that client ends it", b.ask("EXITGUEST"), framed("[SUCCESS]Exit guest.") .. PROMPT)
-  T.eq("and its commands are executed again", b.ask("TOV GET INVALID"), framed("[ERROR]GET" .. UNKNOWN))
+  T.eq("EXITGUEST from that client ends it", b.ask("EXITGUEST"), EXITED .. "\r\n" .. PROMPT)
+  T.eq("and its commands are executed again", b.ask("TOV GET INVALID"), line("TOV GET INVALID", parameter))
 
   b.ask("TOV SET DEC 001 GUEST")
   local sends = #b.emu.serialSends
   b.client:Close()
   local third = b.connect()
-  T.eq("closing its connection ends it too", b.ask("TOV GET INVALID", third), framed("[ERROR]GET" .. UNKNOWN))
+  T.eq("closing its connection ends it too", b.ask("TOV GET INVALID", third), line("TOV GET INVALID", parameter))
   T.eq("with nothing more out of the port", #b.emu.serialSends, sends)
   b.close()
 
   -- Where guest mode reads whole lines, each client's is its own.
-  b = bench({ guestScope = "session", exitMatch = "line" })
+  b = ported("line")
   other = b.connect()
   b.ask("TOV SET DEC 001 GUEST")
   b.ask("TOV SET DEC 002 GUEST", other)
@@ -473,7 +1059,7 @@ do
   T.eq("it goes out of that client's port", b.emu.serialSends, {
     { kind = "DEC", id = 2, data = "GUEST\r", guest = true },
   })
-  T.eq("from the client that began the line it ends its own", b.send("GUEST\r"), framed("[SUCCESS]Exit guest."))
+  T.eq("from the client that began the line it ends its own", b.send("GUEST\r"), EXITED)
   T.truthy("and not the other's", other.guest)
   b.send("EXIT", other)
   other:Close()
@@ -486,6 +1072,51 @@ do
     data = "GUEST\r",
     guest = true,
   })
+  b.close()
+end
+
+T.section("Timing")
+do
+  local b = bench({ promptDelayMs = 300 })
+  local status = b.reads("TOV GET STATUS\r")
+  T.eq("a block arrives without its prompt", { #status, status[1]:sub(-(#RULE + 2)) }, { 1, RULE .. "\r\n" })
+  -- The block was read 5 ms after it was asked for, and 20 ms have passed.
+  Local.advance(284)
+  T.eq("which is not there 299 ms after it", #b.client.got, 1)
+  Local.advance(1)
+  T.eq("and trails it by 300 ms, behind an empty line", b.client.got[2], "\r\n" .. PROMPT)
+  T.eq(
+    "a one-line reply's prompt does not",
+    b.reads("TOV GET GPIO 1 LEVEL\r"),
+    { line("TOV GET GPIO 1 LEVEL", "[SUCCESS]Get GPIO 01 real input level 1.") }
+  )
+  b.close()
+
+  -- A command line runs one command at a time.
+  b = bench({ statusDelayMs = 500 })
+  local other = b.connect()
+  b.client.received = ""
+  b.type("TOV GET STATUS\r")
+  T.eq("what is typed is echoed at once", b.client.received, "TOV GET STATUS\r\n")
+  b.type("TOV GET GPIO 1 LEVEL\r", other)
+  T.eq("but not while a command is being answered", b.client.received, "TOV GET STATUS\r\n")
+  Local.advance(500)
+  T.eq(
+    "whose answer comes first",
+    b.client.received,
+    block("TOV GET STATUS", b.emu:statusBlock())
+      .. line("TOV GET GPIO 1 LEVEL", "[SUCCESS]Get GPIO 01 real input level 1.")
+  )
+  b.close()
+
+  b = bench({ answerDelayMs = 200 })
+  T.eq(
+    "an answer that takes its time leaves the echo waiting for it",
+    b.ask("TOV GET GPIO 1 LEVEL"),
+    "TOV GET GPIO 1 LEVEL\r\n"
+  )
+  Local.advance(200)
+  T.eq("and then arrives", b.client.received, line("TOV GET GPIO 1 LEVEL", "[SUCCESS]Get GPIO 01 real input level 1."))
   b.close()
 end
 

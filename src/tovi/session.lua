@@ -24,19 +24,47 @@
 -- point. On a new connection it sends no command until what the controller
 -- prints on connect has arrived, so the CR is all that is owed an answer.
 --
--- Whether an X4UH-CB answers a bare CR that way has not been seen on one, so a
--- CR that goes unanswered is followed by TOV GET STATUS, which one does answer.
--- Its status block shows a command line that executes just as well.
+-- An X4UH-CB answers a bare CR with CR LF and a prompt within a tenth of a
+-- second. Firmware that does not is asked for TOV GET STATUS instead: its status
+-- block shows a command line that executes just as well.
 --
--- EXITGUEST, which leaves guest mode, is a last resort. The API reference calls
--- it harmless at a normal prompt, but a real controller hung up on a driver that
--- opened every connection with it. So it is written only after two rounds of CR
--- and status request, and then one more CR, have drawn nothing that looks like a
--- command line: there is no working session to lose, and the last of that
--- silence is 5 s old. It is written once, and followed by the same CR and status
--- request. If the connection closes within seconds of it, it is not written
--- again until the controller has answered a command, ten minutes have passed,
--- or the driver is pointed at a different controller.
+-- EXITGUEST leaves guest mode, and must not reach a normal prompt: there the
+-- controller closes the connection that sent it, as soon as a CR ends the line.
+-- A command line in guest mode greets a new connection like any other and then
+-- prints nothing, not even the echo of what is typed, and it answers the token
+-- alone, with a verdict and no prompt. So on a connection that has been
+-- greeted, a CR that draws nothing at all in the time it is given is followed
+-- by EXITGUEST with no terminator. Where there was no greeting, or the CR drew
+-- something that is not a prompt, it is written only after two rounds of CR and
+-- status request, and then one more CR, have drawn nothing that looks like a
+-- command line. Either way it is written once per connection, never on a
+-- connection the session has been ready on, and the CR that ends its line
+-- follows a second later, or at once behind a verdict.
+--
+-- A connection that closes within seconds of it rules it out until the
+-- controller has answered a command, ten minutes have passed, or the driver is
+-- pointed at a different controller. And once it has been written, it is not
+-- written on one unanswered CR again for ten minutes, whatever is answered on
+-- other connections meanwhile: only the connection it was written on can show
+-- that the guess was right, by a verdict for the token alone and then a reply
+-- that opens with the echo of its command. That ends the ten minutes its own
+-- token started and no others: where ten minutes were already running when it
+-- was written, from an earlier token or a connection that closed on one, they
+-- start again and run out. A connection that closes on it starts them again
+-- too. A verdict is the first thing said behind the token: one behind the echo
+-- of another command is another client's reply.
+--
+-- A greeting can be cut in two by the wait for it, its prompt arriving behind
+-- the CR. It is read as one greeting, not as that CR's answer.
+--
+-- The controller echoes what is typed, and sends every connection the output
+-- of every other connection's commands. So once a connection has been seen to
+-- echo a line the session typed, a reply is the output that opens with the echo
+-- of the command in flight and runs to the next prompt, and output that opens
+-- with anything else is passed over. Until then the first output to reach a
+-- prompt is the reply, as on a transport that echoes nothing. Only output that
+-- arrives while a command is in flight can show that: another client may type
+-- the very line this session typed.
 --
 -- The transport is injected (write function + feed()), so the same session runs
 -- over a Control4 TCP client, the controller's rear RS-232 port, or a test fake.
@@ -64,9 +92,14 @@ local PROMPT_TIMEOUT_MS = 5 * ONE_SECOND
 --- unanswered status request is given 20 s.
 local PROBE_TIMEOUT_MS = 15 * ONE_SECOND
 
---- Waiting for the controller's verdict on EXITGUEST before going on without
---- one, and how soon after it a closed connection is blamed on it.
+--- Waiting for the controller's verdict on EXITGUEST, once the CR that ends its
+--- line is out, before going on without one. Also how soon after either write a
+--- closed connection is blamed on it.
 local EXIT_ANSWER_MS = 5 * ONE_SECOND
+
+--- Waiting for the verdict a command line in guest mode gives EXITGUEST alone,
+--- before the CR that ends its line goes out behind it.
+local EXIT_VERDICT_MS = ONE_SECOND
 
 --- How long a connection that closed on EXITGUEST rules it out, unless a command
 --- is answered sooner. Asking again then costs at most a connection that was
@@ -101,6 +134,11 @@ local NOT_ANSWERING = "The controller is not answering commands"
 
 --- Default reply timeout for a command.
 local DEFAULT_TIMEOUT_MS = 5 * ONE_SECOND
+
+--- How many typed lines whose echo has not come back are remembered. Each reply
+--- taken for another client's output before a connection was seen to echo puts
+--- the replies one more line behind what was typed.
+local OWED_KEEP = 16
 
 --- Consecutive command timeouts before the session reports the controller unresponsive.
 local MAX_CONSECUTIVE_TIMEOUTS = 3
@@ -146,24 +184,46 @@ local Priority = {
 --- @field _timeouts integer Consecutive command timeouts.
 --- @field _syncAttempts integer Sync attempts since the last success.
 --- @field _syncPhase string What the sync is waiting on: "greeting" (nothing written yet), "exit" (the
---- verdict on EXITGUEST), "prompt" (the bare CR's prompt), or "probe" (the status block).
+--- verdict on EXITGUEST, before and after the CR that ends its line), "prompt" (the bare CR's prompt), or
+--- "probe" (the status block).
 --- @field _syncExits boolean Whether the current sync attempt has written EXITGUEST.
 --- @field _syncAnswer string|nil The controller's verdict on EXITGUEST in the current sync attempt.
+--- @field _syncExitAlone boolean Whether that verdict came for EXITGUEST alone, before the CR that ends its line.
 --- @field _syncStartMs number When the write now awaiting an answer went out.
 --- @field _syncLatencyMs number The longest the controller took to answer in the current sync attempt.
 --- @field _syncSawPrompt boolean Whether the current sync attempt's CR or status request has been answered.
 --- @field _syncHeard boolean Whether the attempt's CR or status request drew output that shows a command
 --- line without being the answer, or EXITGUEST drew a verdict.
+--- @field _syncSilent boolean Whether nothing at all has been received since the sync's last bare CR.
+--- @field _greeted boolean Whether the controller's greeting has arrived on this connection.
+--- @field _greetingHead string What had arrived of a greeting still without its prompt when the first CR went out,
+--- for the sync attempt that CR opened.
 --- @field _silentAttempts integer Sync attempts in a row that drew nothing.
---- @field _exitTried boolean Whether EXITGUEST has been written since the session was last ready or opened.
---- @field _exitRecent boolean Whether EXITGUEST was written in the last few seconds.
+--- @field _exitTried boolean Whether EXITGUEST has been written on this connection.
+--- @field _exitRecent boolean Whether EXITGUEST, or the CR that ends its line, was written in the last few seconds.
 --- @field _exitRefused boolean Whether a connection closed just after EXITGUEST was written, in the last ten
 --- minutes, and neither a command has been answered nor the refusal forgotten since.
+--- @field _exitEarlyBarred boolean Whether, in the last ten minutes, EXITGUEST was written or a connection closed
+--- on it, and neither the connection it was written on has borne it out nor the refusal been forgotten since.
+--- Outlives connections.
+--- @field _exitBarOwn boolean Whether those ten minutes were started by the EXITGUEST written on this connection,
+--- none having been running when it was written.
+--- @field _exitLineEnded boolean Whether EXITGUEST alone drew no verdict in the second it is given, and the CR that
+--- ends its line has gone out.
 --- @field _exitWrittenMs number When EXITGUEST was last written.
 --- @field _openMs number When open() was called.
 --- @field _received string The start of what the controller sent before the session was first ready.
 --- @field _answered boolean Whether a command has been answered since open().
 --- @field _warnedUnsolicited boolean Whether unsolicited output has been reported since open().
+--- @field _echoes boolean Whether this connection has been seen to echo what the session types.
+--- @field _echoProved boolean Whether a reply has opened with the echo of its own command on this connection.
+--- @field _typed string|nil The line the session typed last on this connection: a command, or the answer to a question.
+--- @field _typedEchoed boolean Whether output has opened with the echo of that line.
+--- @field _typedAnswered boolean Whether output that did not open with its echo was taken for the reply to that line.
+--- @field _owed { line: string, answered: boolean }[] The lines typed before it whose echo has not come back, newest
+--- first, each with whether other output was taken for its reply.
+--- @field _notedForeign boolean Whether output passed over while a command was in flight has been reported since
+--- open().
 --- @field _everReady boolean Whether onReady has been called since open().
 --- @field _generation integer Bumped on open/close so stale timers can tell they are stale.
 local Session = {}
@@ -190,6 +250,7 @@ function Session:new(opts)
   instance._syncPhase = "greeting"
   instance._syncExits = false
   instance._syncAnswer = nil
+  instance._syncExitAlone = false
   instance._syncStartMs = 0
   instance._syncLatencyMs = 0
   instance._syncSawPrompt = false
@@ -198,7 +259,20 @@ function Session:new(opts)
   instance._exitTried = false
   instance._exitRecent = false
   instance._exitRefused = false
+  instance._exitEarlyBarred = false
+  instance._exitBarOwn = false
+  instance._exitLineEnded = false
+  instance._greeted = false
+  instance._greetingHead = ""
+  instance._syncSilent = false
   instance._exitWrittenMs = 0
+  instance._echoes = false
+  instance._echoProved = false
+  instance._typed = nil
+  instance._typedEchoed = false
+  instance._typedAnswered = false
+  instance._owed = {}
+  instance._notedForeign = false
   instance._openMs = 0
   instance._received = ""
   instance._answered = false
@@ -246,6 +320,12 @@ function Session:open()
   self._silentAttempts = 0
   self._exitTried = false
   self._exitRecent = false
+  self._greeted = false
+  self._echoes = false
+  self._echoProved = false
+  self._typed = nil
+  self._owed = {}
+  self._notedForeign = false
   self._received = ""
   self._openMs = C4:GetTime()
   self._state = "syncing"
@@ -265,6 +345,9 @@ function Session:transportLost()
     return false
   end
   local blamed = self._exitRecent
+  if blamed then
+    self:_barEarlyExit()
+  end
   if blamed and not self._exitRefused then
     self._exitRefused = true
     SetTimer(self:_timerId("ExitRefused"), EXIT_REFUSED_MS, function()
@@ -291,6 +374,17 @@ end
 function Session:forgetRefusal()
   self._exitRefused = false
   CancelTimer(self:_timerId("ExitRefused"))
+  self._exitEarlyBarred = false
+  CancelTimer(self:_timerId("ExitEarly"))
+end
+
+--- Rules out EXITGUEST on one unanswered CR for ten minutes, whatever is answered meanwhile.
+--- @private
+function Session:_barEarlyExit()
+  self._exitEarlyBarred = true
+  SetTimer(self:_timerId("ExitEarly"), EXIT_REFUSED_MS, function()
+    self._exitEarlyBarred = false
+  end)
 end
 
 --- How long ago open() was called.
@@ -402,6 +496,7 @@ function Session:feed(text)
   if self._state == "syncing" then
     -- Output that never reaches a prompt is not framed, so show it as it arrives.
     log:ultra("Session(%s) sync <~ %s", self._name, (text:gsub("\r", "<CR>"):gsub("\n", "<LF>")))
+    self._syncSilent = false
     if self._syncPhase == "greeting" then
       -- The greeting is still arriving.
       self:_awaitGreeting()
@@ -409,12 +504,186 @@ function Session:feed(text)
       -- More data after the prompt: the line is not quiet yet.
       self:_armSettle()
     end
+    if self._syncPhase == "exit" and self:_bareVerdict() then
+      return
+    end
   end
   self:_checkComplete()
 end
 
+--- @param body string Text with LF line ends.
+--- @return string[] lines Its lines.
+local function splitLines(body)
+  local lines = {}
+  for line in (body .. "\n"):gmatch("(.-)\n") do
+    lines[#lines + 1] = line
+  end
+  return lines
+end
+
+--- Whether output that ended in a prompt is the controller's greeting and nothing else.
+--- @param lines string[] The output's lines, without the prompt that ended it.
+--- @param prompts integer How many prompts ended it.
+--- @return boolean alone True if it is.
+local function isGreetingAlone(lines, prompts)
+  if prompts ~= 1 or not Protocol.isGreeting(lines) then
+    return false
+  end
+  for _, line in ipairs(lines) do
+    if line:match("^%s*[%w%-]+>") then
+      return false
+    end
+  end
+  return true
+end
+
+--- Finds the earlier typed line a line of output is the echo of.
+--- @private
+--- @param line string The line of output.
+--- @return table|nil owed That line's record in _owed, or nil.
+function Session:_owedEcho(line)
+  for _, owed in ipairs(self._owed) do
+    if Protocol.isEchoOf(line, owed.line) then
+      return owed
+    end
+  end
+  return nil
+end
+
+--- Finds the earlier typed line that a line of output is, whole.
+--- @private
+--- @param said string The line of output, trimmed.
+--- @return table|nil owed That line's record in _owed, or nil.
+function Session:_owedWhole(said)
+  for _, owed in ipairs(self._owed) do
+    if owed.line:match("^%s*(.-)%s*$") == said then
+      return owed
+    end
+  end
+  return nil
+end
+
+--- Pairs output with the command in flight on a connection that echoes what is
+--- typed: of the units of output that have reached their prompt, the reply is the
+--- first that opens with the echo of what the session typed last.
+--- @private
+--- @return boolean handled False when the connection has not been seen to echo.
+function Session:_checkUnits()
+  if not self._typed or self._typed:match("^%s*$") then
+    -- A blank line has no echo to look for.
+    return false
+  end
+  local request = self._inFlight
+  local typed = self._typed:match("^%s*(.-)%s*$")
+  local bodies, rest = Protocol.frame(self._buffer, self._typed)
+  local units, echoAt, owedBy = {}, {}, {}
+  for index, body in ipairs(bodies) do
+    local lines = splitLines(body)
+    units[index] = lines
+    for at, line in ipairs(lines) do
+      if not line:match("^%s*$") then
+        local said = line:match("^%s*(.-)%s*$")
+        -- A line shorter than what was typed last passes for its echo cut
+        -- short. Where it is all of an earlier line still owed its echo, that
+        -- is what it is: the reply to that line, late.
+        local earlier = #said < #typed and self:_owedWhole(said) or nil
+        if not earlier and Protocol.isEchoOf(line, self._typed) then
+          echoAt[index] = at
+          self._typedEchoed = true
+        else
+          owedBy[index] = earlier or self:_owedEcho(line)
+        end
+        -- Another client may type the very line this session typed, so what
+        -- arrives with no command in flight shows nothing.
+        if request and (echoAt[index] or owedBy[index]) then
+          self._echoes = true
+        end
+        break
+      end
+    end
+  end
+  if not self._echoes then
+    return false
+  end
+  self._buffer = rest
+  local mine = nil
+  for index, lines in ipairs(units) do
+    if request and not mine and echoAt[index] then
+      -- Only the first: what follows it in this read was printed before the
+      -- next command is written.
+      mine = lines
+      for _ = 1, echoAt[index] do
+        table.remove(mine, 1)
+      end
+    elseif request then
+      self:_notReply(lines, owedBy[index])
+    else
+      self:_unsolicited(lines)
+    end
+  end
+  if mine then
+    self._echoProved = true
+    -- Last: a waiter may queue a command, or close or reopen the session.
+    self:_reply(request, mine)
+  end
+  return true
+end
+
+--- Passes over output that arrived while a command was in flight and is not its reply.
+--- @private
+--- @param lines string[] The output's lines.
+--- @param owed table|nil The record in _owed of the earlier typed line the output opens with the echo of.
+function Session:_notReply(lines, owed)
+  log:debug("Session(%s): not the reply to '%s', ignored: %s", self._name, self._typed, lines)
+  if owed then
+    for index, other in ipairs(self._owed) do
+      if other == owed then
+        table.remove(self._owed, index)
+        break
+      end
+    end
+    if owed.answered then
+      log:warn(
+        "The controller's reply to '%s' arrived after other output had been taken for it, so what this driver "
+          .. "reported for that command was not its result. Another Telnet, SSH, or RS-232 client is using the "
+          .. "controller: its command line is shared",
+        owed.line
+      )
+    end
+    return
+  end
+  local text = table.concat(lines, " "):gsub("^%s+", ""):gsub("%s+$", "")
+  if text ~= "" and not self._notedForeign then
+    self._notedForeign = true
+    log:info(
+      "The controller printed output that is not the reply to this driver's command ('%s'); it is ignored. "
+        .. "Another Telnet, SSH, or RS-232 client is using the controller: its command line is shared",
+      text:sub(1, 80)
+    )
+  end
+end
+
+--- Reports output that arrived with no command in flight.
+--- @private
+--- @param lines string[] The output's lines.
+function Session:_unsolicited(lines)
+  log:debug("Unsolicited controller output: %s", lines)
+  local text = table.concat(lines, " "):gsub("^%s+", ""):gsub("%s+$", "")
+  if not self._warnedUnsolicited and text ~= "" then
+    self._warnedUnsolicited = true
+    log:warn(
+      "The controller sent output this driver did not ask for ('%s'). If another Telnet, SSH, or RS-232 "
+        .. "client is using the controller, close it: its command line is shared",
+      text:sub(1, 80)
+    )
+  end
+end
+
 --- @private
 function Session:_checkComplete()
+  if self._state == "ready" and self:_checkUnits() then
+    return
+  end
   local text = self._buffer:gsub("\r\n", "\n"):gsub("\r", "\n")
   local lastNewline = text:match(".*()\n")
   local tail = lastNewline and text:sub(lastNewline + 1) or text
@@ -423,33 +692,41 @@ function Session:_checkComplete()
   end
   local body = lastNewline and text:sub(1, lastNewline - 1) or ""
   self._buffer = ""
-  local lines = {}
-  for line in (body .. "\n"):gmatch("(.-)\n") do
-    lines[#lines + 1] = line
-  end
+  local lines = splitLines(body)
   if self._state == "syncing" then
     log:ultra("Session(%s) sync <- %s", self._name, lines)
+    local _, prompts = tail:gsub("[%w%-]+>", "")
+    -- A greeting the first CR went out in the middle of is read whole.
+    local greeting = splitLines(self._greetingHead:gsub("\r\n", "\n"):gsub("\r", "\n") .. body)
+    self._greetingHead = ""
+    if Protocol.isGreeting(greeting) then
+      self._greeted = true
+    end
+    if isGreetingAlone(greeting, prompts) then
+      -- It is printed whatever state the command line is in, so alone it
+      -- answers nothing and shows nothing.
+      return
+    end
     -- Whatever arrives before the session has written anything is the greeting.
     if self._syncPhase ~= "greeting" then
-      local _, prompts = tail:gsub("[%w%-]+>", "")
       self:_syncOutput(lines, prompts)
     end
     return
   end
   local request = self._inFlight
   if not request then
-    log:debug("Unsolicited controller output: %s", lines)
-    local text = table.concat(lines, " "):gsub("^%s+", ""):gsub("%s+$", "")
-    if not self._warnedUnsolicited and text ~= "" then
-      self._warnedUnsolicited = true
-      log:warn(
-        "The controller sent output this driver did not ask for ('%s'). If another Telnet, SSH, or RS-232 "
-          .. "client is using the controller, close it: its command line is shared",
-        text:sub(1, 80)
-      )
-    end
+    self:_unsolicited(lines)
     return
   end
+  self._typedAnswered = true
+  self:_reply(request, lines)
+end
+
+--- Completes the request in flight with its reply, or answers the question the reply asks.
+--- @private
+--- @param request SessionRequest The request in flight.
+--- @param lines string[] The reply's lines.
+function Session:_reply(request, lines)
   -- Drop an echo of the command if the server echoes input.
   while #lines > 0 and (lines[1]:match("^%s*$") or lines[1]:gsub("^%s+", ""):gsub("%s+$", "") == request.command) do
     table.remove(lines, 1)
@@ -458,6 +735,7 @@ function Session:_checkComplete()
   if Protocol.isResetQuestion(lines) then
     -- Any answer but "Yes" cancels; the cancel reply then completes this request.
     log:warn("Controller asked to confirm a reset after '%s'; declining", request.command)
+    self._buffer = ""
     self:_send("No")
     return
   end
@@ -468,6 +746,11 @@ function Session:_checkComplete()
     self._answered = true
     -- A controller that answers commands can be asked to leave guest mode again.
     self._exitRefused = false
+    if self._syncExitAlone and self._exitBarOwn and self._echoProved then
+      -- It answered EXITGUEST alone, and this reply opened with the echo of its
+      -- command, so it is this session's: the command line was in guest mode.
+      self._exitEarlyBarred = false
+    end
     if self._onAnswered then
       local ok, handlerErr = pcall(self._onAnswered)
       if not ok then
@@ -502,6 +785,11 @@ end
 --- @param data string The command text without terminator.
 function Session:_send(data)
   log:ultra("Session(%s) -> %s", self._name, data)
+  if self._typed and not self._typedEchoed then
+    table.insert(self._owed, 1, { line = self._typed, answered = self._typedAnswered })
+    self._owed[OWED_KEEP + 1] = nil
+  end
+  self._typed, self._typedEchoed, self._typedAnswered = data, false, false
   local ok, err = pcall(self._write, data .. "\r")
   if not ok then
     log:error("Failed to write to the controller: %s", err)
@@ -541,6 +829,10 @@ function Session:_onTimeout(request)
   -- handler must not get it sent ahead of the resync.
   self._state = "syncing"
   self._timeouts = self._timeouts + 1
+  -- The echo of an earlier line may have been another client typing the same.
+  -- Until a reply has opened with the echo of its own command, a command that
+  -- draws no such reply shows that it was.
+  self._echoes = self._echoProved
   log:warn("Controller did not answer '%s' (%d in a row)", request.command, self._timeouts)
   local generation = self._generation
   self:_settle(request, nil, "Timed out waiting for the controller")
@@ -564,7 +856,9 @@ function Session:_awaitGreeting()
   local left = GREETING_MAX_MS - (C4:GetTime() - self._openMs)
   SetTimer(self:_timerId("Sync"), math.max(1, math.min(GREETING_QUIET_MS, left)), function()
     if generation == self._generation and self._state == "syncing" and self._syncPhase == "greeting" then
+      local head = self._buffer
       self:_startSync()
+      self._greetingHead = head
     end
   end)
 end
@@ -576,7 +870,9 @@ function Session:_resetAttempt()
   self._syncHeard = false
   self._syncAnswer = nil
   self._syncExits = false
+  self._syncExitAlone = false
   self._syncLatencyMs = 0
+  self._greetingHead = ""
 end
 
 --- @private
@@ -611,15 +907,36 @@ function Session:_noteLatency(sinceMs)
   self._syncLatencyMs = math.max(self._syncLatencyMs, took)
 end
 
---- Asks the controller to leave guest mode. Only _syncExpired calls this, when
---- rounds of CR and status request, and then one more CR, have drawn nothing.
+--- Asks the controller to leave guest mode. Only _syncExpired calls this, for a
+--- CR that drew no prompt, when _mayExit allows it.
 --- @private
 function Session:_syncExit()
   self._syncPhase = "exit"
   self._syncExits = true
   self._exitTried = true
+  self._exitLineEnded = false
   self._buffer = ""
   self._exitWrittenMs = C4:GetTime()
+  -- Ten minutes that were running already were started on another connection,
+  -- and nothing this one is sent can show how that one's guess turned out.
+  self._exitBarOwn = not self._exitEarlyBarred
+  -- From the moment it is written, so that no way out of this wait skips it.
+  self:_barEarlyExit()
+  self:_exitWritten()
+  local generation = self._generation
+  SetTimer(self:_timerId("Sync"), EXIT_VERDICT_MS, function()
+    if generation == self._generation and self._state == "syncing" and self._syncPhase == "exit" then
+      self:_syncExitEnd()
+    end
+  end)
+  -- No CR: guest mode answers the token alone, and a normal prompt hangs up
+  -- only once a CR ends the line.
+  self:_syncWrite(Protocol.guestExit())
+end
+
+--- Starts the time in which a closed connection is blamed on EXITGUEST.
+--- @private
+function Session:_exitWritten()
   -- A timer, not the clock, says how recent it is: the clock can step.
   self._exitRecent = true
   local generation = self._generation
@@ -628,12 +945,66 @@ function Session:_syncExit()
       self._exitRecent = false
     end
   end)
+end
+
+--- Ends the line EXITGUEST is on, the token alone having drawn no verdict.
+--- @private
+function Session:_syncExitEnd()
+  self._exitLineEnded = true
+  self:_exitWritten()
+  local generation = self._generation
   SetTimer(self:_timerId("Sync"), EXIT_ANSWER_MS, function()
     if generation == self._generation and self._state == "syncing" and self._syncPhase == "exit" then
       self:_syncPrompt()
     end
   end)
-  self:_syncWrite(Protocol.guestExit() .. "\r")
+  self:_syncWrite("\r")
+end
+
+--- Takes the verdict on EXITGUEST from the lines that have arrived whole. A
+--- command line in guest mode prints no prompt after it, so it cannot be left to
+--- the wait for one.
+--- @private
+--- @return boolean taken True when the verdict was there and a bare CR has gone out behind it.
+function Session:_bareVerdict()
+  local text = self._buffer:gsub("\r\n", "\n"):gsub("\r", "\n")
+  local lastNewline = text:match(".*()\n")
+  if not lastNewline or not self:_noteVerdict(splitLines(text:sub(1, lastNewline - 1))) then
+    return false
+  end
+  self:_syncExited()
+  return true
+end
+
+--- Goes on from the verdict on EXITGUEST with a bare CR.
+--- @private
+function Session:_syncExited()
+  if not self._exitLineEnded then
+    -- This CR ends the line EXITGUEST is on, and a normal prompt hangs up on that.
+    self._syncExitAlone = true
+    self:_exitWritten()
+  end
+  self:_syncPrompt()
+end
+
+--- Records the controller's verdict on EXITGUEST, if some lines open with it.
+--- @private
+--- @param lines string[] The lines.
+--- @return boolean taken True when it was.
+function Session:_noteVerdict(lines)
+  if not self._syncExits or self._syncAnswer then
+    return false
+  end
+  local answer = Protocol.exitVerdict(lines)
+  if not answer then
+    return false
+  end
+  -- The controller executed EXITGUEST, so its command line works.
+  self._syncAnswer = answer
+  self._syncHeard = true
+  self._silentAttempts = 0
+  self:_noteLatency(self._exitWrittenMs)
+  return true
 end
 
 --- Asks for a prompt with a bare CR.
@@ -641,6 +1012,7 @@ end
 function Session:_syncPrompt()
   self._syncPhase = "prompt"
   self._buffer = ""
+  self._syncSilent = true
   self._syncStartMs = C4:GetTime()
   self:_syncWait()
   self:_syncWrite("\r")
@@ -680,24 +1052,12 @@ end
 --- @param lines string[] The output's lines, without the prompt that ended it.
 --- @param prompts integer How many prompts ended it.
 function Session:_syncOutput(lines, prompts)
-  if self._syncExits and not self._syncAnswer then
-    local answer = Protocol.responseVerdict(lines)
-    if answer then
-      -- The controller executed EXITGUEST, so its command line works.
-      self._syncAnswer = answer
-      self._syncHeard = true
-      self._silentAttempts = 0
-      self:_noteLatency(self._exitWrittenMs)
-      if self._syncPhase == "exit" then
-        self:_syncPrompt()
-        return
-      end
-    end
-  end
   if self._syncPhase == "exit" then
-    -- A prompt alone proves nothing: only the verdict shows the token was taken.
+    -- A prompt alone proves nothing: only the verdict shows the token was
+    -- taken, and that is taken as its line arrives.
     return
   end
+  self:_noteVerdict(lines)
   local last = nil
   for _, line in ipairs(lines) do
     if not line:match("^%s*$") then
@@ -762,13 +1122,7 @@ function Session:_syncExpired()
   end
   self:_scanBuffer()
   if self._syncPhase == "prompt" then
-    if
-      self._silentAttempts >= SILENT_BEFORE_EXIT
-      and not self._syncHeard
-      and not self._exitTried
-      and not self._exitRefused
-    then
-      -- Nothing in two rounds, and nothing for the CR written 5 s ago.
+    if self:_mayExit() then
       self:_syncExit()
     else
       log:debug("The controller did not answer a carriage return; asking for its status instead")
@@ -803,6 +1157,22 @@ function Session:_syncExpired()
   self:_lost(NOT_ANSWERING)
 end
 
+--- Whether a CR that drew no prompt is followed by EXITGUEST instead of the status request.
+--- @private
+--- @return boolean exit True when it is.
+function Session:_mayExit()
+  if self._everReady or self._syncHeard or self._exitTried or self._exitRefused then
+    return false
+  end
+  if self._silentAttempts >= SILENT_BEFORE_EXIT then
+    -- Nothing in two rounds, and nothing for the CR written 5 s ago.
+    return true
+  end
+  -- A command line that executes echoes a CR even when it prints no prompt for
+  -- it; one in guest mode greets a new connection and then sends nothing at all.
+  return self._greeted and self._syncSilent and not self._exitEarlyBarred
+end
+
 --- @private
 function Session:_armSettle()
   local generation = self._generation
@@ -822,7 +1192,6 @@ function Session:_ready()
   self._buffer = ""
   self._syncAttempts = 0
   self._silentAttempts = 0
-  self._exitTried = false
   local first = not self._everReady
   self._everReady = true
   if self._syncAnswer then

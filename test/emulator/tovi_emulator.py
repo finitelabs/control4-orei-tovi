@@ -1,58 +1,80 @@
 #!/usr/bin/env python3
 """OREI ToVi (X4UH-CB) controller emulator.
 
-Serves the TOV command line over Telnet the way the FW 1.10.03 API reference
-documents it, so the driver can run on a real Control4 controller without OREI
-hardware: CR-terminated commands, [SUCCESS]/[ERROR] replies with an empty line
-after them, column-padded status blocks, a prompt with no trailing newline, silent
-GUEST entry, EXITGUEST, and the RESET confirmation questions. Routing, health and
-the settings the status blocks print are stateful, so what the driver sets shows
-up in the next status query, and endpoints can be taken offline.
+Serves the TOV command line over Telnet the way an X4UH-CB on firmware 1.10.03
+does, so the driver can run on a real Control4 controller without OREI hardware.
+What a real controller was seen to send is reproduced byte for byte: the Telnet
+options and the greeting on connect, the echo of whatever is typed at the prompt,
+CR-terminated commands, [SUCCESS]/[ERROR] replies with an empty line after them,
+the status blocks with their column padding and their stray bare line feeds, a
+prompt with no trailing newline, and guest mode. Where no real controller has
+been seen, the vendor's API reference is followed: the RESET confirmation
+questions and the replies to most SET commands. Routing, health and the settings
+the status blocks print are stateful, so what the driver sets shows up in the
+next status query, and endpoints can be taken offline.
 
-It has ONE command line however many Telnet clients connect: every client's input
-feeds the same parser, every client sees all of its output, and guest mode belongs
-to the command line, not to the client that asked for it. While it lasts, whatever
-any client sends goes out of the endpoint's RS-232 port, and closing a connection
-does not end it; only EXITGUEST does. That is the model that reproduces a log from
-a real X4UH-CB line for line. The API reference instead says guest mode belongs to
-the session that asked for it, and --guest-per-session does that: only that
-client's input goes to the port, only it sees what the port sends, the other
-clients keep the command line, and guest mode also ends when that client
-disconnects.
+It has ONE command line however many Telnet clients connect. Every client sees
+all of its output, the echo of what another client types included. Input is kept
+per client: a line half typed on one connection is not joined to another's, and
+finished lines run one after another. Guest mode belongs to the command line, not
+to the client that asked for it. While it lasts nothing is echoed, whatever any
+client sends goes out of the endpoint's RS-232 port, a client that connects gets
+the greeting and then no answers, and closing a connection does not end it. Only
+EXITGUEST does: anywhere in what one client sends, in any letter case, with no
+terminator, even split across two writes. It is answered with a verdict and no
+prompt; --prompt-after-exit prints an empty line and a prompt after it. The API
+reference instead says guest mode belongs to the session that asked for it, and
+--guest-per-session does that: only that client's input goes to the port, only
+it sees what the port sends, the other clients keep the command line, and guest
+mode also ends when that client disconnects.
 
-A real X4UH-CB refused TOV SET DEC n SWITCH m RS232 for a decoder whose port was
-set GUEST ON, which the reference does not mention; that is modelled too.
+At a normal prompt EXITGUEST is not harmless: the controller prints an empty
+line and a prompt and closes that client's connection. --exit-succeeds answers
+[SUCCESS]Exit guest. and keeps the connection, as the API reference has it.
 
-The reference shows nothing printed on connect, only that commands are entered at
-the prompt, so the welcome line sent in front of the first prompt is a guess.
---banner prompt sends the prompt alone and --banner none sends nothing at all.
+The greeting is the one a real X4UH-CB sends. --banner prompt sends the prompt
+alone and --banner none sends nothing at all.
+
+The other flags are for what the API reference or other firmware has
+differently: --no-echo echoes nothing, and prints no empty line in front of a
+block; --echo-fragments sends the echo a few characters at a time, the last of
+them in one write with the reply, as it arrives from a real controller;
+--reference-wording answers a word TOV GET does not know with [ERROR]GET unknow
+param. and writes usb in small letters; --no-cr-prompt prints no prompt for an
+empty line; --no-blank-line prints the prompt straight after a one-line reply;
+and --no-sendguest rejects SENDGUEST the way firmware older than 1.10.03 does.
 
 Every command is logged, which is the point when testing pass-through: bind a real
 Control4 IR or serial device driver to the driver's endpoint bindings and the log
 shows exactly what reaches the controller (Pronto words, serial bytes).
 
 test/tovi_fixtures.lua is the in-process emulator the unit tests use. It has the
-same command line, plus options for what the firmware may do differently. Some of
-them are here too: --exit-closes hangs up on a client that sends EXITGUEST at a
-normal prompt, which is what a real X4UH-CB did to a driver that sent it on
-connect; --no-cr-prompt prints no prompt for an empty line; --no-blank-line prints
-the prompt straight after a one-line reply; and --no-sendguest rejects SENDGUEST
-the way firmware older than 1.10.03 does.
+same command line, and more options for what the firmware may do differently.
 
 Usage:
     python3 test/emulator/tovi_emulator.py [--port 2323] [--encoders 4] [--decoders 4]
-        [--exit-closes] [--no-cr-prompt] [--no-blank-line] [--no-sendguest]
+        [--exit-succeeds] [--prompt-after-exit] [--no-echo] [--echo-fragments]
+        [--reference-wording] [--no-cr-prompt] [--no-blank-line] [--no-sendguest]
         [--guest-per-session] [--banner welcome|prompt|none]
 
 While it runs, type on stdin:
     offline dec 2 | online dec 2 | signal enc 1 off | hdmi dec 1 off
     route dec 1 enc 3            (a change made "elsewhere", e.g. the web GUI)
+    from dec 2 0                 (TOV GET STATUS prints 000 in that decoder's From column
+                                  whatever is routed to it, as a real controller did for
+                                  one whose detail block named a source; from dec 2 route
+                                  prints the video route again)
+    guestport dec 2 off          (TOV SET DEC 002 GUEST is refused although the port is set
+                                  GUEST ON, as a real controller refused one it could not
+                                  connect to; guestport dec 2 on lets it in again)
     serial dec 1 VOL 22\\r        (bytes from the device on an endpoint's RS-232 port)
     remove enc 4 | add enc 4 | status | quiet on|off (stop answering) | help
 """
 
 import argparse
 import asyncio
+import collections
+import pathlib
 import re
 import sys
 import time
@@ -68,9 +90,31 @@ SIGNALS = {
     "USB": "usb",
     "CEC": "cec",
 }
-IAC, DO, WILL = 255, 253, 251
+# What the reply to a switch calls each signal. Only "video", "audio" and "USB"
+# have been seen in one; the other three are guesses.
+SIGNAL_WORDS = {**SIGNALS, "USB": "USB"}
+# Source 000 unlocks a signal, and the reply says so. Seen for these three; for
+# the others the reply keeps the wording of a switch.
+UNLOCKED = ("IR", "RS232", "CEC")
+IAC, DONT, DO, WILL = 255, 254, 253, 251
+# WILL SUPPRESS-GO-AHEAD, WILL ECHO, DONT ECHO, DO BINARY.
+TELNET_OPTIONS = bytes([IAC, WILL, 3, IAC, WILL, 1, IAC, DONT, 1, IAC, DO, 0])
+GREETING = (
+    f"\r\n{RULE}\r\n"
+    "Welcome To X4UH-CB Terminal Control System\r\n"
+    "FW Version: 1.10.03\r\n"
+    'Type "HELP" For More Information\r\n'
+    f"{RULE}\r\n"
+).encode("latin-1")
 EXIT_TOKEN = b"EXITGUEST"
-HELP = (
+EXIT_VERDICT = b"\r\n[SUCCESS]Exit guest.\r\n"
+HELP_FILE = (
+    pathlib.Path(__file__).resolve().parent.parent
+    / "fixtures"
+    / "hardware"
+    / "help.txt"
+)
+SHORT_HELP = (
     "/*Help And Status Commands*/\r\n"
     "?/HELP: Print help information.\r\n"
     "TOV GET STATUS: Get all status."
@@ -81,6 +125,11 @@ RESET_SCOPES = {
     "TOV SET RESET ALL": "system and network",
 }
 GET_OBJECTS = ("STATUS", "ENC", "DEC", "WALL", "SEARCH", "GPIO")
+# How much of what was typed each of the first writes of a fragmented echo
+# carries, and how long passes between two writes.
+ECHO_FRAGMENTS = (6, 1, 3)
+FRAGMENT_GAP = 0.02
+GAP = object()
 
 # The reference shows each of these replies for one value only, so the wording
 # for the others is a guess: the resolution names after Bypass come from its
@@ -125,6 +174,25 @@ def log(message):
     print(f"{time.strftime('%H:%M:%S')} {message}", flush=True)
 
 
+def block(title, rows, firmware="1.10.03"):
+    """A status block: a title and rows between two rules, with its empty lines."""
+    head = ["", RULE, f"              {title}", f"              FW Version: {firmware}"]
+    return "\r\n".join(head + [""] + rows + [RULE, "", ""])
+
+
+def load_help():
+    """The HELP reply: the stored command list, or three lines of it without the file."""
+    try:
+        text = HELP_FILE.read_bytes().decode("latin-1")
+    except OSError:
+        return SHORT_HELP
+    lines = re.split(r"\r?\n", text)
+    rules = [i for i, line in enumerate(lines) if line == RULE]
+    if len(rules) > 1:
+        return "\r\n".join([""] + lines[rules[0] : rules[-1] + 1] + ["", ""])
+    return block("X4UH-CB Help Information", [line for line in lines if line])
+
+
 class Endpoint:
     def __init__(self, kind, eid, name):
         self.kind = kind
@@ -141,16 +209,19 @@ class Endpoint:
         self.guest_on = False
         self.guest_baud = 9
         self.guest_bits = "8n1"
+        # True for a port set GUEST ON that guest mode still cannot be entered for.
+        self.guest_port_down = False
+        # What a decoder's From column reads in TOV GET STATUS, where that is
+        # not its video route. No command changes it.
+        self.from_column = None
         base = 10 if kind == "ENC" else 20
         self.ip = f"169.254.{base}.{eid}"
-        self.mac = f"6C:DF:FB:00:{base:02X}:{eid:02X}"
+        self.mac = f"6C:DF:FB:00:{base}:{eid:02X}"
         self.type = "X4UH-UC-ETX" if kind == "ENC" else "X4UH-KVM-ERX"
         self.routes = {field: 0 for field in SIGNALS.values()}
 
     def guest_column(self):
-        # The reference prints this column only as "Off /9 /8n1"; the spacing
-        # after "On" is a guess.
-        return f"{on_off(self.guest_on)} /{self.guest_baud} /{self.guest_bits}"
+        return f"{on_off(self.guest_on):<4}/{self.guest_baud} /{self.guest_bits}"
 
 
 class Controller:
@@ -158,20 +229,28 @@ class Controller:
         self,
         encoders,
         decoders,
-        exit_closes=False,
+        exit_succeeds=False,
+        prompt_after_exit=False,
+        echo=True,
+        echo_fragments=False,
+        reference_wording=False,
         cr_prompt=True,
         blank_line=True,
         sendguest=True,
         guest_per_session=False,
         banner="welcome",
     ):
-        self.exit_closes = exit_closes
+        self.exit_succeeds = exit_succeeds
+        self.prompt_after_exit = prompt_after_exit
+        self.echo = echo
+        self.echo_fragments = echo_fragments
+        self.reference_wording = reference_wording
         self.cr_prompt = cr_prompt
         self.blank_line = blank_line
         self.sendguest = sendguest
         self.guest_per_session = guest_per_session
         self.banner = banner
-        self.sender = None
+        self.help = load_help()
         self.encoders = {
             i: Endpoint("ENC", i, f"TX{i}") for i in range(1, encoders + 1)
         }
@@ -181,34 +260,50 @@ class Controller:
         for i, decoder in self.decoders.items():
             source = i if i in self.encoders else 0
             decoder.routes = {field: source for field in SIGNALS.values()}
+        # Only an input that reads 1 has been seen; what the Set column holds
+        # for an output is a guess.
+        self.gpio = {
+            port: {"direction": "In", "level": "-", "input": 1} for port in range(1, 5)
+        }
         self.quiet = False
         self.sessions = set()
-        # The one command line: its unparsed input and its state.
-        self.buffer = b""
+        # The one command line's state. What is typed is kept by each client.
         self.pending_reset = False
         self.guest = None
 
-    def guest_owner(self):
-        """Whose guest mode it is: the command line's, or the sending client's."""
-        if self.guest_per_session and self.sender:
-            return self.sender
-        return self
-
-    def emit(self, data):
-        """Sends command-line output to every client that is at the command line."""
+    def emit(self, data, pause=False):
+        """Queues command-line output for every client that is at the command line."""
         for session in self.sessions:
-            if not (self.guest_per_session and session.guest):
-                session.transport.write(data)
+            if data and not (self.guest_per_session and session.guest):
+                session.send(data)
+                if pause:
+                    session.pause()
+
+    def flush(self):
+        for session in list(self.sessions):
+            session.flush()
+
+    def echo_typed(self, typed):
+        """Echoes what a client typed, to every client, before the line is finished."""
+        if not self.echo:
+            return
+        for size in ECHO_FRAGMENTS if self.echo_fragments else ():
+            if len(typed) <= size:
+                break
+            self.emit(typed[:size].replace(b"\xff", b"\xff\xff"), pause=True)
+            typed = typed[size:]
+        self.emit(typed.replace(b"\xff", b"\xff\xff"))
 
     def frame(self, reply):
-        """A reply and the prompt after it; an empty reply is the prompt alone."""
-        if not reply:
-            return PROMPT
-        body = reply + "\r\n"
-        # A status block ends with an empty line of its own.
-        if self.blank_line and not reply.endswith("\r\n"):
-            body += "\r\n"
-        return body.encode("latin-1") + PROMPT
+        """What follows the echo of a line: its reply, an empty line, and the prompt."""
+        if reply.endswith(f"{RULE}\r\n\r\n"):
+            # A block has its own empty lines. The one in front of it is there
+            # to follow an echo.
+            if not self.echo and reply.startswith("\r\n"):
+                reply = reply[2:]
+        elif reply and not reply.endswith("\r\n"):
+            reply += "\r\n\r\n" if self.blank_line else "\r\n"
+        return reply.encode("latin-1") + PROMPT
 
     def from_port(self, kind, eid, data):
         """Bytes from the device on a port; they pass only in guest mode for it."""
@@ -224,71 +319,90 @@ class Controller:
         log(f"GUEST {kind} {eid:03d} -> {data!r}")
         data = data.replace(b"\xff", b"\xff\xff")
         for session in hearers:
-            session.transport.write(data)
+            session.send(data)
+        self.flush()
 
-    def receive(self, data):
-        """Input from any client: a command line, or in guest mode bytes for the port."""
-        owner = self.guest_owner()
-        while data:
+    def receive(self, session, data):
+        """Input from one client: typing at the prompt, or in guest mode bytes for the port."""
+        owner = session if self.guest_per_session else self
+        while data and not session.closing:
             if owner.guest:
-                kind, eid = owner.guest
-                head, token, tail = data.partition(EXIT_TOKEN)
-                if head and not self.quiet:
-                    log(f"GUEST {kind} {eid:03d} <- {head!r}")
-                if not token or self.quiet:
-                    return
-                owner.guest = None
-                log(f"GUEST MODE left for {kind} {eid:03d}")
-                self.emit(self.frame("[SUCCESS]Exit guest."))
-                data = tail
+                data = self.to_port(owner, session, data)
                 continue
-            self.buffer += data
-            data = b""
-            while b"\r" in self.buffer:
-                line, _, self.buffer = self.buffer.partition(b"\r")
-                self.buffer = self.buffer.lstrip(b"\n")
-                log(f"<- {line.decode('latin-1')}")
-                if self.quiet:
-                    continue
-                reply = self.handle(line)
-                if reply is not None:
-                    self.emit(self.frame(reply))
-                if owner.guest:
-                    # Whatever followed the guest command is for the port.
-                    data, self.buffer = self.buffer, b""
-                    break
+            session.exit_tail = b""
+            typed, cr, data = data.partition(b"\r")
+            # CR LF ends one line, not two: a LF at the prompt counts for nothing.
+            typed = typed.replace(b"\n", b"")
+            session.line += typed
+            if not self.quiet:
+                self.echo_typed(typed)
+            if not cr:
+                break
+            line, session.line = session.line, b""
+            log(f"<- {line.decode('latin-1')}")
+            if self.quiet:
+                continue
+            if self.echo:
+                self.emit(b"\r\n")
+            reply = self.handle(line, session)
+            if reply is not None:
+                self.emit(self.frame(reply))
+            if session.closing:
+                session.hang_up()
+        self.flush()
+
+    def to_port(self, owner, session, data):
+        """Sends guest-mode bytes to the port. Returns what follows an EXITGUEST in them."""
+        if self.quiet:
+            return b""
+        kind, eid = owner.guest
+        held = session.exit_tail
+        at = (held + data).upper().find(EXIT_TOKEN)
+        if at < 0:
+            session.exit_tail = (held + data)[1 - len(EXIT_TOKEN) :]
+            log(f"GUEST {kind} {eid:03d} <- {data!r}")
+            return b""
+        head = data[: max(at - len(held), 0)]
+        if head:
+            log(f"GUEST {kind} {eid:03d} <- {head!r}")
+        session.exit_tail = b""
+        owner.guest = None
+        log(f"GUEST MODE left for {kind} {eid:03d}")
+        if self.prompt_after_exit:
+            self.emit(self.frame("[SUCCESS]Exit guest."))
+        else:
+            self.emit(EXIT_VERDICT)
+        return data[at + len(EXIT_TOKEN) - len(held) :]
 
     def table(self, kind):
         return self.encoders if kind == "ENC" else self.decoders
 
     def status_block(self):
-        lines = [
-            RULE,
-            "              X4UH-CB Status Info",
-            "              FW Version: 1.10.03(L)",
-            "",
+        rows = [
             "Power\tIR\tBaud",
             "On \tOn \t57600 ",
-            "",
-            "ENC     Type            EDID    IP               NET/Sig",
+            # The firmware ends this row with a bare LF where the empty line goes.
+            "\nENC     Type            EDID    IP               NET/Sig",
         ]
         for eid in sorted(self.encoders):
             e = self.encoders[eid]
-            lines.append(
-                f"{eid:03d}     {e.type:<16}DF000   {pad_ip(e.ip):<17}{on_off(e.online)} /{on_off(e.signal)}"
+            rows.append(
+                f"{eid:03d}     {e.type:<16}DF000   {pad_ip(e.ip):<17}"
+                f"{on_off(e.online)} /{on_off(e.signal):<3}"
             )
-        lines += [
+        rows += [
             "",
             "DEC     Type            From    IP               NET/HDMI  Res  Mode",
         ]
         for did in sorted(self.decoders):
             d = self.decoders[did]
             pair = f"{on_off(d.online)} /{on_off(d.hdmi)}"
-            lines.append(
-                f"{did:03d}     {d.type:<16}{d.routes['video']:03d}     {pad_ip(d.ip):<17}{pair:<10}"
+            source = d.routes["video"] if d.from_column is None else d.from_column
+            rows.append(
+                f"{did:03d}     {d.type:<16}{source:03d}     {pad_ip(d.ip):<17}{pair:<10}"
                 f"{d.resolution:02d}   {d.mode}"
             )
-        lines += [
+        rows += [
             "",
             "LAN     DHCP    IP              Gateway         SubnetMask",
             "01_POE  Off     169.254.008.100 169.254.008.001 255.255.000.000",
@@ -300,12 +414,10 @@ class Controller:
             "",
             "Domain Name",
             "controller.local",
-            RULE,
-            "",
         ]
-        return "\r\n".join(lines)
+        return block("X4UH-CB Status Info", rows, "1.10.03(L)")
 
-    def detail_block(self, kind, eid):
+    def detail_rows(self, kind, eid):
         e = self.table(kind)[eid]
         if kind == "ENC":
             rows = [
@@ -319,7 +431,6 @@ class Controller:
                 "    >>SAC    SGEn/Br/Bit",
                 f"      ARC    {e.guest_column()}",
             ]
-            title = "Encoder"
         else:
             r = e.routes
             rows = [
@@ -334,29 +445,39 @@ class Controller:
                 "    >>SAC    OSP   SGEn/Br/Bit",
                 f"      ARC    4     {e.guest_column()}",
             ]
-            title = "Decoder"
-        return "\r\n".join(
-            [
-                RULE,
-                f"              X4UH-CB {title} Info",
-                "              FW Version: 1.10.03",
-                "",
-            ]
-            + rows
-            + [
-                "    >>Pin    IOVOL/IODIR/IODAT IRVOL RLY   PHY",
-                "      (1)    12    Out   0     12    Open  Copper",
-                "      (2)    12    Out   0           Open",
-                "    >>IM     MAC",
-                f"      Static {e.mac}",
-                "    >>IP               GW               SM",
-                f"      {pad_ip(e.ip)}  169.254.001.001  255.255.000.000",
-                RULE,
-                "",
-            ]
-        )
+        return rows + [
+            "    >>Pin    IOVOL/IODIR/IODAT IRVOL RLY   PHY",
+            "      (1)    12    Out   0     12    Open  Copper",
+            "      (2)    12    Out   0           Open",
+            "    >>IM     MAC",
+            f"      Static {e.mac}",
+            "    >>IP               GW               SM",
+            f"      {pad_ip(e.ip)}  169.254.001.001  255.255.000.000",
+        ]
 
-    def handle(self, line):
+    def detail_block(self, kind, ids):
+        """The block for one endpoint, or for every one of them when asked for id 000."""
+        rows = []
+        for eid in ids:
+            rows += ([""] if rows else []) + self.detail_rows(kind, eid)
+        return block(f"X4UH-CB {'Encoder' if kind == 'ENC' else 'Decoder'} Info", rows)
+
+    def search_block(self):
+        sections = []
+        for kind, noun in (("ENC", "Encoder"), ("DEC", "Decoder")):
+            endpoints = self.table(kind)
+            rows = [f"==New {noun}", "None", "", f"==System Control {noun}"]
+            rows.append("Index   IP               MAC                ID")
+            for index, eid in enumerate(sorted(endpoints), 1):
+                e = endpoints[eid]
+                rows.append(f"{index:03d}     {pad_ip(e.ip):<17}{e.mac}  {eid:03d}")
+            sections.append("\r\n".join(rows))
+        # Alone among the blocks it has no empty line in front of it and no
+        # firmware line, and a bare LF where the empty line after its title goes.
+        head = f"{RULE}\r\n              Search Device Result Info\r\n\n"
+        return head + "\r\n\r\n".join(sections) + f"\r\n{RULE}\r\n\r\n"
+
+    def handle(self, line, session=None):
         """Returns the reply text before the prompt, or None for no reply at all."""
         # Stripped and put in capitals as bytes: as text, some bytes above 0x7F
         # are whitespace, and the capitals of others no longer fit in a byte.
@@ -372,18 +493,20 @@ class Controller:
                 # The reference gives a confirmed reset no reply, only that it
                 # can end the session. Nothing here is reset.
                 log("RESET confirmed: closing the sender's connection")
-                if self.sender:
-                    self.sender.transport.close()
+                if session:
+                    session.closing = True
                 return None
             return "[ERROR]Error answer, RESET process ignored."
+        first = match(r"\S+", cmd).group()
+        if first == "EXITGUEST" and not self.exit_succeeds:
+            log("EXITGUEST at a prompt: closing the sender's connection")
+            if session:
+                session.closing = True
+            return "\r\n"
         if cmd == "EXITGUEST":
-            if self.exit_closes and self.sender:
-                log("EXITGUEST at a prompt: closing the sender's connection")
-                self.sender.transport.close()
-                return None
             return "[SUCCESS]Exit guest."
-        if match(r"\S+", cmd).group() in ("?", "HELP"):
-            return HELP
+        if first in ("?", "HELP"):
+            return self.help
         if cmd in RESET_SCOPES:
             self.pending_reset = True
             return (
@@ -396,21 +519,45 @@ class Controller:
             return self.status_block()
         # The reference says trailing text is ignored for TOV GET STATUS; that it
         # is ignored here as well is a guess.
-        m = match(r"^TOV GET (ENC|DEC) (\d+) STATUS", cmd)
-        if m:
-            kind, eid = m.group(1), int(m.group(2))
-            if eid not in self.table(kind):
-                return f"[ERROR]{'Encoder' if kind == 'ENC' else 'Decoder'} {eid:03d} does not exist."
-            return self.detail_block(kind, eid)
-        # WALL, SEARCH and GPIO are queries the reference documents and this
-        # emulator lacks, so they are not answered as words TOV GET does not know.
-        m = match(r"^TOV GET (\S+)", cmd)
-        if m and m.group(1) not in GET_OBJECTS:
-            return unknown("GET")
+        m = match(r"^TOV GET (\S+)\s*(.*)$", cmd)
+        thing, query = m.groups() if m else (None, "")
+        if thing in ("ENC", "DEC"):
+            endpoints = self.table(thing)
+            m = match(r"(\d+) STATUS", query)
+            if not m:
+                return unknown(thing)
+            eid = int(m.group(1))
+            ids = sorted(endpoints) if eid == 0 else [eid] if eid in endpoints else []
+            if not ids:
+                return f"[ERROR]{'Encoder' if thing == 'ENC' else 'Decoder'} {eid:03d} does not exist."
+            return self.detail_block(thing, ids)
+        m = match(r"(\d+) (STATUS|LEVEL)$", query)
+        if thing == "GPIO" and m:
+            port = int(m.group(1))
+            if port not in self.gpio:
+                return "[ERROR]Param range error."
+            gpio = self.gpio[port]
+            if m.group(2) == "LEVEL":
+                return f"[SUCCESS]Get GPIO {port:02d} real input level {gpio['input']}."
+            row = f"{port:02d}     {gpio['direction']:<7}{gpio['level']:<6}{gpio['input']}"
+            return block("X4UH-CB GPIO Info", ["GPIO   DIR    Set   Get", row])
+        if thing == "SEARCH" and query.startswith("STATUS"):
+            return self.search_block()
+        m = match(r"(\d+) STATUS", query)
+        if thing == "WALL" and m:
+            if not 1 <= int(m.group(1)) <= 9:
+                return "[ERROR]Video wall index range: 1~9."
+            return block("X4UH-CB Video Wall Info", ["No Video Wall"])
+        if thing and thing not in GET_OBJECTS:
+            if self.reference_wording:
+                return unknown("GET")
+            return '[ERROR]Unknown parameter. Type "HELP" for more reference.'
         m = match(r"^TOV SET (ENC|DEC) (\d+) (.*)$", cmd)
         if m:
             typed = line.decode("latin-1")
-            return self.set_endpoint(m.group(1), int(m.group(2)), m.group(3), typed)
+            return self.set_endpoint(
+                m.group(1), int(m.group(2)), m.group(3), typed, session
+            )
         # The PRESET and NETWORK commands are not implemented, so a valid one
         # gets its family's error as well.
         m = match(r"^TOV SET (ENC|DEC|NETWORK)( |$)", cmd)
@@ -421,11 +568,14 @@ class Controller:
             port, keyword, value = int(m.group(1)), m.group(2), m.group(3)
             if port > 4:
                 return "[ERROR]Param range error."
+            gpio = self.gpio.get(port, {})
             if keyword == "LEVEL" and value in GPIO_LEVELS:
+                gpio["level"] = GPIO_LEVELS[value]
                 return (
                     f"[SUCCESS]Set GPIO {port:02d} output level {GPIO_LEVELS[value]}."
                 )
             if keyword == "DIR" and value in ("IN", "OUT"):
+                gpio["direction"] = value.capitalize()
                 return f"[SUCCESS]Set GPIO {port:02d} as {value.capitalize()} port."
         m = match(r"^TOV APPLY WALL (\d+) PRESET (\d+)$", cmd)
         if m:
@@ -434,7 +584,7 @@ class Controller:
             return "[SUCCESS]Apply preset: NULL."
         return "[ERROR]Command not found."
 
-    def set_endpoint(self, kind, eid, args, raw):
+    def set_endpoint(self, kind, eid, args, raw, session=None):
         endpoints = self.table(kind)
         noun = "encoder" if kind == "ENC" else "decoder"
         targets = sorted(endpoints) if eid == 0 else [eid]
@@ -445,16 +595,21 @@ class Controller:
             encoder, signal = int(m.group(1)), m.group(2)
             if signal != "ALL" and signal not in SIGNALS:
                 return unknown("DEC")
-            # Seen on a real X4UH-CB for RS232 alone; what ALL does there is
-            # not known, so ALL still switches.
+            if encoder and encoder not in self.encoders:
+                return f"[ERROR]Encoder {encoder:03d} does not exist."
+            # A real X4UH-CB refuses a source for RS232 alone, and takes 000 for
+            # it; what ALL does there is not known, so ALL still switches.
             guests = [t for t in targets if endpoints[t].guest_on]
-            if signal == "RS232" and guests:
+            if signal == "RS232" and encoder and guests:
                 return f"[ERROR]Decoder {guests[0]:03d} can not change source in guest mode."
             for t in targets:
                 fields = SIGNALS.values() if signal == "ALL" else [SIGNALS[signal]]
                 for field in fields:
                     endpoints[t].routes[field] = encoder
-            word = "" if signal == "ALL" else SIGNALS[signal] + " "
+            if not encoder and signal in UNLOCKED:
+                return f"[SUCCESS]Set decoder {eid:03d} unlocking {signal} signals."
+            words = SIGNALS if self.reference_wording else SIGNAL_WORDS
+            word = "" if signal == "ALL" else words[signal] + " "
             return f"[SUCCESS]Set decoder {eid:03d} {word}from encoder {encoder:03d}."
         m = match(r"^OUTPUT (ON|OFF)$", args)
         if kind == "DEC" and m:
@@ -530,9 +685,20 @@ class Controller:
             )
             return "[SUCCESS]Set serial guest mode config done."
         if args == "GUEST":
-            if any(not endpoints[t].online for t in targets):
-                return f"[ERROR]{noun.capitalize()} {eid:03d} is offline."
-            self.guest_owner().guest = (kind, eid)
+            for t in targets:
+                if not endpoints[t].guest_on:
+                    # Seen for an encoder; a decoder's is the same sentence about a decoder.
+                    return (
+                        f"[ERROR]Enable {noun} {t:03d} serial guest mode first by "
+                        f'"SET {kind} [{kind.lower()}] GUEST ON BR [br] BIT [bit]".'
+                    )
+                if endpoints[t].guest_port_down:
+                    # Seen for a decoder; an encoder's is the same sentence about an encoder.
+                    return f"[ERROR]Connect to {noun} {t:03d} guest port 6752 failed."
+            if offline:
+                return f"[ERROR]{noun.capitalize()} {offline[0]:03d} is offline."
+            owner = session if self.guest_per_session and session else self
+            owner.guest = (kind, eid)
             log(f"GUEST MODE entered for {kind} {eid:03d}")
             return None
         if args == "REBOOT":
@@ -557,6 +723,14 @@ class Session(asyncio.Protocol):
         self.transport = None
         # The port this client is in guest mode for, with --guest-per-session.
         self.guest = None
+        # What this client has typed since its last CR.
+        self.line = b""
+        # The end of what it last sent in guest mode, for an EXITGUEST split
+        # across writes.
+        self.exit_tail = b""
+        self.closing = False
+        self.outbox = collections.deque()
+        self.paused = False
 
     def connection_made(self, transport):
         self.transport = transport
@@ -564,23 +738,54 @@ class Session(asyncio.Protocol):
         log(f"connect {transport.get_extra_info('peername')}")
         if self.controller.banner == "none":
             return
-        # A little option negotiation so the driver's Telnet filter has work to do.
-        transport.write(bytes([IAC, WILL, 1, IAC, WILL, 3, IAC, DO, 24]))
         if self.controller.banner == "welcome":
-            transport.write(b"\r\nWelcome to X4UH-CB\r\n")
-        transport.write(PROMPT)
+            self.send(TELNET_OPTIONS + GREETING)
+        self.send(PROMPT)
+        self.flush()
 
     def connection_lost(self, exc):
         self.controller.sessions.discard(self)
+        self.outbox.clear()
         if self.guest:
             kind, eid = self.guest
             log(f"GUEST MODE left for {kind} {eid:03d}: its client disconnected")
         log("disconnect")
 
     def data_received(self, data):
-        self.controller.sender = self
-        self.controller.receive(self.unframe(data))
-        self.controller.sender = None
+        self.controller.receive(self, self.unframe(data))
+
+    def send(self, data):
+        if self.outbox and isinstance(self.outbox[-1], bytes):
+            self.outbox[-1] += data
+        else:
+            self.outbox.append(data)
+
+    def pause(self):
+        """Ends a write here, so that what follows arrives a moment later."""
+        if self.outbox and isinstance(self.outbox[-1], bytes):
+            self.outbox.append(GAP)
+
+    def hang_up(self):
+        """Closes the connection once everything queued for it has been written."""
+        self.outbox.append(None)
+
+    def flush(self):
+        if self.transport.is_closing():
+            self.outbox.clear()
+        while self.outbox and not self.paused:
+            item = self.outbox.popleft()
+            if item is None:
+                self.outbox.clear()
+                self.transport.close()
+            elif item is GAP:
+                self.paused = True
+                asyncio.get_running_loop().call_later(FRAGMENT_GAP, self.resume)
+            else:
+                self.transport.write(item)
+
+    def resume(self):
+        self.paused = False
+        self.flush()
 
     def unframe(self, data):
         """Strips Telnet negotiation and un-doubles 0xFF, across split reads."""
@@ -634,6 +839,12 @@ async def console(controller):
                 controller.decoders[int(words[2])].hdmi = words[3].lower() == "on"
             elif verb == "route":
                 controller.decoders[int(words[2])].routes["video"] = int(words[4])
+            elif verb == "from":
+                shown = None if words[3].lower() == "route" else int(words[3])
+                controller.decoders[int(words[2])].from_column = shown
+            elif verb == "guestport":
+                endpoint = controller.table(words[1].upper())[int(words[2])]
+                endpoint.guest_port_down = words[3].lower() != "on"
             elif verb == "remove":
                 del controller.table(words[1].upper())[int(words[2])]
             elif verb == "add":
@@ -662,7 +873,7 @@ async def console(controller):
             log(f"bad command '{line}': {err}")
 
 
-async def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -670,9 +881,32 @@ async def main():
     parser.add_argument("--encoders", type=int, default=4)
     parser.add_argument("--decoders", type=int, default=4)
     parser.add_argument(
-        "--exit-closes",
+        "--exit-succeeds",
         action="store_true",
-        help="close the connection of a client that sends EXITGUEST at a normal prompt",
+        help="answer EXITGUEST at a normal prompt with [SUCCESS]Exit guest. and keep"
+        " the connection, where a real controller closes it",
+    )
+    parser.add_argument(
+        "--prompt-after-exit",
+        action="store_true",
+        help="print an empty line and a prompt after the verdict on EXITGUEST in"
+        " guest mode, where a real controller prints the verdict alone",
+    )
+    parser.add_argument(
+        "--no-echo",
+        action="store_true",
+        help="do not echo what is typed at the prompt",
+    )
+    parser.add_argument(
+        "--echo-fragments",
+        action="store_true",
+        help="send the echo a few characters at a time, in writes of their own",
+    )
+    parser.add_argument(
+        "--reference-wording",
+        action="store_true",
+        help="word two replies as the API reference does: [ERROR]GET unknow param."
+        " for a word TOV GET does not know, and usb in small letters",
     )
     parser.add_argument(
         "--no-cr-prompt",
@@ -699,20 +933,32 @@ async def main():
         "--banner",
         choices=("welcome", "prompt", "none"),
         default="welcome",
-        help="what a client is sent on connect: a welcome line and the prompt,"
-        " the prompt alone, or nothing",
+        help="what a client is sent on connect: the Telnet options, the greeting and"
+        " the prompt, the prompt alone, or nothing",
     )
-    args = parser.parse_args()
-    controller = Controller(
+    return parser.parse_args(argv)
+
+
+def build(args):
+    return Controller(
         args.encoders,
         args.decoders,
-        exit_closes=args.exit_closes,
+        exit_succeeds=args.exit_succeeds,
+        prompt_after_exit=args.prompt_after_exit,
+        echo=not args.no_echo,
+        echo_fragments=args.echo_fragments,
+        reference_wording=args.reference_wording,
         cr_prompt=not args.no_cr_prompt,
         blank_line=not args.no_blank_line,
         sendguest=not args.no_sendguest,
         guest_per_session=args.guest_per_session,
         banner=args.banner,
     )
+
+
+async def main():
+    args = parse_args()
+    controller = build(args)
     server = await asyncio.get_running_loop().create_server(
         lambda: Session(controller), "0.0.0.0", args.port
     )

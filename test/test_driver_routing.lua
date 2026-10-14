@@ -13,6 +13,8 @@
 --   * decoders in video-wall mode are left alone;
 --   * the programming commands for endpoint settings are ones the controller
 --     accepts;
+--   * a decoder whose From column reads 000 while its detail block names a
+--     source is reported as the two blocks have it;
 --   * an endpoint's detail is read whatever its name is.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_routing.lua)
@@ -393,6 +395,28 @@ do
   Local.advance(11000)
   T.contains("web GUI change reported", ioc(), "1002>2000 V")
   T.eq("source variable follows", Variables["Decoder 1 Source"], "3")
+end
+
+T.section("A From column that reads 000 for a decoder with a source")
+do
+  -- A controller printed 000 there for one decoder in every status block, and an
+  -- encoder for video and audio in its detail block. Which of the two its
+  -- display follows is not known: this is what the driver makes of them.
+  emu.decoders[2].routes.video, emu.decoders[2].routes.audio = 1, 1
+  emu.decoders[2].from = 0
+  Local.resetRecords()
+  ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
+  Local.advance(2000)
+  T.eq("the status block is what the video source is read from", Variables["Decoder 2 Source"], "0")
+  T.contains("so the proxy is told there is no video input", ioc(), "-1>2001 V")
+  T.contains("and the detail block what the audio source is", ioc(), "1000>2001 A")
+  local _, _, report = T.capture(function()
+    ExecuteCommand("Print Endpoint Report", {})
+  end)
+  T.contains("the report shows both", report:match("Decoder 2 [^\n]*"), "video from 0, audio from 1")
+  emu.decoders[2].from = nil
+  Local.advance(11000)
+  T.eq("without it the route is read again", Variables["Decoder 2 Source"], "1")
 end
 
 T.section("A name that ends like the detail block's title")

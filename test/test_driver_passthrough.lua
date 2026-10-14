@@ -7,7 +7,8 @@
 --   * serial arrives as SEND with base64 data and goes out as SENDGUEST HEX on the
 --     driver's one connection; the bound driver's <serialsettings> configure the
 --     port; the driver never puts the controller in guest mode, where it would
---     execute nothing, and takes it back out if another client does;
+--     execute nothing, and takes it back out if another client does, from a new
+--     connection;
 --   * what a controller refuses is logged and costs nothing else: an RS-232 route
 --     to a decoder whose port a bound driver has configured, and SENDGUEST on
 --     firmware that does not know it;
@@ -21,7 +22,10 @@ local Local = Fixtures.Local
 local log = require("lib.logging")
 
 local h = Fixtures.boot({
-  emulator = { encoders = { [1] = {} }, decoders = { [1] = { source = 1 }, [2] = { online = false } } },
+  emulator = {
+    encoders = { [1] = {}, [2] = {}, [3] = {} },
+    decoders = { [1] = { source = 1 }, [2] = { online = false } },
+  },
 })
 local emu = h.emu
 
@@ -36,11 +40,15 @@ local function connections()
   return open
 end
 
---- Runs fn with logging on and returns what it printed.
+--- Runs fn with logging on and returns what it printed. An error in fn is
+--- raised again: swallowed, it would skip the assertions behind it unseen.
 local function logged(fn)
   log:setLogMode("Print")
-  local _, _, output = T.capture(fn)
+  local ok, err, output = T.capture(fn)
   log:setLogMode("")
+  if not ok then
+    error(err, 0)
+  end
   return output
 end
 
@@ -288,9 +296,12 @@ T.section("Another client on the controller")
 do
   -- The controller has one command line. A second Telnet client that puts it in
   -- guest mode takes it away from everyone, and closing that client does not
-  -- give it back.
+  -- give it back. The driver's connection has had its commands answered, so it
+  -- is not sent EXITGUEST, which costs a connection at a normal prompt: the
+  -- driver gives it up and takes the command line back from the next one.
   Local.resetRecords()
   local opened = #h.net.clients
+  local first = h.net.current()
   local other = h.net.connect()
   Local.advance(100)
   other:Write("TOV SET DEC 001 GUEST\r")
@@ -298,9 +309,25 @@ do
   T.truthy("the command line is in guest mode", emu.console.guest)
   local log = #emu.log
   ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1000", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
-  Local.advance(90 * 1000)
+  Local.advance(150 * 1000)
   T.falsy("the driver took it back", emu.console.guest)
-  T.eq("without reconnecting", { connections(), Local.fired("Controller Disconnected") }, { 1, false })
+  local disconnects, asked = 0, 0
+  for _, event in ipairs(Local.events) do
+    if event == "Controller Disconnected" then
+      disconnects = disconnects + 1
+    end
+  end
+  for _, data in ipairs(first.written) do
+    if data:find("EXITGUEST", 1, true) then
+      asked = asked + 1
+    end
+  end
+  T.eq("by reconnecting once", { connections(), disconnects, first.open }, { 1, 1, false })
+  T.eq("the connection it gave up was never sent EXITGUEST", asked, 0)
+  T.eq("the next was, behind one CR", { h.net.current().written[1], h.net.current().written[2] }, {
+    "\r",
+    "EXITGUEST",
+  })
   T.contains("and polls again", table.concat(emu.log, "|", log + 1), "TOV GET STATUS")
   log = #emu.log
   ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
@@ -311,7 +338,8 @@ do
   Local.advance(200)
   local last = emu.serialSends[#emu.serialSends]
   T.eq("serial included", { last.data, last.guest }, { "MUTE\r", nil })
-  T.eq("and the driver opened no connection of its own", #h.net.clients, opened + 1)
+  T.eq("and the driver opened one connection to do it", #h.net.clients, opened + 2)
+  Local.resetRecords()
 end
 
 T.section("An RS-232 route to a decoder whose port is configured")
