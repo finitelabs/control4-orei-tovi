@@ -66,8 +66,6 @@ Known loose ends from field testing. Delete this file before tagging a release.
   listing page that returns "Page Not Found".
 - [ ] Field tester: remove and re-add the driver for the new programming
   surface, with the PoE example from the documentation.
-- [ ] Keep the untracked files under `docs/` (vendor files, hardware captures,
-  probe) out of the repository: add an ignore rule or move them.
 - [ ] Before making the repository public, check that fixtures and docs carry no
   details of the field-test site.
 - [ ] Delete this file, then tag the release.

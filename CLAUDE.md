@@ -56,6 +56,8 @@ Start here:
   nothing from outside its own subnets, so a VPN client needs a masquerade
   (source NAT) rule on the tester's router. Clear the driver's **IP Address** on
   that system while probing, since the driver shares the command line.
-- Not in the repository: the vendor's API reference (X4UH-CB API Commands
-  Reference, firmware 1.10.03) and the raw hardware captures, which carry site
-  details.
+- Not in the repository, and never to be committed: the vendor's API reference
+  (X4UH-CB API Commands Reference, firmware 1.10.03), OREI's own Control4 and
+  RTI drivers, and the raw hardware captures, which carry site details. Where
+  they exist, they sit under `docs/` and are excluded locally in
+  `.git/info/exclude`.
