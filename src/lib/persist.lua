@@ -21,6 +21,7 @@
 ---
 --- Migrations are loaded automatically on the first `get()` call via `pcall(require, "migrations")`.
 --- Each migration runs once per key, transforms the value, persists the result, and removes itself.
+--- A key that is not stored has nothing to migrate: its migration is dropped without running.
 --- If no `migrations.lua` file exists, persist operates normally with no migrations.
 ---
 --- ## Write-behind
@@ -64,7 +65,7 @@ require("lib.utils")
 local Persist = {}
 Persist.__index = Persist
 
---- Sentinel representing an empty value in the persistence store.
+--- Cached for a key that is not stored, so a later read does not ask Director again.
 --- @type table
 local EMPTY = {}
 
@@ -119,23 +120,32 @@ end
 --- and removes itself. A table holding a string that is not UTF-8 text reads back with each
 --- byte JSON:decode rejects as its Latin-1 character.
 --- @param key string The key to retrieve the value for.
---- @param default? any The default value to return if the key doesn't exist (optional).
+--- @param default? any The value to return if the key isn't stored (optional). It is this call's alone.
 --- @param encrypted? boolean Whether the value is encrypted (optional).
---- @return any value The retrieved value, or the default if the key doesn't exist.
+--- @return any value The retrieved value, or the default (nil without one) if the key isn't stored.
 function Persist:get(key, default, encrypted)
   log:trace("Persist:get(%s, %s, %s)", key, default, encrypted)
   loadMigrations()
   local value = self:_get(key, default, encrypted)
-  if type(value) == "table" and value == self._persist[key] then
-    value = TableDeepCopy(value)
-  end
 
   if type(MIGRATIONS[key]) == "function" then
-    value = MIGRATIONS[key](value)
+    -- A key that is not stored has nothing to migrate, and a default handed back would be stored.
+    if self._persist[key] ~= EMPTY then
+      -- The migration is given a copy, as a caller is.
+      if type(value) == "table" then
+        value = TableDeepCopy(value)
+      end
+      self:set(key, MIGRATIONS[key](value), encrypted)
+      -- Read again: a migration that deletes the key leaves this call its default.
+      value = self:_get(key, default, encrypted)
+    end
     MIGRATIONS[key] = nil
-    self:set(key, value, encrypted)
   end
 
+  -- The caller's own: neither the cached table nor a default table itself.
+  if type(value) == "table" then
+    return TableDeepCopy(value)
+  end
   return value
 end
 
@@ -144,7 +154,7 @@ end
 --- @param key string The key to retrieve the value for.
 --- @param default? any The value to return if the key doesn't exist (optional).
 --- @param encrypted? boolean Whether the value is encrypted (optional).
---- @return any value The stored value, or the default if the key doesn't exist.
+--- @return any value The stored value, or the default if the key doesn't exist, nil with neither.
 function Persist:peek(key, default, encrypted)
   log:trace("Persist:peek(%s, %s, %s)", key, default, encrypted)
   loadMigrations()
@@ -188,7 +198,7 @@ local function salvage(key, stored)
 end
 
 --- Internal get implementation with caching. A stored table comes back as the
---- cached table itself.
+--- cached table itself, and a key that is not stored as this call's default.
 --- @private
 --- @param key string The key to retrieve.
 --- @param default any The default value if key is not found.
@@ -196,9 +206,6 @@ end
 --- @return any value The retrieved value or default.
 function Persist:_get(key, default, encrypted)
   log:trace("Persist:_get(%s, %s, %s)", key, default, encrypted)
-  if default == nil then
-    default = EMPTY
-  end
   local value = self._persist[key]
 
   if value == nil then
@@ -213,12 +220,12 @@ function Persist:_get(key, default, encrypted)
       value = salvage(key, stored) or value
     end
     if value == nil then
-      value = default
+      value = EMPTY
     end
     self._persist[key] = value
   end
 
-  if value == EMPTY or value == nil then
+  if value == EMPTY then
     return default
   end
   return value
@@ -288,19 +295,32 @@ function Persist:setWriteBehind(key, ms)
 end
 
 --- Closes a `defer()` scope, then returns or rethrows what pcall gave it. Closing
---- the outermost scope writes the keys `durable()` asked for, error or not.
+--- the outermost scope writes the keys `durable()` asked for, error or not. A
+--- write that raises does not stop the others. The first such error is raised
+--- if the scope has none of its own, and any other is logged.
 --- @private
 local function leaveDefer(self, ok, ...)
   self._deferDepth = self._deferDepth - 1
+  local flushed, flushErr = true, nil
   if self._deferDepth == 0 and next(self._durable) ~= nil then
     local keys = self._durable
     self._durable = {}
     for key in pairs(keys) do
-      self:flush(key)
+      local written, err = pcall(self.flush, self, key)
+      if not written then
+        if ok and flushed then
+          flushed, flushErr = false, err
+        else
+          log:warn("Could not write %s as the scope closed: %s", key, err)
+        end
+      end
     end
   end
   if not ok then
     error((...), 0)
+  end
+  if not flushed then
+    error(flushErr, 0)
   end
   return ...
 end
@@ -316,16 +336,30 @@ function Persist:defer(fn, ...)
   return leaveDefer(self, pcall(fn, ...))
 end
 
---- Writes pending write-behind values to storage now.
+--- Writes pending write-behind values to storage now. A write that raises keeps
+--- its key pending and does not stop the others: the first such error is raised
+--- once every key has been tried, and any other is logged.
 --- @param key string? The key to flush, or nil for every key.
 --- @return void
 function Persist:flush(key)
   log:trace("Persist:flush(%s)", key)
+  local failed, firstErr = false, nil
   for pendingKey, encrypted in pairs(self._pending) do
     if key == nil or pendingKey == key then
-      self._pending[pendingKey] = nil
-      PersistSetValue(pendingKey, Serialize(self._persist[pendingKey]), encrypted)
+      local written, err = pcall(function()
+        PersistSetValue(pendingKey, Serialize(self._persist[pendingKey]), encrypted)
+      end)
+      if written then
+        self._pending[pendingKey] = nil -- only once written, so a write that raises is tried again
+      elseif not failed then
+        failed, firstErr = true, err
+      else
+        log:warn("Could not write %s: %s", pendingKey, err)
+      end
     end
+  end
+  if failed then
+    error(firstErr, 0)
   end
 end
 

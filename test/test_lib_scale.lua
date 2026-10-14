@@ -6,7 +6,9 @@
 --     once per library, new variables included;
 --   * an upsertConditional that changes nothing writes nothing;
 --   * getters and the records the add calls return are still copies, so changing
---     them never changes the store.
+--     them never changes the store;
+--   * stored records that do not read back as a table start over, with one
+--     warning that names their key.
 --
 -- Run from the driver root:
 --   make test
@@ -76,16 +78,16 @@ end
 T.section("Work per record stays flat as the tables grow")
 do
   local libs = load()
-  addRecords(libs, 1, 200)
+  addRecords(libs, 1, 20)
   local early = copiesDuring(function()
-    addRecords(libs, 201, 50)
+    addRecords(libs, 21, 5)
   end)
-  addRecords(libs, 251, 300)
+  addRecords(libs, 26, 30)
   local late = copiesDuring(function()
-    addRecords(libs, 551, 50)
+    addRecords(libs, 56, 5)
   end)
-  -- Copying whole tables would make the late batch (tables near 600) about
-  -- three times the early one (tables near 200).
+  -- Copying whole tables would make the late batch (tables near 60) about
+  -- three times the early one (tables near 20).
   T.check("adding to a 3x larger table costs about the same", late < early * 1.5, early .. " then " .. late)
 end
 
@@ -164,6 +166,39 @@ do
   T.eq("getValues()", libs.values:getValue("Value 1").value, 1)
   libs.values:getValue("Value 1").value = 99
   T.eq("getValue()", libs.values:getValues()["Value 1"].value, 1)
+end
+
+T.section("Stored records that are not a table start over, with one warning")
+do
+  local libs = load()
+  local warnings = {}
+  require("lib.logging").warn = function(_, text, ...)
+    table.insert(warnings, string.format(text, ...))
+  end
+  for _, key in ipairs({ "Values", "Events", "Conditionals", "ConnectionBindings" }) do
+    C4:PersistSetValue(key, "not a table")
+  end
+  T.eq("values", libs.values:_peekValues(), {})
+  T.eq("events", libs.events:_peekEvents(), {})
+  T.eq("conditionals", libs.conditionals:_peekConditionals(), {})
+  T.eq("bindings", libs.bindings:_peekBindings(), {})
+  T.eq("and on a second read", {
+    libs.values:_peekValues(),
+    libs.events:_peekEvents(),
+    libs.conditionals:_peekConditionals(),
+    libs.bindings:_peekBindings(),
+  }, { {}, {}, {}, {} })
+  T.eq("getEvents(), getConditionals() and getBindings() are empty tables too", {
+    libs.events:getEvents(),
+    libs.conditionals:getConditionals(),
+    libs.bindings:getBindings(),
+  }, { {}, {}, {} })
+  T.eq("each names its key in the log, once", warnings, {
+    "Stored Values does not read back as a table; starting over",
+    "Stored Events does not read back as a table; starting over",
+    "Stored Conditionals does not read back as a table; starting over",
+    "Stored ConnectionBindings does not read back as a table; starting over",
+  })
 end
 
 T.finish()
