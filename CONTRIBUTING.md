@@ -105,7 +105,9 @@ each one.
 ## Build System
 
 This project uses `make` for build orchestration. All tooling is Python (in a
-local `.venv`) plus a few standalone binaries, with no Node/npm.
+local `.venv`) plus a few standalone binaries, with no Node/npm. A repo that
+adds Node tooling of its own pins the version in `.node-version`, which nodenv
+reads locally and the Build workflow sets up in CI.
 
 ### Prerequisites
 
@@ -313,3 +315,7 @@ these into multiple driver directories with substituted values, generating one
 Substitute a variant value with `__NAME__`, or with `%%NAME%%` in Markdown,
 where `__NAME__` would render as bold instead. In `.c4zproj` files,
 `--#variant-filenames <template>` emits one filename line per generated variant.
+
+`readme_driver_slug` may name a generated variant, e.g. `<driver>_<suffix>`.
+`make build` takes the README and its images from the build output, where only
+the generated variants exist.
