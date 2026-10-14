@@ -51,7 +51,7 @@ command -v gh >/dev/null || { echo "error: gh is not installed" >&2; exit 1; }
 
 ORG=finitelabs
 NAME=control4-orei-tovi
-DESCRIPTION='Integrate OREI ToVi AV-over-IP matrix systems (X4UH-CB) into Control4'
+DESCRIPTION='Control4 driver for OREI ToVi integration. Connect your Control4 system to an OREI ToVi AV-over-IP system (X4UH-CB) to switch video and audio, pass IR and RS-232 through its encoders and decoders, and monitor endpoint health.'
 REPO="$ORG/$NAME"
 
 DRIFT=0

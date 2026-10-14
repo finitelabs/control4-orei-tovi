@@ -19,3 +19,25 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
 -->
 
 ## Unreleased
+
+### Added
+
+- Initial release.
+- Control for OREI ToVi AV-over-IP systems (X4UH-CB controller, X4UH-UC-ETX
+  encoders, X4UH-KVM-ERX decoders). One driver controls the whole system over
+  the network (Telnet) or the controller's RS-232 port.
+- Native Control4 matrix switching (AV switch proxy): room source selection with
+  separate video and audio, Audio/USB/IR/RS-232/CEC Follows Video, and a choice
+  of what room off does.
+- Seven driver sizes, from 4x4 to 128x128, one `.c4z` each.
+- IR and RS-232 connections for every encoder and decoder, so Control4 IR and
+  serial device drivers control equipment through the endpoints. RS-232
+  pass-through is send-only.
+- Endpoint health monitoring with one fixed set of variables, events, and
+  conditionals for any number of endpoints: Endpoint Offline, Endpoint Online,
+  Endpoint Offline Alert, and signal and display events that name their endpoint
+  through the conditionals.
+- Programming commands for routing, decoder output, resolution, and mode, CEC
+  display power, raw CEC, IR, and serial, relays and IO, identify, reboot, EDID
+  copy, and video-wall and routing presets.
+- Automatic driver updates via GitHub or DriverCentral.

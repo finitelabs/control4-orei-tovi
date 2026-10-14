@@ -1,0 +1,465 @@
+-- Pins how the driver turns AV switch proxy messages into TOV routing commands,
+-- and controller state back into proxy notifications, against the in-process
+-- ToVi emulator:
+--   * discovery creates per-endpoint bindings, and the first poll
+--     tells the proxy the current routes;
+--   * SET_INPUT honors the requested legs, Audio Follows Video, and the
+--     "... Follows Video" extras, and rapid selections coalesce and report only
+--     the newest;
+--   * room off waits out the proxy's spurious DISCONNECT_OUTPUT after a selection,
+--     acts on every leg the proxy disconnects, turns the decoder output off, and
+--     the next selection turns it back on, even one that arrives while the off is
+--     still in flight, or after a driver reload;
+--   * decoders in video-wall mode are left alone;
+--   * the programming commands for endpoint settings are ones the controller
+--     accepts;
+--   * a decoder whose From column reads 000 while its detail block names a
+--     source is reported as the two blocks have it;
+--   * an endpoint's detail is read whatever its name is.
+--
+-- Run from the driver root: make test (or ./test/run_test.sh test_driver_routing.lua)
+
+local T = require("testlib")
+local Fixtures = require("tovi_fixtures")
+local Local = Fixtures.Local
+local log = require("lib.logging")
+
+local h = Fixtures.boot({
+  emulator = {
+    encoders = { [1] = { name = "Apple TV" }, [2] = { name = "Cable" }, [3] = { signal = false } },
+    decoders = { [1] = { source = 1, name = "Living Room" }, [2] = { name = "Kitchen" }, [4] = { mode = "VW" } },
+  },
+})
+local emu = h.emu
+
+local function ioc()
+  local list = {}
+  for _, message in ipairs(Local.proxyMessages("INPUT_OUTPUT_CHANGED")) do
+    list[#list + 1] = string.format(
+      "%s>%s %s",
+      message.params.INPUT,
+      message.params.OUTPUT,
+      message.params.VIDEO == "True" and "V" or "A"
+    )
+  end
+  return table.concat(list, ", ")
+end
+
+local function setInput(params)
+  ReceivedFromProxy(5001, "SET_INPUT", params)
+end
+
+T.section("Discovery")
+do
+  T.eq("status", Properties["Driver Status"], "Connected")
+  T.eq("endpoints summary", Properties["Endpoints"], "3 encoders, 3 decoders")
+  T.eq("firmware", Properties["Controller Firmware"], "1.10.03(L)")
+  T.truthy("controller connected event", Local.fired("Controller Connected"))
+  T.truthy("decoder IR binding", Fixtures.bindingId("Decoder 1 IR"))
+  T.truthy("decoder serial binding", Fixtures.bindingId("Decoder 1 RS-232"))
+  T.truthy("encoder IR binding", Fixtures.bindingId("Encoder 3 IR"))
+  T.eq("bindings are IR_OUT providers", ShimDynamicBindings()[Fixtures.bindingId("Decoder 2 IR")].class, "IR_OUT")
+  T.eq("online", Fixtures.test("Endpoint is online", "Decoder 1 - Living Room"), true)
+  T.eq("source reported", Local.source(1), "1")
+  T.contains("signal read", Fixtures.reportLine("Encoder 3"), "signal no")
+  T.eq("controller online variable", Variables["Controller Online"], "1")
+  T.contains("current video route reported", ioc(), "1000>2000 V")
+  T.contains("unrouted decoder reported as no input", ioc(), "-1>2001 V")
+  T.contains("audio route reported from detail", ioc(), "1000>2000 A")
+  T.contains("names fetched", table.concat(emu.log, "|"), "TOV GET DEC 001 STATUS")
+end
+
+T.section("SET_INPUT video leg with Audio Follows Video")
+do
+  Local.resetRecords()
+  setInput({ INPUT = "1001", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+  T.eq("video routed", emu.decoders[2].routes.video, 2)
+  T.eq("audio followed", emu.decoders[2].routes.audio, 2)
+  T.eq("usb untouched", emu.decoders[2].routes.usb, 0)
+  T.contains("video notified", ioc(), "1001>2001 V")
+  T.contains("audio notified", ioc(), "1001>2001 A")
+  T.eq("source reported", Local.source(2), "2")
+end
+
+T.section("SET_INPUT audio-only leg")
+do
+  Local.resetRecords()
+  Local.advance(2000)
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "False", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(500)
+  T.eq("audio routed", emu.decoders[2].routes.audio, 1)
+  T.eq("video kept", emu.decoders[2].routes.video, 2)
+end
+
+T.section("Follows Video extras and Audio Follows Video off")
+do
+  Properties["USB Follows Video"] = "Yes"
+  Properties["IR Follows Video"] = "Yes"
+  Properties["Audio Follows Video"] = "No"
+  Local.advance(2000)
+  setInput({ INPUT = "1002", OUTPUT = "2000", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+  T.eq("video", emu.decoders[1].routes.video, 3)
+  T.eq("usb followed", emu.decoders[1].routes.usb, 3)
+  T.eq("ir followed", emu.decoders[1].routes.ir, 3)
+  T.eq("audio did not follow", emu.decoders[1].routes.audio, 1)
+  Properties["USB Follows Video"] = "No"
+  Properties["IR Follows Video"] = "No"
+  Properties["Audio Follows Video"] = "Yes"
+end
+
+T.section("Rapid selections coalesce to the newest")
+do
+  Local.advance(2000)
+  local before = #emu.log
+  -- Hold the controller busy so the selections queue behind a poll.
+  emu.unresponsive = true
+  ExecuteCommand("Refresh Status", {})
+  emu.unresponsive = false
+  Local.resetRecords()
+  setInput({ INPUT = "1000", OUTPUT = "2000", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  setInput({ INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  setInput({ INPUT = "1002", OUTPUT = "2000", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(30000)
+  local switches = 0
+  for i = before + 1, #emu.log do
+    if emu.log[i]:match("SET DEC 001 SWITCH %d+ VIDEO") then
+      switches = switches + 1
+    end
+  end
+  T.eq("newest selection won", emu.decoders[1].routes.video, 3)
+  T.check("queued selections collapsed", switches <= 2, switches .. " video switches sent")
+  T.excludes("a replaced selection is never reported", ioc(), "1001>2000")
+  T.contains("the newest is (video was already on encoder 3)", ioc(), "1002>2000 A")
+  T.eq("source reported", Local.source(1), "3")
+end
+
+T.section("Room off")
+do
+  Local.resetRecords()
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  -- The proxy's spurious disconnect right after a selection is ignored.
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("spurious disconnect ignored", emu.decoders[2].output, true)
+
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(1000)
+  T.eq("room off waits", emu.decoders[2].output, true)
+  Local.advance(1000)
+  T.eq("decoder output turned off", emu.decoders[2].output, false)
+  T.eq("route kept", emu.decoders[2].routes.video, 1)
+
+  setInput({ INPUT = "1001", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+  T.eq("selection turns the output back on", emu.decoders[2].output, true)
+  T.eq("and routes", emu.decoders[2].routes.video, 2)
+end
+
+T.section("Room off cancelled by a quick room on")
+do
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(500)
+  ReceivedFromProxy(5001, "CONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("output stayed on", emu.decoders[2].output, true)
+end
+
+T.section("A selection while room off is in flight turns the output back on")
+do
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  -- Slow replies keep the output-off command in flight when the selection arrives.
+  h.net.latencyMs = 1000
+  Local.advance(2050)
+  T.eq("output off sent", emu.decoders[2].output, false)
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(5000)
+  h.net.latencyMs = 5
+  T.eq("output on", emu.decoders[2].output, true)
+end
+
+T.section("Room off arrives one leg at a time")
+do
+  -- The proxy switches video and audio separately, so it disconnects them separately.
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(200)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "False", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("the video leg still turns the output off", emu.decoders[2].output, false)
+
+  Properties["Room Off Action"] = "Disconnect Source"
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("routed again", { emu.decoders[2].routes.video, emu.decoders[2].routes.audio }, { 1, 1 })
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(200)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "False", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("both legs are unrouted", { emu.decoders[2].routes.video, emu.decoders[2].routes.audio }, { 0, 0 })
+
+  -- A reconnect calls off every leg that was waiting, not only the last.
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(200)
+  ReceivedFromProxy(5001, "CONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "False", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("a cancelled leg does not come back with a later one", emu.decoders[2].routes.video, 1)
+  -- So does a selection.
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(200)
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "False", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("nor one cancelled by a selection", emu.decoders[2].routes.video, 1)
+
+  Properties["Room Off Action"] = "Turn Off Decoder Output"
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(3000)
+  -- A leg that has had its room off is not carried into the next one.
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(2000)
+  ExecuteCommand("Decoder Output", { Decoder = "Decoder 2 - Kitchen", State = "On" })
+  Local.advance(500)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "False", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("a leg that has run is not repeated by a later one", emu.decoders[2].output, true)
+end
+
+T.section("Room off: Disconnect Source")
+do
+  Properties["Room Off Action"] = "Disconnect Source"
+  Local.resetRecords()
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(2000)
+  T.eq("video unrouted", emu.decoders[2].routes.video, 0)
+  T.eq("audio unrouted", emu.decoders[2].routes.audio, 0)
+  T.contains("proxy told no input", ioc(), "-1>2001 V")
+  Properties["Room Off Action"] = "Leave Connected"
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("Leave Connected leaves it", emu.decoders[2].routes.video, 1)
+  Properties["Room Off Action"] = "Turn Off Decoder Output"
+end
+
+T.section("Video wall decoders are not switched")
+do
+  local before = emu.decoders[4].routes.video
+  setInput({ INPUT = "1001", OUTPUT = "2003", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+  T.eq("untouched", emu.decoders[4].routes.video, before)
+
+  -- Room off does not take a wall tile's source away either, since no selection
+  -- would give it back.
+  emu.decoders[4].routes.video, emu.decoders[4].routes.audio = 2, 2
+  Properties["Room Off Action"] = "Disconnect Source"
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2003", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(200)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2003", VIDEO = "False", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("its source stays", { emu.decoders[4].routes.video, emu.decoders[4].routes.audio }, { 2, 2 })
+  -- Its output can be turned off, and the next selection turns it back on.
+  Properties["Room Off Action"] = "Turn Off Decoder Output"
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2003", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("output off", emu.decoders[4].output, false)
+  setInput({ INPUT = "1001", OUTPUT = "2003", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+  T.eq("and back on with the next selection", emu.decoders[4].output, true)
+  T.eq("which still does not switch it", emu.decoders[4].routes.video, 2)
+end
+
+T.section("Programming output and mode changes count at once")
+do
+  Local.advance(3000)
+  ExecuteCommand("Decoder Output", { Decoder = "Decoder 2 - Kitchen", State = "Off" })
+  Local.advance(500)
+  T.eq("output off", emu.decoders[2].output, false)
+  setInput({ INPUT = "1000", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+  T.eq("the next selection turns it back on, before any poll", emu.decoders[2].output, true)
+
+  ExecuteCommand("Decoder Mode", { Decoder = "Decoder 1 - Living Room", Mode = "Video Wall" })
+  Local.advance(500)
+  local before = emu.decoders[1].routes.video
+  setInput({ INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+  T.eq("a decoder just put in video-wall mode is left alone", emu.decoders[1].routes.video, before)
+  ExecuteCommand("Decoder Mode", { Decoder = "Decoder 1 - Living Room", Mode = "Matrix" })
+  Local.advance(500)
+  setInput({ INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+  T.eq("and switched again once back in matrix mode", emu.decoders[1].routes.video, 2)
+end
+
+T.section("Unknown connections and other bindings")
+do
+  local before = #emu.log
+  setInput({ INPUT = "5000", OUTPUT = "2000", VIDEO = "True" })
+  ReceivedFromProxy(17, "SET_INPUT", { INPUT = "1000", OUTPUT = "2000", VIDEO = "True" })
+  Local.advance(500)
+  local switches = 0
+  for i = before + 1, #emu.log do
+    if emu.log[i]:find("SWITCH", 1, true) then
+      switches = switches + 1
+    end
+  end
+  T.eq("nothing routed", switches, 0)
+end
+
+T.section("Programming routes")
+do
+  Local.resetRecords()
+  ExecuteCommand("Route", { Decoder = "Decoder 1 - Living Room", Encoder = "Encoder 2 - Cable", Signal = "USB" })
+  Local.advance(500)
+  T.eq("usb breakaway", emu.decoders[1].routes.usb, 2)
+  ExecuteCommand("Route", { Decoder = "All Decoders", Encoder = "No Source", Signal = "Video" })
+  Local.advance(500)
+  T.eq("broadcast unroute 1", emu.decoders[1].routes.video, 0)
+  T.eq("broadcast unroute 2", emu.decoders[2].routes.video, 0)
+  T.contains("broadcast notified", ioc(), "-1>2000 V")
+  T.eq("decoder list", GetCommandParamList("Route", "Decoder"), {
+    "All Decoders",
+    "Decoder 1 - Living Room",
+    "Decoder 2 - Kitchen",
+    "Decoder 4 - RX4",
+  })
+  T.eq("encoder list", GetCommandParamList("Route", "Encoder"), {
+    "No Source",
+    "Encoder 1 - Apple TV",
+    "Encoder 2 - Cable",
+    "Encoder 3 - TX3",
+  })
+end
+
+T.section("Routing presets")
+do
+  ExecuteCommand(
+    "Route",
+    { Decoder = "Decoder 1 - Living Room", Encoder = "Encoder 2 - Cable", Signal = "Video and Audio" }
+  )
+  ExecuteCommand("Route", { Decoder = "Decoder 2 - Kitchen", Encoder = "Encoder 3 - TX3", Signal = "Video and Audio" })
+  Local.advance(500)
+  ExecuteCommand("Save Routing Preset", { Preset = "7" })
+  ExecuteCommand("Route", { Decoder = "All Decoders", Encoder = "Encoder 1 - Apple TV", Signal = "All Signals" })
+  Local.advance(500)
+  T.eq("changed", emu.decoders[1].routes.video, 1)
+  ExecuteCommand("Recall Routing Preset", { Preset = "7" })
+  Local.advance(500)
+  T.eq("recalled decoder 1", { emu.decoders[1].routes.video, emu.decoders[1].routes.audio }, { 2, 2 })
+  T.eq("recalled decoder 2", { emu.decoders[2].routes.video, emu.decoders[2].routes.audio }, { 3, 3 })
+end
+
+T.section("Programming endpoint settings")
+do
+  log:setLogMode("Print")
+  local _, _, output = T.capture(function()
+    ExecuteCommand("Decoder Resolution", { Decoder = "Decoder 2 - Kitchen", Resolution = "2160p60" })
+    ExecuteCommand("Decoder Mute", { Decoder = "Decoder 2 - Kitchen", State = "On" })
+    ExecuteCommand("Decoder On Screen ID", { Decoder = "Decoder 2 - Kitchen", State = "Off" })
+    ExecuteCommand("Encoder Audio Input", { Encoder = "Encoder 2 - Cable", Input = "Analog" })
+    ExecuteCommand("Copy EDID", { Encoder = "Encoder 2 - Cable", Decoder = "Decoder 2 - Kitchen" })
+    ExecuteCommand("Set Relay", { Endpoint = "Decoder 2 - Kitchen", Relay = "1", State = "Closed" })
+    ExecuteCommand("Set IO Output", { Endpoint = "Encoder 2 - Cable", IO = "2", Level = "High" })
+    ExecuteCommand("Set Controller GPIO", { GPIO = "1", Level = "High" })
+    ExecuteCommand("Apply Video Wall Preset", { Wall = "1", Preset = "2" })
+    ExecuteCommand("Identify Endpoint", { Endpoint = "Decoder 2 - Kitchen" })
+    Local.advance(1000)
+  end)
+  log:setLogMode("")
+  T.excludes("the controller refuses none of them", output, "failed")
+  T.eq("the resolution is set", emu.decoders[2].resolution, 8)
+  T.eq("the output is muted", emu.decoders[2].mute, true)
+  T.eq("the audio input is selected", emu.encoders[2].audioInput, "ANA")
+  local sent = table.concat(emu.log, "|")
+  T.contains("the EDID is copied from the decoder to the encoder", sent, "TOV SET ENC 002 EDID COPY 002")
+  T.contains("and the controller's own GPIO is driven", sent, "TOV SET GPIO 01 LEVEL High")
+end
+
+T.section("Polled changes made elsewhere reach the proxy")
+do
+  Local.resetRecords()
+  emu.decoders[1].routes.video = 3
+  Local.advance(11000)
+  T.contains("web GUI change reported", ioc(), "1002>2000 V")
+  T.eq("source reported follows", Local.source(1), "3")
+end
+
+T.section("A From column that reads 000 for a decoder with a source")
+do
+  -- A controller printed 000 there for one decoder in every status block, and an
+  -- encoder for video and audio in its detail block. Which of the two its
+  -- display follows is not known: this is what the driver makes of them.
+  emu.decoders[2].routes.video, emu.decoders[2].routes.audio = 1, 1
+  emu.decoders[2].from = 0
+  Local.resetRecords()
+  ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
+  Local.advance(2000)
+  T.eq("the status block is what the video source is read from", Local.source(2), "0")
+  T.contains("so the proxy is told there is no video input", ioc(), "-1>2001 V")
+  T.contains("and the detail block what the audio source is", ioc(), "1000>2001 A")
+  local _, _, report = T.capture(function()
+    ExecuteCommand("Print Endpoint Report", {})
+  end)
+  T.contains("the report shows both", report:match("Decoder 2 [^\n]*"), "video from 0, audio from 1")
+  emu.decoders[2].from = nil
+  Local.advance(11000)
+  T.eq("without it the route is read again", Local.source(2), "1")
+end
+
+T.section("A name that ends like the detail block's title")
+do
+  -- The block is headed "X4UH-CB Decoder Info", and a name is free text.
+  emu.decoders[4].routes.audio = 1
+  ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
+  Local.advance(2000)
+  emu.decoders[4].name = "Lobby Info"
+  emu.encoders[3].name = "Kiosk Info"
+  emu.decoders[4].routes.audio = 3
+  ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
+  Local.advance(2000)
+  local _, _, report = T.capture(function()
+    ExecuteCommand("Print Endpoint Report", {})
+  end)
+  T.contains("a decoder's is read", report, "Decoder 4 - Lobby Info")
+  T.contains("an encoder's is read", report, "Encoder 3 - Kiosk Info")
+  T.contains("with the rest of its detail", report:match("Lobby Info[^\n]*"), "audio from 3")
+end
+
+T.section("A selection after a driver reload turns the output back on")
+do
+  Properties["Room Off Action"] = "Turn Off Decoder Output"
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("room off turned the output off", emu.decoders[2].output, false)
+  -- A reload is a fresh Lua state over the same persistent storage; it has to
+  -- learn from the controller that the output is off.
+  OnDriverDestroyed()
+  Local.clearTimers()
+  T.unload("^lib%.", "^tovi%.", "^constants$")
+  ShimUpdateDriver()
+  h.net.restore()
+  -- The room selects before the driver has even connected, let alone read
+  -- that decoder's detail.
+  h = Fixtures.boot({ emu = emu, connect = false })
+  Local.advance(200)
+  setInput({ INPUT = "1001", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(2000)
+  T.eq("the selection is made", emu.decoders[2].routes.video, 2)
+  T.eq("and the screen is not left dark", emu.decoders[2].output, true)
+end
+
+T.finish()

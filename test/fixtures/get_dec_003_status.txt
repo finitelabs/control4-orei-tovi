@@ -1,0 +1,20 @@
+================================================================
+              X4UH-CB Decoder Info
+              FW Version: 1.10.03
+
+ID    Type            Net    HPD   Ver      Mode   Res   Rotate  Name
+003   X4UH-KVM-ERX    On     On    1.10.02  MX     00    0       RX3-IN0058
+    >>Fix    Vid /Aud /IR  /Ser /USB /CEC   MCast Video Mute
+             000 /000 /000 /000 /000 /000   On    On    Off
+    >>Sel    Vid /Aud /IR  /Ser /USB /CEC 
+             001 /001 /001 /001 /001 /001 
+    >>SAC    OSP   SGEn/Br/Bit
+      ARC    4     Off /9 /8n1
+    >>Pin    IOVOL/IODIR/IODAT IRVOL RLY   PHY
+      (1)    12    Out   0     12    Open  Copper
+      (2)    12    Out   0           Open
+    >>IM     MAC
+      Static 6C:DF:FB:09:80:B5
+    >>IP               GW               SM
+      169.254.020.003  169.254.001.001  255.255.000.000
+================================================================

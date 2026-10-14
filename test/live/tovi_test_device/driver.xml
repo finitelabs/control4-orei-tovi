@@ -1,0 +1,85 @@
+<devicedata>
+  <name>ToVi Test Device</name>
+  <version>1</version>
+  <manufacturer>Finite Labs</manufacturer>
+  <model>ToVi Pass-Through Probe</model>
+  <creator>Derek Miller</creator>
+  <control>lua_gen</control>
+  <driver>DriverWorks</driver>
+  <copyright>Copyright 2026 Finite Labs, LLC. All rights reserved.</copyright>
+  <created>10/02/2026 12:00:00 PM</created>
+  <modified>10/02/2026 12:00:00 PM</modified>
+  <combo>true</combo>
+  <minimum_os_version>3.3.0</minimum_os_version>
+  <composer_categories>
+    <category>Others</category>
+  </composer_categories>
+  <!--
+    Test-only device for exercising the ToVi driver's IR_OUT and RS_232 provider
+    bindings on a live controller through the standard Director calls:
+    C4:SendIR / SendIRStart / SendIRStop with codes from the
+    irsection below, and C4:SendToSerial with the serial settings declared here.
+    Not shipped.
+  -->
+  <config>
+    <script file="driver.lua"/>
+    <serialsettings>9600 8 none 1 none 232</serialsettings>
+    <actions>
+      <action>
+        <name>Pulse Power</name>
+        <command>PulsePower</command>
+      </action>
+      <action>
+        <name>Hold Volume Up 1s</name>
+        <command>HoldVolumeUp</command>
+      </action>
+      <action>
+        <name>Pulse Toggle Code 3x</name>
+        <command>PulseToggle</command>
+      </action>
+      <action>
+        <name>Send Serial</name>
+        <command>SendSerial</command>
+      </action>
+    </actions>
+    <irsection>
+      <ircodes>
+        <ircode verified="False" controlrating="0"><id>1</id><name>POWER</name><transmit>PULSE</transmit><repeatcount>1</repeatcount><delayafter>0</delayafter><pattern>0000 006C 0022 0002 015B 00AD 0016 0041 0016 0016 0016 0041 0016 0016 0016 0016 0016 0041 0016 0041 0016 0041 0016 0041 0016 0041 0016 0041 0016 0016 0016 0016 0016 0016 0016 0016 0016 0041 0016 0016 0016 0016 0016 0041 0016 0041 0016 0016 0016 0041 0016 0016 0016 0016 0016 0016 0016 0041 0016 0041 0016 0041 0016 0041 0016 0041 0016 0041 0016 0041 0016 0575 015B 0057 0016 0E6C</pattern><altpattern/></ircode>
+        <ircode verified="False" controlrating="0"><id>2</id><name>VOLUME UP</name><transmit>PULSE</transmit><repeatcount>2</repeatcount><delayafter>40</delayafter><pattern>0000 006D 0000 0022 0157 00AC 0015 0016 0015 0040 0015 0016 0015 0016 0015 0016 0015 0016 0015 0016 0015 0016 0015 0040 0015 0016 0015 0040 0015 0040 0015 0040 0015 0040 0015 0040 0015 0016 0015 0016 0015 0040 0015 0016 0015 0016 0015 0016 0015 0016 0015 0016 0015 0016 0015 0040 0015 0016 0015 0040 0015 0040 0015 0040 0015 0040 0015 0040 0015 0040 0015 05EF</pattern><altpattern/></ircode>
+        <ircode verified="False" controlrating="0"><id>3</id><name>TOGGLE</name><transmit>PULSE</transmit><repeatcount>1</repeatcount><delayafter>0</delayafter><pattern>0000 0073 0000 000B 0040 0020 0020 0020 0020 0040 0020 0020 0020 0020 0020 0020 0020 0020 0020 0020 0020 0020 0040 0020 0020 0CA6</pattern><altpattern>0000 0073 0000 000B 0040 0020 0020 0040 0020 0020 0020 0020 0020 0020 0020 0020 0020 0020 0020 0020 0020 0020 0040 0020 0020 0CA6</altpattern></ircode>
+      </ircodes>
+    </irsection>
+  </config>
+  <connections>
+    <connection>
+      <id>1</id>
+      <facing>6</facing>
+      <connectionname>IR</connectionname>
+      <type>1</type>
+      <consumer>True</consumer>
+      <audiosource>False</audiosource>
+      <videosource>False</videosource>
+      <linelevel>True</linelevel>
+      <classes>
+        <class>
+          <classname>IR_OUT</classname>
+        </class>
+      </classes>
+    </connection>
+    <connection>
+      <id>2</id>
+      <facing>6</facing>
+      <connectionname>Serial</connectionname>
+      <type>1</type>
+      <consumer>True</consumer>
+      <audiosource>False</audiosource>
+      <videosource>False</videosource>
+      <linelevel>True</linelevel>
+      <classes>
+        <class>
+          <classname>RS_232</classname>
+        </class>
+      </classes>
+    </connection>
+  </connections>
+</devicedata>
