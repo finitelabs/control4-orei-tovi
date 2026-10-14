@@ -52,14 +52,6 @@ hardware. Nothing here ships or runs in CI.
   `docs/hardware-validation.md` was captured. `python3 -I test/live/tovi_probe.py --help`
   lists the steps. Disconnect the driver first (clear its **IP Address**): it
   shares the controller's one command line.
-- `tovi-probe.ps1` is a PowerShell version for a field tester on Windows, with
-  nothing to install. Its safe stage
-  (`powershell -ExecutionPolicy Bypass -File .\tovi-probe.ps1 -Address <controller-ip>`)
-  reads the greeting, status blocks, an error, `HELP`, and what `EXITGUEST` does
-  at a normal prompt. Its guest stage (`-Stage guest -Decoder N`) enters guest
-  mode on decoder N, sends `-Query` (hex bytes) to the device, opens a second
-  connection, and leaves with `EXITGUEST`. It writes a `.log` file next to itself
-  to send back.
 - `tovi_test_device/` is a minimal device driver that consumes IR (`IR_OUT`) and
   serial (`RS_232`) through the standard Director calls any device driver uses.
   Package it with

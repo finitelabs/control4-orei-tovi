@@ -12,8 +12,8 @@ Start here:
   the vendor's API reference, and what is still unchecked on hardware.
 - `CONTRIBUTING.md`: the template layout, the files the template manages, the
   build and the tests.
-- `test/live/README.md`: the controller emulator, the Telnet probes, and the
-  test device driver for a live Control4 controller.
+- `test/live/README.md`: the controller emulator, the Telnet probe, and the test
+  device driver for a live Control4 controller.
 
 ## Rules
 
