@@ -1631,8 +1631,17 @@ function EC.Send_Serial(tParams)
     return
   end
   local text = Select(tParams, "Data") or ""
-  local bytes = Select(tParams, "Format") == "Hex" and Protocol.fromHex(text) or Protocol.unescape(text)
-  if not bytes or bytes == "" then
+  local bytes
+  if Select(tParams, "Format") == "Hex" then
+    bytes = Protocol.fromHex(text)
+    if not bytes then
+      log:warn("Send Serial: '%s' is not hex", text)
+      return
+    end
+  else
+    bytes = Protocol.unescape(text)
+  end
+  if bytes == "" then
     log:warn("Send Serial: nothing to send from '%s'", text)
     return
   end

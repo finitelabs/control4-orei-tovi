@@ -1,12 +1,13 @@
 -- Pins the controller connection: configuration states, reconnect with backoff,
--- an unresponsive controller, Telnet echo and banner variations, a controller
--- that hangs up on EXITGUEST at a normal prompt (so it must never reach one),
--- one that answers commands but not a bare CR (with a slow status, and with
--- another client on its command line), a slow one, a command line that
+-- an unresponsive controller, Telnet echo and banner variations, a greeting that
+-- is only a prompt, a reply with and without an empty line before the prompt, a
+-- controller that hangs up on EXITGUEST at a normal prompt (so it must never
+-- reach one), one that answers commands but not a bare CR (with a slow status,
+-- and with another client on its command line), a slow one, a command line that
 -- something left in guest mode (wherever guest mode looks for EXITGUEST, and
--- when it cannot be left at all), one that prompts but executes nothing,
--- serial control through the controller's rear RS-232 port, and the operator
--- actions.
+-- when it cannot be left at all), guest mode that stays with the client that
+-- asked for it, a command line that prompts but executes nothing, serial
+-- control through the controller's rear RS-232 port, and the operator actions.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_connection.lua)
 
@@ -165,6 +166,56 @@ do
   h.emu.blankPrefix = ""
 end
 
+T.section("A greeting that is only a prompt")
+do
+  -- All the API reference has a connection start with.
+  h.emu.banner = "prompt"
+  h.emu.decoders[1].routes.video = 2
+  local before = exitsSent(h.net)
+  local output = logged(function()
+    reconnect()
+    Local.advance(2000)
+  end)
+  T.eq("connected", Properties["Driver Status"], "Connected")
+  T.eq("having opened with a bare CR", h.net.current().written[1], "\r")
+  T.excludes("on the CR's prompt, not the status request", output, "carriage return")
+  T.eq("commands are executed", Variables["Decoder 1 Source"], "2")
+  T.eq("without EXITGUEST", exitsSent(h.net), before)
+  h.emu.banner = true
+end
+
+T.section("An empty line between a reply and the prompt, or none")
+do
+  -- The API reference's examples have the empty line; the one session it gives
+  -- as captured from a controller has the prompt on the next line.
+  for _, blank in ipairs({ true, false }) do
+    local case = blank and "an empty line" or "no empty line"
+    h.emu.blankBeforePrompt = blank
+    h.emu.decoders[1].routes.video = 1
+    reconnect()
+    Local.advance(2000)
+    T.eq(case .. ": connected", Properties["Driver Status"], "Connected")
+    T.eq(case .. ": the status is read", Variables["Decoder 1 Source"], "1")
+    ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+    Local.advance(500)
+    T.eq(case .. ": a success is taken for one", Variables["Decoder 1 Source"], "2")
+    local _, _, output = T.capture(function()
+      ExecuteCommand("Send Raw Command", { Command = "TOV SET DEC 001 OUTPUT MUTE OFF" })
+      ExecuteCommand("Send Raw Command", { Command = "TOV GET DEC 999 STATUS" })
+      Local.advance(500)
+    end)
+    T.contains(case .. ": a reply is printed", output, "[SUCCESS]Set decoder 001 output mute off.")
+    T.contains(
+      case .. ": and an error is its own command's",
+      output,
+      "TOV GET DEC 999 STATUS -> [ERROR] Decoder 999 does not exist."
+    )
+    Local.advance(60 * 1000)
+    T.falsy(case .. ": on the one connection", Local.fired("Controller Disconnected"))
+  end
+  h.emu.blankBeforePrompt = true
+end
+
 T.section("A controller that answers commands but not a bare CR")
 do
   -- Not seen on an X4UH-CB either way.
@@ -223,8 +274,8 @@ do
   -- guest mode still greets a new connection with a prompt. The API reference
   -- does not say where guest mode looks for EXITGUEST, so each way has to work.
   local atPrompt = exitsAtPrompt(h.emu)
-  local function leave(case, wait)
-    h.emu.console.guest = { kind = "DEC", id = 1 }
+  local function leave(case, wait, typed)
+    h.emu.console.guest = { kind = "DEC", id = 1, line = typed }
     h.emu.decoders[1].routes.video = 1
     local before = exitsSent(h.net)
     reconnect()
@@ -248,8 +299,7 @@ do
   for _, exitMatch in ipairs({ "anywhere", "write", "line" }) do
     h.emu.exitMatch = exitMatch
     -- A half-typed line some earlier client left behind.
-    h.emu.guestLine = exitMatch == "line" and "xb 01 9" or nil
-    leave(exitMatch, 9000)
+    leave(exitMatch, 9000, exitMatch == "line" and "xb 01 9" or nil)
   end
   h.emu.exitMatch = "anywhere"
   -- On a controller that prints no prompt for the CR that follows.
@@ -287,6 +337,38 @@ do
   T.eq("and carries on", Variables["Decoder 1 Source"], "1")
   T.falsy("without dropping the connection", Local.fired("Controller Disconnected"))
   T.eq("or sending EXITGUEST to a normal prompt", exitsAtPrompt(h.emu), atPrompt)
+end
+
+T.section("Guest mode that belongs to the client that asked for it")
+do
+  -- What the API reference describes. Another client's guest mode is then its
+  -- own affair: the command line goes on executing for everyone else.
+  h.emu.guestScope = "session"
+  local other = h.net.connect()
+  Local.advance(100)
+  local sends = #h.emu.serialSends
+  other:Write("TOV SET DEC 001 GUEST\r")
+  other:Write("PWR ON\r")
+  T.truthy("the other client is in guest mode", other.guest)
+  T.falsy("and the command line is not", h.emu.console.guest)
+  local before = exitsSent(h.net)
+  Local.resetRecords()
+  h.emu.decoders[1].routes.video = 2
+  Local.advance(60 * 1000)
+  T.eq("the driver's commands are executed all along", Variables["Decoder 1 Source"], "2")
+  T.falsy("on the same connection", Local.fired("Controller Disconnected"))
+  T.eq("only what the other client typed went out of the port", {
+    #h.emu.serialSends - sends,
+    h.emu.serialSends[#h.emu.serialSends].data,
+  }, { 1, "PWR ON\r" })
+  h.emu.decoders[1].routes.video = 1
+  reconnect()
+  Local.advance(2000)
+  T.eq("a new connection finds a working command line", Properties["Driver Status"], "Connected")
+  T.eq("which executes", Variables["Decoder 1 Source"], "1")
+  T.eq("and EXITGUEST is never sent", exitsSent(h.net), before)
+  other:Close()
+  h.emu.guestScope = "line"
 end
 
 T.section("A slow controller")
@@ -406,6 +488,7 @@ do
   local before = #h.emu.log
   ExecuteCommand("Send Raw Command", { Command = "TOV SET RESET ALL" })
   ExecuteCommand("Send Raw Command", { Command = "TOV SET NETWORK TELNET OFF" })
+  ExecuteCommand("Send Raw Command", { Command = "TOV SET REBOOT NOW" })
   Local.advance(500)
   T.eq("dangerous commands refused", #h.emu.log, before)
   local ok, _, output = T.capture(function()

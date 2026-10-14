@@ -7,13 +7,18 @@
 --   * serial arrives as SEND with base64 data and goes out as SENDGUEST HEX on the
 --     driver's one connection; the bound driver's <serialsettings> configure the
 --     port; the driver never puts the controller in guest mode, where it would
---     execute nothing, and takes it back out if another client does.
+--     execute nothing, and takes it back out if another client does;
+--   * what a controller refuses is logged and costs nothing else: an RS-232 route
+--     to a decoder whose port a bound driver has configured, and SENDGUEST on
+--     firmware that does not know it;
+--   * Send Serial sends nothing when its hex is not hex.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_passthrough.lua)
 
 local T = require("testlib")
 local Fixtures = require("tovi_fixtures")
 local Local = Fixtures.Local
+local log = require("lib.logging")
 
 local h = Fixtures.boot({
   emulator = { encoders = { [1] = {} }, decoders = { [1] = { source = 1 }, [2] = { online = false } } },
@@ -29,6 +34,14 @@ local function connections()
     end
   end
   return open
+end
+
+--- Runs fn with logging on and returns what it printed.
+local function logged(fn)
+  log:setLogMode("Print")
+  local _, _, output = T.capture(fn)
+  log:setLogMode("")
+  return output
 end
 
 local POWER = "0000 006D 0000 0022 0157 00AC 0015 0016 0015 05EF"
@@ -250,7 +263,8 @@ do
   C4:Bind(C4:GetDeviceID(), decoderSerial, 900, 1, "RS_232")
   OnBindingChanged(decoderSerial, "RS_232", true, 900, 1)
   Local.advance(200)
-  T.eq("port configured", emu.guestConfig["DEC:1"], { baud = 9600, bits = "8n1" })
+  -- Baud index 5 is 9600.
+  T.eq("port configured", emu.decoders[1].guest, { enabled = true, baudIndex = 5, bits = "8n1" })
 end
 
 T.section("Serial stays on the one connection, in command mode")
@@ -300,6 +314,59 @@ do
   T.eq("and the driver opened no connection of its own", #h.net.clients, opened + 1)
 end
 
+T.section("An RS-232 route to a decoder whose port is configured")
+do
+  -- A real controller refused it once the port was set GUEST ON, which is how
+  -- the bound driver's settings reach the port.
+  Properties["RS-232 Follows Video"] = "Yes"
+  local serialFrom = emu.decoders[1].routes.serial
+  local output = logged(function()
+    ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1002", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+    Local.advance(1000)
+  end)
+  Properties["RS-232 Follows Video"] = "No"
+  T.contains(
+    "the refusal is logged in the controller's words",
+    output,
+    "'TOV SET DEC 001 SWITCH 003 RS232' failed: Decoder 001 can not change source in guest mode."
+  )
+  T.eq("the RS-232 route stays where it was", emu.decoders[1].routes.serial, serialFrom)
+  T.eq("video and audio are switched all the same", { emu.decoders[1].routes.video, emu.decoders[1].routes.audio }, {
+    3,
+    3,
+  })
+  T.eq("and reported", Variables["Decoder 1 Source"], "3")
+  T.eq("on a connection that stays up", { connections(), Local.fired("Controller Disconnected") }, { 1, false })
+end
+
+T.section("Firmware that does not know SENDGUEST")
+do
+  -- A real controller on firmware older than 1.10.03.
+  emu.sendGuest = "reject"
+  local sends = #emu.serialSends
+  local output = logged(function()
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR ON\r") })
+    ExecuteCommand("Send Serial", { Endpoint = "Decoder 1 - RX1", Format = "Text", Data = "PWR\\r" })
+    Local.advance(1000)
+  end)
+  emu.sendGuest = "accept"
+  T.contains(
+    "a bound driver's send fails in the controller's words",
+    output,
+    'RS-232: serial send failed: DEC unknow param. Type "HELP" for more reference.'
+  )
+  T.contains(
+    "and so does a programming send",
+    output,
+    "'TOV SET DEC 001 SENDGUEST HEX 50 57 52 0D' failed: DEC unknow param."
+  )
+  T.eq("nothing goes out of the port", #emu.serialSends, sends)
+  T.eq("on a connection that stays up", { connections(), Local.fired("Controller Disconnected") }, { 1, false })
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR ON\r") })
+  Local.advance(200)
+  T.eq("a send the controller accepts still goes out", emu.serialSends[#emu.serialSends].data, "PWR ON\r")
+end
+
 T.section("Unbinding")
 do
   C4:Unbind(900, 1)
@@ -324,6 +391,24 @@ do
   T.eq("serial hex", emu.serialSends[2].data, "\2A\3")
   T.eq("cec standby", emu.cecSends[1].bytes, "40 36")
   T.eq("cec raw", emu.cecSends[2].bytes, "4F 82 10 00")
+end
+
+T.section("Send Serial with hex that is not hex")
+do
+  emu.serialSends = {}
+  local from = #emu.log
+  local output = logged(function()
+    ExecuteCommand("Send Serial", { Endpoint = "Encoder 1 - TX1", Format = "Hex", Data = "4G" })
+    ExecuteCommand("Send Serial", { Endpoint = "Encoder 1 - TX1", Format = "Hex", Data = "123" })
+    ExecuteCommand("Send Serial", { Endpoint = "Encoder 1 - TX1", Format = "Hex", Data = "" })
+    Local.advance(1000)
+  end)
+  T.eq("the characters typed are not sent as bytes", emu.serialSends, {})
+  T.excludes("nothing is sent at all", table.concat(emu.log, "|", from + 1), "SENDGUEST")
+  T.contains("and the log says why", output, "Send Serial: '4G' is not hex")
+  ExecuteCommand("Send Serial", { Endpoint = "Encoder 1 - TX1", Format = "Text", Data = "4G" })
+  Local.advance(1000)
+  T.eq("the same characters as text are", emu.serialSends[1].data, "4G")
 end
 
 T.finish()

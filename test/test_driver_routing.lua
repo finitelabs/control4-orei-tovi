@@ -10,13 +10,17 @@
 --     acts on every leg the proxy disconnects, turns the decoder output off, and
 --     the next selection turns it back on, even one that arrives while the off is
 --     still in flight, or after a driver reload;
---   * decoders in video-wall mode are left alone.
+--   * decoders in video-wall mode are left alone;
+--   * the programming commands for endpoint settings are ones the controller
+--     accepts;
+--   * an endpoint's detail is read whatever its name is.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_routing.lua)
 
 local T = require("testlib")
 local Fixtures = require("tovi_fixtures")
 local Local = Fixtures.Local
+local log = require("lib.logging")
 
 local h = Fixtures.boot({
   emulator = {
@@ -356,6 +360,32 @@ do
   T.eq("recalled decoder 2", { emu.decoders[2].routes.video, emu.decoders[2].routes.audio }, { 3, 3 })
 end
 
+T.section("Programming endpoint settings")
+do
+  log:setLogMode("Print")
+  local _, _, output = T.capture(function()
+    ExecuteCommand("Decoder Resolution", { Decoder = "Decoder 2 - Kitchen", Resolution = "2160p60" })
+    ExecuteCommand("Decoder Mute", { Decoder = "Decoder 2 - Kitchen", State = "On" })
+    ExecuteCommand("Decoder On Screen ID", { Decoder = "Decoder 2 - Kitchen", State = "Off" })
+    ExecuteCommand("Encoder Audio Input", { Encoder = "Encoder 2 - Cable", Input = "Analog" })
+    ExecuteCommand("Copy EDID", { Encoder = "Encoder 2 - Cable", Decoder = "Decoder 2 - Kitchen" })
+    ExecuteCommand("Set Relay", { Endpoint = "Decoder 2 - Kitchen", Relay = "1", State = "Closed" })
+    ExecuteCommand("Set IO Output", { Endpoint = "Encoder 2 - Cable", IO = "2", Level = "High" })
+    ExecuteCommand("Set Controller GPIO", { GPIO = "1", Level = "High" })
+    ExecuteCommand("Apply Video Wall Preset", { Wall = "1", Preset = "2" })
+    ExecuteCommand("Identify Endpoint", { Endpoint = "Decoder 2 - Kitchen" })
+    Local.advance(1000)
+  end)
+  log:setLogMode("")
+  T.excludes("the controller refuses none of them", output, "failed")
+  T.eq("the resolution is set", emu.decoders[2].resolution, 8)
+  T.eq("the output is muted", emu.decoders[2].mute, true)
+  T.eq("the audio input is selected", emu.encoders[2].audioInput, "ANA")
+  local sent = table.concat(emu.log, "|")
+  T.contains("the EDID is copied from the decoder to the encoder", sent, "TOV SET ENC 002 EDID COPY 002")
+  T.contains("and the controller's own GPIO is driven", sent, "TOV SET GPIO 01 LEVEL High")
+end
+
 T.section("Polled changes made elsewhere reach the proxy")
 do
   Local.resetRecords()
@@ -363,6 +393,25 @@ do
   Local.advance(11000)
   T.contains("web GUI change reported", ioc(), "1002>2000 V")
   T.eq("source variable follows", Variables["Decoder 1 Source"], "3")
+end
+
+T.section("A name that ends like the detail block's title")
+do
+  -- The block is headed "X4UH-CB Decoder Info", and a name is free text.
+  emu.decoders[4].routes.audio = 1
+  ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
+  Local.advance(2000)
+  emu.decoders[4].name = "Lobby Info"
+  emu.encoders[3].name = "Kiosk Info"
+  emu.decoders[4].routes.audio = 3
+  ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
+  Local.advance(2000)
+  local _, _, report = T.capture(function()
+    ExecuteCommand("Print Endpoint Report", {})
+  end)
+  T.contains("a decoder's is read", report, "Decoder 4 - Lobby Info")
+  T.contains("an encoder's is read", report, "Encoder 3 - Kiosk Info")
+  T.contains("with the rest of its detail", report:match("Lobby Info[^\n]*"), "audio from 3")
 end
 
 T.section("A selection after a driver reload turns the output back on")

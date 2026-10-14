@@ -2,29 +2,50 @@
 -- client wired to it.
 --
 -- The emulator answers the TOV command line the way the FW 1.10.03 API reference
--- documents it: CR-terminated commands, [SUCCESS]/[ERROR] lines, status blocks
--- with the firmware's column padding, a prompt with no newline after it, silent
--- GUEST entry, and the RESET confirmation question. It keeps routing and health
--- state, so a route the driver makes shows up in the next TOV GET STATUS.
+-- documents it: CR-terminated commands, [SUCCESS]/[ERROR] lines with an empty
+-- line after them, status blocks with the firmware's column padding, a prompt
+-- with no newline after it, silent GUEST entry, and the RESET confirmation
+-- questions. It keeps routing, health and the settings the status blocks print,
+-- so what the driver sets shows up in the next status query.
 --
 -- It has ONE command line however many clients connect: every client's input
 -- feeds the same parser, every client sees all of its output, and guest mode
 -- belongs to the command line, not to the client that asked for it. While it
 -- lasts, whatever any client sends goes out of the endpoint's RS-232 port, and
 -- closing a connection does not end it; only EXITGUEST does. That is the model
--- that reproduces a log from a real X4UH-CB line for line. The API reference does
--- not describe it, so what the model has to guess is an option: where guest mode
--- looks for EXITGUEST (`exitMatch`), what the firmware does with EXITGUEST at a
--- normal prompt (`exitAtPrompt`, where "close" is what a real one did to a driver
--- that sent it on connect: hang up) and in guest mode (`exitInGuest`), whether a
--- bare CR earns a prompt (`answerBlank`) and what is printed in front of it
--- (`blankPrefix`), whether it executes anything at all (`executes`), and how long
--- it takes to answer (`answerDelayMs`, `statusDelayMs`).
+-- that reproduces a log from a real X4UH-CB line for line. The API reference
+-- instead gives guest mode to the session that asked for it, and
+-- `guestScope = "session"` does that: only that client's input goes to the port,
+-- the other clients keep the command line, and guest mode also ends when that
+-- client disconnects.
+--
+-- Two more things come from real controllers and not from the reference. One
+-- refused TOV SET DEC n SWITCH m RS232 for a decoder whose port was set GUEST ON,
+-- which is modelled. One on firmware older than 1.10.03 did not know SENDGUEST,
+-- which is `sendGuest = "reject"`.
+--
+-- The reference shows nothing printed on connect, only that commands are entered
+-- at the prompt, so the welcome line sent in front of the first prompt is a
+-- guess. `banner = "prompt"` sends the prompt alone and `banner = false` nothing
+-- at all.
+--
+-- What else the model has to guess is an option too: whether an empty line
+-- separates a one-line reply from the prompt, as the reference's examples show
+-- it (`blankBeforePrompt`), where guest mode looks for EXITGUEST (`exitMatch`),
+-- what the firmware does with EXITGUEST at a normal prompt (`exitAtPrompt`,
+-- where "close" is what a real one did to a driver that sent it on connect: hang
+-- up) and in guest mode (`exitInGuest`), whether a bare CR earns a prompt
+-- (`answerBlank`) and what is printed in front of it (`blankPrefix`), whether it
+-- executes anything at all (`executes`), and how long it takes to answer
+-- (`answerDelayMs`, `statusDelayMs`).
 --
 -- test/emulator/tovi_emulator.py serves the same command line over real Telnet
--- for testing against a live Control4 controller. Its --exit-closes and
--- --no-cr-prompt flags are `exitAtPrompt = "close"` and `answerBlank = false`;
--- every other option is at its default there.
+-- for testing against a live Control4 controller. Its flags are options here:
+-- --exit-closes is `exitAtPrompt = "close"`, --no-cr-prompt `answerBlank = false`,
+-- --no-blank-line `blankBeforePrompt = false`, --no-sendguest
+-- `sendGuest = "reject"`, --guest-per-session `guestScope = "session"`, and
+-- --banner welcome|prompt|none `banner = true | "prompt" | false`. Every other
+-- option is at its default there.
 
 local Local = require("c4_local")
 
@@ -34,7 +55,38 @@ local PROMPT = "X4UH-CB> "
 local RULE = string.rep("=", 64)
 local SIGNAL_FIELDS = { VIDEO = "video", AUDIO = "audio", IR = "ir", RS232 = "serial", USB = "usb", CEC = "cec" }
 local SIGNAL_WORDS = { VIDEO = "video", AUDIO = "audio", IR = "ir", RS232 = "serial", USB = "usb", CEC = "cec" }
-local BAUD_RATES = { 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200 }
+local HELP = table.concat({
+  "/*Help And Status Commands*/",
+  "?/HELP: Print help information.",
+  "TOV GET STATUS: Get all status.",
+}, "\r\n")
+local RESET_SCOPES = {
+  ["TOV SET RESET"] = "system",
+  ["TOV SET RESET NETWORK"] = "network config",
+  ["TOV SET RESET ALL"] = "system and network",
+}
+local GET_OBJECTS = { STATUS = true, ENC = true, DEC = true, WALL = true, SEARCH = true, GPIO = true }
+
+-- The reference shows each of these replies for one value only, so the wording
+-- for the others is a guess: the resolution names after Bypass come from its
+-- parameter list, and "Show", "close", "ANA", "In" and level 1 from its keywords.
+local RESOLUTIONS = {
+  "Bypass",
+  "1080p50",
+  "1080p60",
+  "720p50",
+  "720p60",
+  "2160p24",
+  "2160p30",
+  "2160p50",
+  "2160p60",
+  "1280x1024",
+  "1360x768",
+  "1440x900",
+  "1680x1050",
+  "1920x1200",
+}
+local GPIO_LEVELS = { LOW = 0, HIGH = 1 }
 
 --- Pads every IPv4 octet to three digits, as the controller prints them.
 local function padIp(ip)
@@ -47,6 +99,18 @@ local function onOff(value)
   return value and "On" or "Off"
 end
 
+--- The error for a word a command family does not know.
+local function unknown(family)
+  return string.format('[ERROR]%s unknow param. Type "HELP" for more reference.', family)
+end
+
+--- The SGEn/Br/Bit column of a detail block. The reference prints it only as
+--- "Off /9 /8n1"; the spacing after "On" is a guess.
+local function guestColumn(endpoint)
+  local guest = endpoint.guest
+  return string.format("%s /%d /%s", onOff(guest.enabled), guest.baudIndex, guest.bits)
+end
+
 --------------------------------------------------------------------------------
 -- Emulator
 --------------------------------------------------------------------------------
@@ -55,14 +119,18 @@ local Emulator = {}
 Emulator.__index = Emulator
 
 --- Creates an emulator.
---- @param opts table|nil { encoders = { [id] = {...} }, decoders = { [id] = {...} }, banner = bool, echo = bool,
+--- @param opts table|nil { encoders = { [id] = {...} }, decoders = { [id] = {...} },
+---   banner = true | "prompt" | false, echo = bool, blankBeforePrompt = bool,
+---   sendGuest = "accept" | "reject", guestScope = "line" | "session",
 ---   exitMatch = "anywhere" | "write" | "line" | "never",
 ---   exitAtPrompt = "success" | "error" | "silent" | "close", exitInGuest = "success" | "close" | "refuse",
 ---   answerBlank = bool, blankPrefix = string, executes = bool, answerDelayMs = integer, statusDelayMs = integer }
 function Fixtures.emulator(opts)
   opts = opts or {}
   local emu = setmetatable({}, Emulator)
-  emu.banner = opts.banner ~= false
+  -- What a new connection is sent: the welcome line and a prompt, the prompt
+  -- alone ("prompt"), or nothing (false).
+  emu.banner = opts.banner == nil or opts.banner
   emu.echo = opts.echo == true
   emu.firmware = "1.10.03(L)"
   emu.encoders = {}
@@ -71,12 +139,17 @@ function Fixtures.emulator(opts)
   emu.irSends = {}
   emu.serialSends = {}
   emu.cecSends = {}
-  emu.guestConfig = {}
   emu.unresponsive = false
   -- The one command line: its unparsed input, its state, and who hears its output.
   emu.input = ""
   emu.console = {}
   emu.listeners = {}
+  -- False for the prompt on the line straight after a one-line reply.
+  emu.blankBeforePrompt = opts.blankBeforePrompt ~= false
+  -- "reject" for firmware that does not know SENDGUEST.
+  emu.sendGuest = opts.sendGuest or "accept"
+  -- Whose guest mode is: the command line's, or the client's that asked for it.
+  emu.guestScope = opts.guestScope or "line"
   -- Where guest mode looks for EXITGUEST: anywhere in what it receives, only at
   -- the start of a write, only as a whole CR-terminated line, or never.
   emu.exitMatch = opts.exitMatch or "anywhere"
@@ -107,6 +180,7 @@ function Fixtures.emulator(opts)
       ip = string.format("169.254.10.%d", id),
       mac = string.format("6C:DF:FB:00:10:%02X", id),
       audioInput = "HDMI",
+      guest = { enabled = false, baudIndex = 9, bits = "8n1" },
     }
   end
   for id, d in pairs(opts.decoders or { [1] = {}, [2] = {} }) do
@@ -124,6 +198,7 @@ function Fixtures.emulator(opts)
       output = true,
       mute = false,
       routes = { video = source, audio = source, ir = source, serial = source, usb = source, cec = source },
+      guest = { enabled = false, baudIndex = 9, bits = "8n1" },
     }
   end
   return emu
@@ -217,7 +292,10 @@ function Emulator:detailBlock(kind, id)
       "    >>Sel    Arc ",
       "             000 ",
       "    >>SAC    SGEn/Br/Bit",
-      "      ARC    Off /9 /8n1",
+      "      ARC    " .. guestColumn(e),
+      "    >>Pin    IOVOL/IODIR/IODAT IRVOL RLY   PHY",
+      "      (1)    12    Out   0     12    Open  Copper",
+      "      (2)    12    Out   0           Open",
       "    >>IM     MAC",
       "      Static " .. e.mac,
       "    >>IP               GW               SM",
@@ -250,7 +328,10 @@ function Emulator:detailBlock(kind, id)
     "    >>Sel    Vid /Aud /IR  /Ser /USB /CEC ",
     string.format("             %03d /%03d /%03d /%03d /%03d /%03d ", r.video, r.audio, r.ir, r.serial, r.usb, r.cec),
     "    >>SAC    OSP   SGEn/Br/Bit",
-    "      ARC    4     Off /9 /8n1",
+    "      ARC    4     " .. guestColumn(d),
+    "    >>Pin    IOVOL/IODIR/IODAT IRVOL RLY   PHY",
+    "      (1)    12    Out   0     12    Open  Copper",
+    "      (2)    12    Out   0           Open",
     "    >>IM     MAC",
     "      Static " .. d.mac,
     "    >>IP               GW               SM",
@@ -260,7 +341,7 @@ function Emulator:detailBlock(kind, id)
   }, "\r\n")
 end
 
---- Sends command-line output to every client.
+--- Sends command-line output to every client at the command line.
 --- @param text string The output.
 function Emulator:emit(text)
   for _, listener in ipairs(self.listeners) do
@@ -269,10 +350,11 @@ function Emulator:emit(text)
 end
 
 --- Finds EXITGUEST in bytes received in guest mode, by the rule in `exitMatch`.
+--- @param guest table The guest mode they arrived in; `line` is its unfinished line.
 --- @param data string One write's bytes.
 --- @return string forwarded The bytes that go out of the port.
 --- @return string|nil rest What followed the token, or nil when guest mode goes on.
-function Emulator:_scanGuest(data)
+function Emulator:_scanGuest(guest, data)
   local match = self.exitMatch
   if match == "anywhere" then
     local start, finish = data:find("EXITGUEST", 1, true)
@@ -285,16 +367,16 @@ function Emulator:_scanGuest(data)
     end
   elseif match == "line" then
     -- Line buffered: a line goes out of the port when its CR arrives.
-    self.guestLine = (self.guestLine or "") .. data
+    guest.line = (guest.line or "") .. data
     local forwarded = {}
     while true do
-      local line, rest = self.guestLine:match("^(.-)\r(.*)$")
+      local line, rest = guest.line:match("^(.-)\r(.*)$")
       if not line then
         return table.concat(forwarded), nil
       end
-      self.guestLine = rest
+      guest.line = rest
       if line == "EXITGUEST" then
-        self.guestLine = nil
+        guest.line = nil
         return table.concat(forwarded), rest
       end
       forwarded[#forwarded + 1] = line .. "\r"
@@ -303,17 +385,43 @@ function Emulator:_scanGuest(data)
   return data, nil
 end
 
+--- Whose guest mode the bytes being handled are subject to: the command line's,
+--- or with `guestScope = "session"` that of the client that sent them.
+--- @return table owner The holder of the `guest` field.
+function Emulator:_guestOwner()
+  if self.guestScope == "session" and self.writer then
+    return self.writer
+  end
+  return self.console
+end
+
+--- A reply with the prompt after it. An empty reply is the prompt alone.
+--- @param response string The reply text, without its last line ending.
+--- @return string text What the command line prints.
+function Emulator:_frame(response)
+  if response == "" then
+    return self.blankPrefix .. PROMPT
+  end
+  local body = response .. "\r\n"
+  -- A status block ends with an empty line of its own.
+  if self.blankBeforePrompt and response:sub(-2) ~= "\r\n" then
+    body = body .. "\r\n"
+  end
+  return body .. PROMPT
+end
+
 --- Feeds bytes from any client to the command line. In guest mode they go out of
 --- the endpoint's RS-232 port instead, up to the EXITGUEST token.
 --- @param data string One write's bytes.
 function Emulator:receive(data)
+  local owner = self:_guestOwner()
   while data ~= "" do
-    local guest = self.console.guest
+    local guest = owner.guest
     if guest then
       if self.unresponsive then
         return
       end
-      local forwarded, rest = self:_scanGuest(data)
+      local forwarded, rest = self:_scanGuest(guest, data)
       if forwarded ~= "" then
         table.insert(self.serialSends, { kind = guest.kind, id = guest.id, data = forwarded, guest = true })
       end
@@ -324,12 +432,12 @@ function Emulator:receive(data)
         self:_hangUp()
         return
       end
-      self.console.guest = nil
+      owner.guest = nil
       if self.exitInGuest == "close" then
         self:_hangUp()
         return
       end
-      self:_answer("[SUCCESS]Exit guest.\r\n" .. PROMPT)
+      self:_answer(self:_frame("[SUCCESS]Exit guest."))
       data = rest
     else
       self.input = self.input .. data
@@ -344,12 +452,11 @@ function Emulator:receive(data)
           local response = self:handle(line, self.console)
           if response ~= nil then
             local echo = self.echo and (line .. "\r\n") or ""
-            local body = response ~= "" and (response .. "\r\n") or self.blankPrefix
             local isStatus = line:upper():match("^%s*TOV GET STATUS") ~= nil
-            self:_answer(echo .. body .. PROMPT, isStatus and self.statusDelayMs or nil)
+            self:_answer(echo .. self:_frame(response), isStatus and self.statusDelayMs or nil)
           end
         end
-        if self.console.guest then
+        if owner.guest then
           -- Whatever followed the guest command is for the port.
           data, self.input = self.input, ""
           break
@@ -387,11 +494,12 @@ end
 
 --- Handles one command line.
 --- @param line string The command, without CR.
---- @param conn table The command line's state (guest mode, a pending RESET question).
+--- @param conn table The command line's state (a pending RESET question).
 --- @return string|nil response The reply text before the prompt, or nil for no reply at all.
 function Emulator:handle(line, conn)
   table.insert(self.log, line)
-  local upper = line:upper():gsub("^%s+", ""):gsub("%s+$", "")
+  local text = line:gsub("^%s+", ""):gsub("%s+$", "")
+  local upper = text:upper()
   if upper == "" then
     if self.answerBlank then
       return ""
@@ -406,6 +514,12 @@ function Emulator:handle(line, conn)
     if upper == "NO" then
       return "[SUCCESS]RESET process ignored."
     end
+    if upper == "YES" then
+      -- The reference gives a confirmed reset no reply, only that it can end the
+      -- session. Nothing here is reset.
+      self:_hangUp()
+      return nil
+    end
     return "[ERROR]Error answer, RESET process ignored."
   end
   if upper == "EXITGUEST" then
@@ -418,52 +532,120 @@ function Emulator:handle(line, conn)
     end
     return self.exitAtPrompt == "error" and "[ERROR]Command not found." or "[SUCCESS]Exit guest."
   end
-  if upper:match("^TOV SET RESET") then
+  local first = upper:match("^%S+")
+  if first == "?" or first == "HELP" then
+    return HELP
+  end
+  if RESET_SCOPES[upper] then
     conn.pendingReset = true
-    return 'Sure to RESET system to default settings? Type "Yes" after next prompt to confirm...'
+    return string.format(
+      'Sure to RESET %s to default settings? Type "Yes" after next prompt to confirm...',
+      RESET_SCOPES[upper]
+    )
+  end
+  if upper:match("^TOV SET RESET ") then
+    return unknown("HELP")
   end
   if upper:match("^TOV GET STATUS") then
     return self:statusBlock()
   end
-  local kind, id, rest = upper:match("^TOV GET (%u%u%u) (%d+) STATUS")
-  if kind then
+  local kind, id = upper:match("^TOV GET (%u+) (%d+) STATUS")
+  if kind == "ENC" or kind == "DEC" then
     id = tonumber(id)
-    local table_ = kind == "ENC" and self.encoders or self.decoders
-    if not table_[id] then
+    local endpoints = kind == "ENC" and self.encoders or self.decoders
+    if not endpoints[id] then
       return string.format("[ERROR]%s %03d does not exist.", kind == "ENC" and "Encoder" or "Decoder", id)
     end
     return self:detailBlock(kind, id)
   end
-  local setKind, setId, args = upper:match("^TOV SET (%u%u%u) (%d+) (.*)$")
+  -- WALL, SEARCH and GPIO are queries the reference documents and this emulator
+  -- lacks, so they are not answered as words TOV GET does not know.
+  local object = upper:match("^TOV GET (%S+)")
+  if object and not GET_OBJECTS[object] then
+    return unknown("GET")
+  end
+  local setKind, setId, args = upper:match("^TOV SET (%u+) (%d+) (.*)$")
   if setKind == "DEC" or setKind == "ENC" then
-    setId = tonumber(setId)
-    local endpoints = setKind == "ENC" and self.encoders or self.decoders
-    local noun = setKind == "ENC" and "encoder" or "decoder"
-    local targets = {}
-    if setId == 0 then
-      for targetId in pairs(endpoints) do
-        targets[#targets + 1] = targetId
-      end
-    elseif endpoints[setId] then
-      targets[1] = setId
-    else
-      return string.format("[ERROR]%s %03d does not exist.", noun:gsub("^%l", string.upper), setId)
+    return self:_setEndpoint(setKind, tonumber(setId), args, text)
+  end
+  -- The PRESET and NETWORK commands are not implemented, so a valid one gets its
+  -- family's error as well.
+  local family = upper:match("^TOV SET (%S+)")
+  if family == "ENC" or family == "DEC" or family == "NETWORK" then
+    return unknown(family)
+  end
+  local port, keyword, value = upper:match("^TOV SET GPIO (%d+) (%u+) (%u+)$")
+  if keyword == "LEVEL" or keyword == "DIR" then
+    port = tonumber(port)
+    if port > 4 then
+      return "[ERROR]Param range error."
     end
-    local function offline()
-      for _, targetId in ipairs(targets) do
-        if not endpoints[targetId].online then
-          return string.format("[ERROR]%s %03d is offline.", noun:gsub("^%l", string.upper), targetId)
-        end
+    if keyword == "LEVEL" and GPIO_LEVELS[value] then
+      return string.format("[SUCCESS]Set GPIO %02d output level %d.", port, GPIO_LEVELS[value])
+    end
+    if keyword == "DIR" and (value == "IN" or value == "OUT") then
+      return string.format("[SUCCESS]Set GPIO %02d as %s port.", port, value == "IN" and "In" or "Out")
+    end
+  end
+  local wall = upper:match("^TOV APPLY WALL (%d+) PRESET %d+$")
+  if wall then
+    wall = tonumber(wall)
+    if wall < 1 or wall > 9 then
+      return "[ERROR]Video wall index range: 1~9."
+    end
+    return "[SUCCESS]Apply preset: NULL."
+  end
+  -- The reference shows this for a first word that is no command. What a TOV
+  -- command that cannot be read gets is not shown.
+  return "[ERROR]Command not found."
+end
+
+--- Handles TOV SET ENC|DEC <id> <args>.
+--- @param kind string "ENC" or "DEC".
+--- @param id integer The endpoint id, or 0 for every endpoint of the kind.
+--- @param args string What follows the id, in capitals.
+--- @param text string The whole command as it was typed.
+--- @return string|nil response The reply text, or nil for no reply at all.
+function Emulator:_setEndpoint(kind, id, args, text)
+  local endpoints = kind == "ENC" and self.encoders or self.decoders
+  local noun = kind == "ENC" and "encoder" or "decoder"
+  local title = kind == "ENC" and "Encoder" or "Decoder"
+  local targets = {}
+  if id == 0 then
+    for targetId in pairs(endpoints) do
+      targets[#targets + 1] = targetId
+    end
+    table.sort(targets)
+  elseif endpoints[id] then
+    targets[1] = id
+  else
+    return string.format("[ERROR]%s %03d does not exist.", title, id)
+  end
+  local function offline()
+    for _, targetId in ipairs(targets) do
+      if not endpoints[targetId].online then
+        return string.format("[ERROR]%s %03d is offline.", title, targetId)
       end
     end
+  end
+  if kind == "DEC" then
     local encoder, signal = args:match("^SWITCH (%d+) (%u+%d*)$")
-    if setKind == "DEC" and encoder then
+    if encoder then
       encoder = tonumber(encoder)
       if signal ~= "ALL" and not SIGNAL_FIELDS[signal] then
-        return '[ERROR]DEC unknow param. Type "HELP" for more reference.'
+        return unknown(kind)
+      end
+      if signal == "RS232" then
+        -- Seen on a real X4UH-CB for RS232 to one decoder. What ALL does there is
+        -- not known, so ALL still switches; that id 000 is refused whole is a guess.
+        for _, targetId in ipairs(targets) do
+          if endpoints[targetId].guest.enabled then
+            return string.format("[ERROR]Decoder %03d can not change source in guest mode.", targetId)
+          end
+        end
       end
       for _, targetId in ipairs(targets) do
-        local routes = self.decoders[targetId].routes
+        local routes = endpoints[targetId].routes
         if signal == "ALL" then
           for _, field in pairs(SIGNAL_FIELDS) do
             routes[field] = encoder
@@ -473,81 +655,116 @@ function Emulator:handle(line, conn)
         end
       end
       local word = signal == "ALL" and "" or (SIGNAL_WORDS[signal] .. " ")
-      return string.format("[SUCCESS]Set decoder %03d %sfrom encoder %03d.", setId, word, encoder)
+      return string.format("[SUCCESS]Set decoder %03d %sfrom encoder %03d.", id, word, encoder)
     end
-    local outputState = args:match("^OUTPUT (ON)$") or args:match("^OUTPUT (OFF)$")
-    if setKind == "DEC" and outputState then
+    local output = args:match("^OUTPUT (%u+)$")
+    if output == "ON" or output == "OFF" then
       for _, targetId in ipairs(targets) do
-        self.decoders[targetId].output = outputState == "ON"
+        endpoints[targetId].output = output == "ON"
       end
-      return string.format("[SUCCESS]Set decoder %03d output %s.", setId, outputState:lower())
+      return string.format("[SUCCESS]Set decoder %03d output %s.", id, output:lower())
     end
-    local muteState = args:match("^OUTPUT MUTE (%u+)$")
-    if setKind == "DEC" and muteState then
+    local mute = args:match("^OUTPUT MUTE (%u+)$")
+    if mute == "ON" or mute == "OFF" then
       for _, targetId in ipairs(targets) do
-        self.decoders[targetId].mute = muteState == "ON"
+        endpoints[targetId].mute = mute == "ON"
       end
-      return string.format("[SUCCESS]Set decoder %03d output mute %s.", setId, muteState:lower())
+      return string.format("[SUCCESS]Set decoder %03d output mute %s.", id, mute:lower())
     end
-    local mode = args:match("^MODE (%u%u)$")
-    if setKind == "DEC" and mode then
-      self.decoders[setId].mode = mode
-      return string.format("[SUCCESS]Set decoder %03d to %s mode.", setId, mode == "VW" and "video wall" or "matrix")
+    local osd = args:match("^OUTPUT OSD (%u+)$")
+    if osd == "ON" or osd == "OFF" then
+      return string.format("[SUCCESS]%s OSD on decoder %03d.", osd == "ON" and "Show" or "Hide", id)
     end
-    local words = args:match("^IR SEND (.+)$")
-    if words then
-      local err = offline()
-      if err then
-        return err
+    local resolution = tonumber(args:match("^OUTPUT RESOLUTION (%d+)$"))
+    if resolution and RESOLUTIONS[resolution + 1] then
+      for _, targetId in ipairs(targets) do
+        endpoints[targetId].resolution = resolution
       end
-      table.insert(self.irSends, { kind = setKind, id = setId, words = words })
-      return string.format("[SUCCESS]Send IR data to %s %03d done.", noun, setId)
+      return string.format("[SUCCESS]Set decoder %03d resolution to %s.", id, RESOLUTIONS[resolution + 1])
     end
-    local hex = args:match("^SENDGUEST HEX (.+)$")
+    local mode = args:match("^MODE (%u+)$")
+    if mode == "MX" or mode == "VW" then
+      -- The reference takes id 000 only "where broadcast is supported" and does
+      -- not say whether MODE is; it is taken to be.
+      for _, targetId in ipairs(targets) do
+        endpoints[targetId].mode = mode
+      end
+      return string.format("[SUCCESS]Set decoder %03d to %s mode.", id, mode == "VW" and "video wall" or "matrix")
+    end
+  else
+    local input = args:match("^AUDIO INPUT (%u+)$")
+    if input == "HDMI" or input == "ANA" then
+      for _, targetId in ipairs(targets) do
+        endpoints[targetId].audioInput = input
+      end
+      return string.format("[SUCCESS]Set encoder %03d audio select %s.", id, input)
+    end
+    local decoder = args:match("^EDID COPY (%d+)$")
+    if decoder then
+      return string.format("[SUCCESS]Copy decoder %03d edid to encoder %03d.", tonumber(decoder), id)
+    end
+  end
+  local words = args:match("^IR SEND (.+)$")
+  if words then
+    local err = offline()
+    if err then
+      return err
+    end
+    table.insert(self.irSends, { kind = kind, id = id, words = words })
+    return string.format("[SUCCESS]Send IR data to %s %03d done.", noun, id)
+  end
+  local hex = args:match("^SENDGUEST HEX (.+)$")
+  local ascii = args:match("^SENDGUEST ASCII (.+)$")
+  if (hex or ascii) and self.sendGuest ~= "reject" then
+    local data
     if hex then
-      local bytes = hex:gsub("%s", ""):gsub("%x%x", function(byte)
+      data = hex:gsub("%s", ""):gsub("%x%x", function(byte)
         return string.char(tonumber(byte, 16))
       end)
-      table.insert(self.serialSends, { kind = setKind, id = setId, data = bytes })
-      return string.format("[SUCCESS]Set %s %03d serial guest message success.", noun, setId)
+    else
+      -- The message as it was typed, not in capitals.
+      data = text:sub(-#ascii)
     end
-    local cec = args:match("^CEC SEND (.+)$")
-    if cec then
-      table.insert(self.cecSends, { kind = setKind, id = setId, bytes = cec })
-      return string.format("[SUCCESS]Send CEC data to %s %03d done.", noun, setId)
-    end
-    local baud, bits = args:match("^GUEST ON BR (%d) BIT (%w+)$")
-    if baud then
-      self.guestConfig[setKind .. ":" .. setId] = { baud = BAUD_RATES[tonumber(baud) + 1], bits = bits:lower() }
-      return "[SUCCESS]Set serial guest mode config done."
-    end
-    if args == "GUEST" then
-      local err = offline()
-      if err then
-        return err
-      end
-      conn.guest = { kind = setKind, id = setId }
-      return nil
-    end
-    if args == "REBOOT" then
-      return string.format("[SUCCESS]Set %s %03d reboot and apply all the new config.", noun, setId)
-    end
-    if args == "LED ON 90" then
-      return string.format(
-        "[SUCCESS]Set %s %03d LED 90 seconds auto off.",
-        setKind == "ENC" and "input" or "output",
-        setId
-      )
-    end
-    if args:match("^RELAY %d %u+$") or args:match("^IO %d OUT %d$") or args:match("^OUTPUT OSD") then
-      return "[SUCCESS]Done."
-    end
-    return string.format('[ERROR]%s unknow param. Type "HELP" for more reference.', setKind)
+    table.insert(self.serialSends, { kind = kind, id = id, data = data })
+    return string.format("[SUCCESS]Set %s %03d serial guest message success.", noun, id)
   end
-  if upper:match("^TOV SET GPIO") or upper:match("^TOV APPLY WALL") then
-    return "[SUCCESS]Done."
+  local cec = args:match("^CEC SEND (.+)$")
+  if cec then
+    table.insert(self.cecSends, { kind = kind, id = id, bytes = cec })
+    return string.format("[SUCCESS]Send CEC data to %s %03d done.", noun, id)
   end
-  return "[ERROR]Command not found."
+  local state, baud, bits = args:match("^GUEST (%u+) BR (%d) BIT (%w+)$")
+  if state == "ON" or state == "OFF" then
+    for _, targetId in ipairs(targets) do
+      endpoints[targetId].guest = { enabled = state == "ON", baudIndex = tonumber(baud), bits = bits:lower() }
+    end
+    return "[SUCCESS]Set serial guest mode config done."
+  end
+  if args == "GUEST" then
+    local err = offline()
+    if err then
+      return err
+    end
+    self:_guestOwner().guest = { kind = kind, id = id }
+    return nil
+  end
+  if args == "REBOOT" then
+    return string.format("[SUCCESS]Set %s %03d reboot and apply all the new config.", noun, id)
+  end
+  if args == "LED ON 90" then
+    return string.format("[SUCCESS]Set %s %03d LED 90 seconds auto off.", kind == "ENC" and "input" or "output", id)
+  end
+  local relay, contact = args:match("^RELAY ([12]) (%u+)$")
+  if contact == "OPEN" or contact == "CLOSE" then
+    return string.format("[SUCCESS]Set %s %03d Relay %s %s.", noun, id, relay, contact:lower())
+  end
+  local pin, level = args:match("^IO ([12]) OUT ([01])$")
+  if pin then
+    return string.format("[SUCCESS]Set %s %03d IO %s output level %s.", noun, id, pin, level)
+  end
+  -- The reference shows this for a word the family does not know. That a value
+  -- it does not list for a known word gets the same is a guess.
+  return unknown(kind)
 end
 
 --- Sets an endpoint's reachability.
@@ -631,7 +848,9 @@ function Fixtures.network(emu, opts)
     local client = { open = false, written = {} }
     table.insert(net.clients, client)
     table.insert(emu.listeners, function(text)
-      if client.open then
+      -- A client in guest mode of its own is a pipe to the port, not a reader
+      -- of the command line.
+      if client.open and not client.guest then
         deliver(client, text)
       end
     end)
@@ -662,7 +881,9 @@ function Fixtures.network(emu, opts)
           return
         end
         self.open = true
-        if emu.banner then
+        if emu.banner == "prompt" then
+          deliver(self, PROMPT)
+        elseif emu.banner then
           deliver(self, "\r\nWelcome to X4UH-CB\r\n" .. PROMPT)
         end
         if self.onConnect then
@@ -680,10 +901,12 @@ function Fixtures.network(emu, opts)
     end
     function client:Close()
       self.open = false
+      self.guest = nil
     end
     --- Drops the connection from the controller's side.
     function client:drop()
       self.open = false
+      self.guest = nil
       if self.onDisconnect then
         self.onDisconnect(self)
       end

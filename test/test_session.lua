@@ -15,6 +15,7 @@
 
 local T = require("testlib")
 local Local = require("c4_local")
+local Fixtures = require("tovi_fixtures")
 local Session = require("tovi.session")
 local TelnetFilter = require("tovi.telnet")
 local log = require("lib.logging")
@@ -1137,6 +1138,31 @@ do
   T.eq("answered No", h.writes[#h.writes], "No\r")
   h.session:feed("[SUCCESS]RESET process ignored.\r\nX4UH-CB> ")
   T.eq("request completes with the cancel", r.lines, { "[SUCCESS]RESET process ignored." })
+
+  -- Each of the three questions as the emulator words them, which is as the API
+  -- reference does, with its empty line before the prompt.
+  local emu = Fixtures.emulator({ banner = "prompt" })
+  local session = Session:new({
+    name = "Emulated",
+    write = function(data)
+      emu:receive(data)
+    end,
+  })
+  table.insert(emu.listeners, function(text)
+    C4:SetTimer(5, function()
+      session:feed(text)
+    end)
+  end)
+  session:open()
+  Local.advance(1000)
+  T.truthy("a session on the emulator is ready", session:isReady())
+  for _, command in ipairs({ "TOV SET RESET", "TOV SET RESET NETWORK", "TOV SET RESET ALL" }) do
+    r = capture(session:request(command))
+    Local.advance(100)
+    T.eq(command .. " is answered No", emu.log[#emu.log], "No")
+    T.eq(command .. " completes with the cancel", r.lines, { "[SUCCESS]RESET process ignored.", "" })
+  end
+  T.falsy("and no question is left open", emu.console.pendingReset)
 end
 
 T.section("Priority and coalescing")

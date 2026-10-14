@@ -77,7 +77,7 @@ Protocol.BAUD_RATES = { 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 1
 --- @type string[]
 local DENIED_PATTERNS = {
   "^TOV%s+SET%s+RESET",
-  "^TOV%s+SET%s+REBOOT%s*$",
+  "^TOV%s+SET%s+REBOOT",
   "^TOV%s+SET%s+RS232BAUDRATE",
   "^TOV%s+SET%s+NETWORK",
   "^TOV%s+ADD%s+DEV%s+RESET",
@@ -678,7 +678,10 @@ function Protocol.parseEndpointStatus(kind, lines)
   for _, rawLine in ipairs(lines or {}) do
     local line = rawLine:gsub("%s+$", "")
     local trimmed = line:gsub("^%s+", "")
-    if line:match("^=+$") or trimmed == "" or line:match("FW Version:") or line:match("Info$") then
+    -- A name is free text, so an id row can end like the title or hold the
+    -- firmware label.
+    local mainRow = expect == "main" and trimmed:match("^%d+%s") ~= nil
+    if not mainRow and (line:match("^=+$") or trimmed == "" or line:match("FW Version:") or line:match("Info$")) then
       -- Framing, title, and firmware lines carry no endpoint data.
       expect = nil
     elseif trimmed:match("^ID%s+Type") then

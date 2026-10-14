@@ -136,6 +136,40 @@ do
   T.eq("mac", dec.mac, "6C:DF:FB:09:80:B5")
 end
 
+T.section("An endpoint name that reads like part of the block")
+do
+  -- The name is free text and the last column of the id row, so it can end like
+  -- the block's title line or hold the firmware line's label.
+  local function renamed(file, from, to)
+    local lines = fixture(file)
+    for i, line in ipairs(lines) do
+      if line:sub(-#from) == from then
+        lines[i] = line:sub(1, -#from - 1) .. to
+      end
+    end
+    return lines
+  end
+  local decoderBlock = renamed("get_dec_003_status.txt", "RX3-IN0058", "Lobby Info")
+  local dec = Protocol.parseEndpointStatus(Protocol.Kind.DECODER, decoderBlock)[3] or {}
+  T.eq("a decoder whose name ends in Info", dec.name, "Lobby Info")
+  T.eq("keeps the rows under its id row", { dec.videoOutput, dec.muted, dec.selected, dec.mac }, {
+    true,
+    false,
+    { video = 1, audio = 1, ir = 1, serial = 1, usb = 1, cec = 1 },
+    "6C:DF:FB:09:80:B5",
+  })
+  local encoderBlock = renamed("get_enc_002_status.txt", "TX4-1660 IN0058", "Kiosk Info")
+  local enc = Protocol.parseEndpointStatus(Protocol.Kind.ENCODER, encoderBlock)[2] or {}
+  T.eq(
+    "an encoder whose name does",
+    { enc.name, enc.version, enc.mac },
+    { "Kiosk Info", "1.10.02", "6C:DF:FB:05:96:54" }
+  )
+  decoderBlock = renamed("get_dec_003_status.txt", "RX3-IN0058", "FW Version: 2")
+  dec = Protocol.parseEndpointStatus(Protocol.Kind.DECODER, decoderBlock)[3] or {}
+  T.eq("a name with the firmware label in it", { dec.name, dec.mac }, { "FW Version: 2", "6C:DF:FB:09:80:B5" })
+end
+
 T.section("Responses")
 do
   T.eq("error text", Protocol.responseError({ "[ERROR]Decoder 999 does not exist." }), "Decoder 999 does not exist.")
@@ -150,7 +184,12 @@ do
   T.falsy("prompt then text", Protocol.isPrompt("X4UH-CB> TOV GET STATUS"))
   T.falsy("empty", Protocol.isPrompt(""))
   T.falsy("blank", Protocol.isPrompt("   "))
-  T.truthy("reset question", Protocol.isResetQuestion({ 'Sure to RESET system to default settings? Type "Yes"' }))
+  for _, scope in ipairs({ "system", "network config", "system and network" }) do
+    local question =
+      string.format('Sure to RESET %s to default settings? Type "Yes" after next prompt to confirm...', scope)
+    T.truthy("reset question: " .. scope, Protocol.isResetQuestion({ question, "" }))
+  end
+  T.falsy("a reply that is no question", Protocol.isResetQuestion({ "[SUCCESS]RESET process ignored.", "" }))
 end
 
 T.section("Command builders")
@@ -186,6 +225,8 @@ do
   T.truthy("system reset", Protocol.isDenied("TOV SET RESET ALL"))
   T.truthy("lowercase", Protocol.isDenied("tov set reset"))
   T.truthy("controller reboot", Protocol.isDenied("TOV SET REBOOT"))
+  T.truthy("controller reboot with trailing text", Protocol.isDenied("TOV SET REBOOT NOW"))
+  T.truthy("in lowercase too", Protocol.isDenied("tov set reboot 1"))
   T.truthy("network", Protocol.isDenied("TOV SET NETWORK TELNET OFF"))
   T.truthy("wipe endpoints", Protocol.isDenied("TOV ADD DEV RESET"))
   T.truthy("delete endpoint", Protocol.isDenied("TOV SET DEC 003 DELETE"))
