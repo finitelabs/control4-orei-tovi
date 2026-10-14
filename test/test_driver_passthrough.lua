@@ -363,7 +363,7 @@ do
     3,
     3,
   })
-  T.eq("and reported", Variables["Decoder 1 Source"], "3")
+  T.eq("and reported", Local.source(1), "3")
   T.eq("on a connection that stays up", { connections(), Local.fired("Controller Disconnected") }, { 1, false })
 end
 

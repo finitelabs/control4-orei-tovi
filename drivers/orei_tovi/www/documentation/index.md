@@ -102,10 +102,11 @@ when it has been offline for five minutes.
 - IR and RS-232 connections for every encoder and decoder, so IR and serial
   device drivers control equipment through the endpoints, including IR hold
   (volume ramping) and alternate toggle codes. RS-232 pass-through is send-only.
-- Endpoint health monitoring: Online, Offline, and Offline Alert events per
-  endpoint, a configurable alert delay and repeat, and variables and
-  conditionals for online state, offline minutes, input signal, and display
-  connection
+- Endpoint health monitoring with one fixed set of events and conditionals for
+  any number of endpoints: Endpoint Offline, Endpoint Online, and Endpoint
+  Offline Alert events with a configurable alert delay and repeat, input signal
+  and display events, and conditionals that name the endpoint an event is about
+  or test whether any endpoint is online
 - Programming commands for the rest of the system: routing any signal, decoder
   output, mute, resolution, and mode, display power over CEC, raw CEC, IR, and
   serial, relays, IO and GPIO outputs, endpoint identify and reboot, EDID copy,
@@ -155,8 +156,9 @@ and decoder IDs have connections for room source selection:
 Choose the smallest size that covers the highest encoder ID and the highest
 decoder ID in the system. The IDs are shown in OREI's web interface, or by the
 [Print Endpoint Report](#print-endpoint-report) action. Endpoints with higher
-IDs still get IR, RS-232, and programming, but cannot be selected as room
-sources or outputs; renumber them in OREI's web interface, or use a larger size.
+IDs still get IR and RS-232 connections and appear in programming, but cannot be
+selected as room sources or outputs; renumber them in OREI's web interface, or
+use a larger size.
 
 > **Note:** A driver cannot change size in place. Moving to a larger size means
 > adding the larger driver and making its connections and programming again.
@@ -254,10 +256,11 @@ is an outline of the basic steps for your convenience.
 
 Within a few seconds [`Driver Status`](#driver-status-read-only) shows
 `Connected` and [`Endpoints`](#endpoints-read-only) shows how many encoders and
-decoders the controller reported. The driver then creates each endpoint's
-connections, variables, events, and conditionals. On a large system this runs in
-the background for up to half a minute, and the driver keeps working while it
-does. If the status does not reach `Connected`, set
+decoders the controller reported. The driver then creates each endpoint's IR and
+RS-232 connections, adds it to the programming lists, and reads its name from
+the controller one endpoint at a time. On a large system reading every name can
+take a minute or two. This runs in the background, and the driver keeps working
+while it does. If the status does not reach `Connected`, set
 [`Log Mode`](#log-mode--off--print--log--print-and-log-) to `Print` and check
 the Lua output window.
 
@@ -459,13 +462,13 @@ two polls in a row find it offline.
 
 ##### Offline Alert (Minutes) \[ 1 - 1440, default: **_5_** \]
 
-Sets how long an endpoint must stay offline before its **Offline Alert** event
-fires.
+Sets how long an endpoint must stay offline before the
+[Endpoint Offline Alert](#events) event fires for it.
 
 ##### Offline Alert Repeat (Minutes) \[ 0 - 1440, default: **_0_** \]
 
-Fires the **Offline Alert** event again at this interval while the endpoint
-stays offline. `0` fires it once per outage.
+Fires the [Endpoint Offline Alert](#events) event again at this interval while
+the endpoint stays offline. `0` fires it once per outage.
 
 #### Pass-Through Settings
 
@@ -501,12 +504,16 @@ model, address, firmware, online state, and, for decoders, what it is showing.
 
 #### Remove Missing Endpoints
 
-> ⚠️ Programming and bindings that use a removed endpoint are deleted with it.
+> ⚠️ Bindings to a removed endpoint's IR and RS-232 connections are deleted with
+> it.
 
-Removes every endpoint the controller no longer reports, with its connections,
-variables, events, and conditionals. Use it after taking an encoder or decoder
-out of the system. An endpoint that is only offline is still reported and is
-kept.
+Removes every endpoint the controller no longer reports, with its IR and RS-232
+connections, and takes it out of the [conditionals'](#conditionals) endpoint
+lists. Programming that chose it from a list stays, but that conditional is
+false from then on. Its events that have not fired yet are dropped, and if the
+removed endpoints were the only ones offline, All Endpoints Online fires. Use it
+after taking an encoder or decoder out of the system. An endpoint that is only
+offline is still reported and is kept.
 
 **Parameters:**
 
@@ -515,11 +522,12 @@ kept.
 
 #### Reset Driver
 
-> ⚠️ This will remove every endpoint's connections, variables, events, and
-> conditionals, and delete any bindings and programming that use them.
+> ⚠️ This will remove every endpoint's IR and RS-232 connections and delete any
+> bindings to them.
 
 Forgets the whole system and the saved routing presets, then reconnects and
-discovers the endpoints from scratch.
+discovers the endpoints from scratch. The [conditionals'](#conditionals)
+endpoint lists are empty until the endpoints are discovered again.
 
 **Parameters:**
 
@@ -561,26 +569,51 @@ RS-232**. Bind serial device drivers to it. See
 
 # <span style="color:#D03B34">Programming</span>
 
-The driver creates the per-endpoint variables, events, and conditionals below
-for every encoder and decoder it discovers. In the tables, `{N}` stands for the
-endpoint ID, so **Decoder {N} Offline Alert** is **Decoder 3 Offline Alert** for
-decoder 3.
+The driver's programming is one fixed set, the same for every driver size and
+any number of endpoints: two variables, eight events, and six conditionals.
+Three of the conditionals have a list of every discovered encoder and decoder,
+shown as `Decoder 3 - Living Room` with the name from the controller.
+
+An event cannot say which endpoint it is about. The endpoint events (Endpoint
+Offline, Endpoint Online, Endpoint Offline Alert, Encoder Signal Changed, and
+Decoder Display Changed) therefore fire once for each endpoint that changed, and
+the [Event endpoint](#conditionals) conditionals tell programming which endpoint
+that was. When several endpoints change at once, their events fire one at a
+time, in the order the changes were seen, a quarter of a second apart.
+
+On a large system such a run of events can last a minute, and an endpoint can
+change again before its event's turn comes. The driver then drops the event
+instead of firing it late:
+
+- An endpoint that comes back online before its Endpoint Offline has fired gets
+  neither that event nor an Endpoint Online. One that goes offline again before
+  its Endpoint Online has fired gets neither that event nor another Endpoint
+  Offline.
+- An Endpoint Offline Alert still waiting when its endpoint comes back online is
+  dropped. The Endpoint Online fires as usual.
+- A signal or display that changes back before its event has fired gets no event
+  either way.
+- All Endpoints Online is dropped if an endpoint is offline again by its turn,
+  and fires once that endpoint is back.
+
+An endpoint event therefore fires only while its endpoint is still as the event
+reports, as far as the driver's polls have seen. Events still waiting when the
+driver is updated or the Control4 controller restarts fire once the driver is
+running again.
+
+> **Note:** In programming under an endpoint event, test the **Event endpoint**,
+> **Event endpoint's input signal**, and **Event endpoint's display**
+> conditionals before any Delay. They hold what the most recent endpoint event
+> was about, which after a delay may be a later event's endpoint.
 
 ## Variables
 
 <div style="font-size: small">
 
-| Variable                        | Type    | Description                                                          |
-| ------------------------------- | ------- | -------------------------------------------------------------------- |
-| `Controller Online`             | Boolean | Whether the driver is connected to the X4UH-CB controller.           |
-| `Offline Endpoints`             | Number  | How many encoders and decoders are offline.                          |
-| `Encoder {N} Online`            | Boolean | Whether the encoder is online.                                       |
-| `Encoder {N} Offline Minutes`   | Number  | How long the encoder has been offline, in minutes; `0` while online. |
-| `Encoder {N} Signal`            | Boolean | Whether the encoder has an input signal from its source.             |
-| `Decoder {N} Online`            | Boolean | Whether the decoder is online.                                       |
-| `Decoder {N} Offline Minutes`   | Number  | How long the decoder has been offline, in minutes; `0` while online. |
-| `Decoder {N} Display Connected` | Boolean | Whether the decoder detects its display (HDMI hot-plug).             |
-| `Decoder {N} Source`            | Number  | The encoder ID the decoder's video comes from; `0` when none.        |
+| Variable            | Type    | Description                                                |
+| ------------------- | ------- | ---------------------------------------------------------- |
+| `Controller Online` | Boolean | Whether the driver is connected to the X4UH-CB controller. |
+| `Offline Endpoints` | Number  | How many encoders and decoders are offline.                |
 
 </div>
 
@@ -588,41 +621,50 @@ decoder 3.
 
 <div style="font-size: small">
 
-| Event                               | Description                                                                                                                                                                                                                      |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Controller Connected                | Fires when the driver connects to the X4UH-CB controller.                                                                                                                                                                        |
-| Controller Disconnected             | Fires when the driver loses its connection to the controller.                                                                                                                                                                    |
-| Any Endpoint Offline                | Fires when any encoder or decoder goes offline.                                                                                                                                                                                  |
-| All Endpoints Online                | Fires when every encoder and decoder is back online after an outage.                                                                                                                                                             |
-| Encoder / Decoder {N} Offline       | Fires when the endpoint goes offline.                                                                                                                                                                                            |
-| Encoder / Decoder {N} Online        | Fires when the endpoint comes back online.                                                                                                                                                                                       |
-| Encoder / Decoder {N} Offline Alert | Fires when the endpoint has been offline for [`Offline Alert (Minutes)`](#offline-alert-minutes--1---1440-default-5-), and again at each [`Offline Alert Repeat (Minutes)`](#offline-alert-repeat-minutes--0---1440-default-0-). |
-| Encoder {N} Signal Lost             | Fires when the encoder loses its input signal.                                                                                                                                                                                   |
-| Encoder {N} Signal Detected         | Fires when the encoder detects an input signal.                                                                                                                                                                                  |
-| Decoder {N} Display Disconnected    | Fires when the decoder loses its display (HDMI hot-plug).                                                                                                                                                                        |
-| Decoder {N} Display Connected       | Fires when the decoder detects its display.                                                                                                                                                                                      |
+| Event                   | Description                                                                                                                                                                                                                                     |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Controller Connected    | Fires when the driver connects to the X4UH-CB controller.                                                                                                                                                                                       |
+| Controller Disconnected | Fires when the driver loses its connection to the controller.                                                                                                                                                                                   |
+| Endpoint Offline        | Fires once for each encoder or decoder that goes offline.                                                                                                                                                                                       |
+| Endpoint Online         | Fires once for each encoder or decoder that comes back online.                                                                                                                                                                                  |
+| Endpoint Offline Alert  | Fires for each encoder or decoder that has been offline for [`Offline Alert (Minutes)`](#offline-alert-minutes--1---1440-default-5-), and again at each [`Offline Alert Repeat (Minutes)`](#offline-alert-repeat-minutes--0---1440-default-0-). |
+| Encoder Signal Changed  | Fires when an encoder loses or detects its input signal.                                                                                                                                                                                        |
+| Decoder Display Changed | Fires when a decoder loses or detects its display (HDMI hot-plug).                                                                                                                                                                              |
+| All Endpoints Online    | Fires when every encoder and decoder is back online after an outage, after the last Endpoint Online.                                                                                                                                            |
 
 </div>
 
 > **Note:** After the driver reboots an endpoint with the
-> [Reboot Endpoint](#commands) command, that endpoint's Offline and Offline
-> Alert events are held back for three minutes, so the reboot does not trigger
-> outage programming, and no Online event fires when it returns in that time. If
-> the endpoint is still offline after that, its Offline event fires then, and
-> its Offline Alert once it is due.
+> [Reboot Endpoint](#commands) command, its Endpoint Offline and Endpoint
+> Offline Alert events are held back for three minutes, so the reboot does not
+> trigger outage programming, and no Endpoint Online fires when it returns in
+> that time. If the endpoint is still offline after that, its Endpoint Offline
+> fires then, and its Endpoint Offline Alert once it is due.
 
 ## Conditionals
 
 <div style="font-size: small">
 
-| Conditional                  | Values                   | Description                                        |
-| ---------------------------- | ------------------------ | -------------------------------------------------- |
-| Controller connection        | Connected / Disconnected | Whether the driver is connected to the controller. |
-| Encoder / Decoder {N} online | Online / Offline         | Whether the endpoint is online.                    |
-| Encoder {N} input signal     | Present / Absent         | Whether the encoder has an input signal.           |
-| Decoder {N} display          | Connected / Disconnected | Whether the decoder detects its display.           |
+| Conditional                   | Values                                     | Description                                                                                                                                                                                                 |
+| ----------------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Controller connection         | Connected / Disconnected                   | Whether the driver is connected to the controller.                                                                                                                                                          |
+| Event endpoint                | is / is not, and an endpoint from the list | Whether the most recent endpoint event was about the chosen endpoint.                                                                                                                                       |
+| Event endpoint's input signal | Present / Absent                           | After Encoder Signal Changed, whether that encoder's input signal is now present. After any other endpoint event, neither value is true; All Endpoints Online and the controller events leave it as it was. |
+| Event endpoint's display      | Connected / Disconnected                   | After Decoder Display Changed, whether that decoder's display is now connected. After any other endpoint event, neither value is true; All Endpoints Online and the controller events leave it as it was.   |
+| Endpoint is online            | An endpoint from the list                  | Whether the chosen endpoint is online now.                                                                                                                                                                  |
+| Endpoint is offline           | An endpoint from the list                  | Whether the chosen endpoint is offline now.                                                                                                                                                                 |
 
 </div>
+
+The lists follow the system: an endpoint is listed within about ten seconds of
+being discovered, and by its name, or a new name, within about ten seconds of
+the driver reading it. [Remove Missing Endpoints](#remove-missing-endpoints)
+takes an endpoint out at once. A chosen item is matched by its `Decoder 3` part
+only, so programming keeps working when an endpoint is renamed, or is chosen
+before its name has been read. An item whose endpoint has been removed is false
+in every conditional, with "is not" too. If the most recent endpoint event was
+about a removed endpoint, neither value of the input signal and display
+conditionals is true until the next endpoint event.
 
 ## Commands
 
@@ -665,16 +707,38 @@ Encoder and decoder parameters are lists of the discovered endpoints, shown as
 Decoders powered over PoE can usually be recovered by cycling power on their
 switch port. With a Control4 driver for your PoE switch in the project:
 
-1. In the "Programming" tab, select the driver and the **Decoder {N} Offline
-   Alert** event for the decoder.
+1. Set [`Offline Alert (Minutes)`](#offline-alert-minutes--1---1440-default-5-)
+   to how long a decoder may stay offline before its port is cycled.
 
-1. Add the switch driver's power-cycle command for the port that decoder is
-   plugged into.
+1. In the "Programming" tab, select the driver and its **Endpoint Offline
+   Alert** event.
 
-1. Optionally set
-   [`Offline Alert Repeat (Minutes)`](#offline-alert-repeat-minutes--0---1440-default-0-)
-   so the cycle is retried while the decoder stays offline, and use the
-   **Decoder {N} Online** event to send a notification when it recovers.
+1. Add the driver's **Event endpoint** conditional, leave it at "is", and choose
+   the decoder, for example **Decoder 3 - Office**.
+
+1. Under that conditional, add the PoE switch driver's power-cycle command for
+   the port the decoder is plugged into, port 3 here.
+
+1. Add one such conditional, with its own port, for each decoder under the same
+   event.
+
+The script then reads:
+
+```
+When OREI ToVi Endpoint Offline Alert
+    If OREI ToVi event endpoint is Decoder 3 - Office
+        Power-cycle PoE port 3
+    If OREI ToVi event endpoint is Decoder 4 - Kitchen
+        Power-cycle PoE port 4
+```
+
+An alert that is still waiting to fire when the driver sees the decoder back
+online is dropped, so a decoder that has recovered is not cycled.
+
+Optionally set
+[`Offline Alert Repeat (Minutes)`](#offline-alert-repeat-minutes--0---1440-default-0-)
+so the cycle is retried while the decoder stays offline, and put a notification
+under **Endpoint Online**, with the same conditional, for when it recovers.
 
 <!-- #ifdef DRIVERCENTRAL -->
 

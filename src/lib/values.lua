@@ -13,7 +13,6 @@ require("lib.utils")
 --- @field _byId boolean Whether variables are added at their ids in this load.
 --- @field _rejected table<string, boolean> Names Director would not give a variable in this load.
 --- @field _placeholders table<integer, string> The name of each hidden variable Director listed in this load, by id.
---- @field _warned boolean Whether the warning that the stored values do not read back as a table has been logged.
 --- A class representing a collection of named values with optional variable/property support.
 local Values = {}
 Values.__index = Values
@@ -97,7 +96,6 @@ function Values:new()
   instance._byId = false
   instance._rejected = {}
   instance._placeholders = {}
-  instance._warned = false
   return instance
 end
 
@@ -123,7 +121,7 @@ function Values:setCallback(name, callback)
       end
     or nil
 
-  local values = self:_peekValues()
+  local values = self:getValues()
   local existing = values[name]
   if existing == nil then
     return
@@ -185,7 +183,7 @@ function Values:update(name, value, varType, callbackOrWritable, propertySuffix)
     value = tostring(value)
   end
 
-  local values = self:_peekValues()
+  local values = self:getValues()
   local existing = values[name]
 
   -- Writable iff a callback is currently registered, or the persisted record
@@ -202,7 +200,7 @@ function Values:update(name, value, varType, callbackOrWritable, propertySuffix)
     or existing.writable ~= writable
   if changed then
     values[name] = {
-      index = Select(values, name, "index") or self:_getNextValueId(values),
+      index = Select(values, name, "index") or self:_getNextValueId(),
       id = Select(values, name, "id"),
       varType = varType,
       value = value,
@@ -271,7 +269,7 @@ end
 --- @return void
 function Values:delete(name)
   log:trace("Values:delete(%s)", name)
-  local values = self:_peekValues()
+  local values = self:getValues()
   local value = values[name]
   if value == nil then
     log:debug("Value %s does not exist; ignoring delete", name)
@@ -306,8 +304,8 @@ function Values:delete(name)
 end
 
 --- Opts the values in to write-behind (see lib.persist): an update made inside
---- `persist:defer()` reaches storage at most once per `ms`. One that adds or
---- removes a variable reaches it before the outermost `persist:defer()` returns.
+--- `persist:defer()` reaches storage at most once per `ms`, unless it adds or
+--- removes a variable.
 --- @param ms number The flush interval in milliseconds.
 --- @return void
 function Values:setWriteBehind(ms)
@@ -332,29 +330,12 @@ function Values:getValues()
   return type(values) == "table" and values or {}
 end
 
---- The stored values table itself, not a copy (see persist:peek).
---- @private
---- @return table<string, Value> values The values table.
-function Values:_peekValues()
-  local values = persist:peek(VALUES_PERSIST_KEY, {})
-  if type(values) ~= "table" then
-    -- Stored values that do not read back as a table start over rather than fail every load
-    if not self._warned then
-      self._warned = true -- once, as every read comes here until the next save
-      log:warn("Stored %s does not read back as a table; starting over", VALUES_PERSIST_KEY)
-    end
-    return {}
-  end
-  return values
-end
-
 --- Retrieves a value by name.
 --- @param name string The name of the value to retrieve.
 --- @return Value|nil value The value associated with the name, or nil if it does not exist.
 function Values:getValue(name)
   log:trace("Values:getValue(%s)", name)
-  local value = Select(self:_peekValues(), name)
-  return value and TableDeepCopy(value)
+  return Select(self:getValues(), name)
 end
 
 --- Restores all values from persistent storage. Programming binds to a
@@ -370,7 +351,7 @@ end
 --- @return void
 function Values:restoreValues()
   log:trace("Values:restoreValues()")
-  local values = self:_peekValues()
+  local values = self:getValues()
   -- With a rename a record holds its slot itself, by its id or its place in the next restart's order
   if C4.SetVariableName == nil and moveLegacyPlaceholders(values) then
     self:_saveValues(values, true)
@@ -406,29 +387,26 @@ function Values:restoreValues()
   end
 end
 
---- Saves the values to persistent storage. The table is stored as it is, so it
---- must not be changed afterwards except to save it again.
+--- Saves the values to persistent storage.
 --- @private
 --- @param values table<string, Value>? The values table to save, nil clears storage.
---- @param durable boolean? Write to storage even under write-behind: now, or inside
---- `persist:defer()` when the outermost scope returns.
+--- @param durable boolean? Write to storage now even under write-behind.
 --- @diagnostic disable-next-line: unused
 function Values:_saveValues(values, durable)
   log:trace("Values:_saveValues(%s, %s)", values, durable)
-  persist:commit(VALUES_PERSIST_KEY, not IsEmpty(values) and values or nil)
+  persist:set(VALUES_PERSIST_KEY, not IsEmpty(values) and values or nil)
   if durable then
-    persist:durable(VALUES_PERSIST_KEY)
+    persist:flush(VALUES_PERSIST_KEY)
   end
 end
 
 --- Retrieves the next available value ID. Always returns max(existing indices) + 1
 --- to avoid reusing indices from deleted values (which would break ID ordering).
 --- @private
---- @param values table<string, Value>? The values table, if the caller has it.
 --- @return number valueId The next available value ID starting from 1.
-function Values:_getNextValueId(values)
+function Values:_getNextValueId()
   log:trace("Values:_getNextValueId()")
-  values = values or self:_peekValues()
+  local values = self:getValues()
   local maxIndex = 0
   for _, value in pairs(values) do
     if value.index > maxIndex then
@@ -598,7 +576,7 @@ end
 --- keeps a deleted record with its id for when it comes back.
 function Values:reset()
   log:trace("Values:reset()")
-  local values = self:_peekValues()
+  local values = self:getValues()
   for name, value in pairs(values) do
     log:debug("Removing value '%s'", name)
     -- Delete the variable if it exists

@@ -1380,6 +1380,7 @@ end
 
 Fixtures.DRIVER = HERE .. "/../drivers/orei_tovi/driver.lua"
 Fixtures.DRIVER_XML = HERE .. "/../drivers/orei_tovi/driver.xml"
+Fixtures.VARIANTS = HERE .. "/../drivers/orei_tovi/variants.json"
 
 --- Fills Properties with every property default declared in driver.xml, the way
 --- Director creates them before the driver loads.
@@ -1420,6 +1421,38 @@ function Fixtures.boot(opts)
   return { emu = emu, net = net, Local = Local }
 end
 
+--- Removes the driver as deleting it from the project does, so the next boot is
+--- a newly added driver: its storage, variables, bindings, timers, and modules
+--- are gone. The emulator is kept.
+--- @param h table The harness Fixtures.boot returned.
+function Fixtures.remove(h)
+  OnDriverDestroyed()
+  Local.clearTimers()
+  for _, key in ipairs({
+    "Values",
+    "Events",
+    "Conditionals",
+    "ConnectionBindings",
+    "Endpoints",
+    "RoutingPresets",
+    "Announcements",
+    "Announced",
+  }) do
+    C4:PersistDeleteValue(key)
+  end
+  ShimRestartDirector()
+  ShimResetDynamicBindings()
+  ShimResetEvents()
+  for name in pairs(package.loaded) do
+    if name:match("^lib%.") or name:match("^tovi%.") or name == "constants" then
+      package.loaded[name] = nil
+    end
+  end
+  h.net.restore()
+  Local.resetRecords()
+  Local.routes = {}
+end
+
 --- Finds one of the driver's dynamic bindings by display name.
 --- @param name string The display name, e.g. "Decoder 1 IR".
 --- @return integer|nil bindingId The binding id.
@@ -1430,6 +1463,133 @@ function Fixtures.bindingId(name)
     end
   end
   return nil
+end
+
+--------------------------------------------------------------------------------
+-- Programming
+--------------------------------------------------------------------------------
+
+--- One of the driver's dynamic conditionals, as Composer reads it.
+--- @param statement string Its condition statement, e.g. "Endpoint is online".
+--- @return table|nil conditional The conditional.
+function Fixtures.conditional(statement)
+  for _, conditional in pairs(GetConditionals()) do
+    if conditional.condition_statement == statement then
+      return conditional
+    end
+  end
+  return nil
+end
+
+--- The items of a dynamic LIST conditional's list.
+--- @param statement string Its condition statement.
+--- @return string[] items The items, in order.
+function Fixtures.listItems(statement)
+  local items = {}
+  local conditional = Fixtures.conditional(statement)
+  for item in tostring(conditional and conditional.list_items or ""):gmatch("[^,]+") do
+    items[#items + 1] = item
+  end
+  return items
+end
+
+--- Tests a conditional the way Director does.
+--- @param name string A static conditional's name (driver.xml), or a dynamic one's condition statement.
+--- @param value string The VALUE chosen in programming.
+--- @param logic string|nil The LOGIC, "EQUAL" by default.
+--- @return any result What the driver answered.
+function Fixtures.test(name, value, logic)
+  local conditional = Fixtures.conditional(name)
+  return TestCondition(conditional and conditional.name or name, { VALUE = value, LOGIC = logic or "EQUAL" })
+end
+
+--- What programming reads when each event fires, recorded as it fires: the
+--- endpoint "Event endpoint is" holds for, the value the signal and display
+--- conditionals hold for, whether "Endpoint is online" holds for the event
+--- endpoint, and the Offline Endpoints variable.
+--- @type { event: string, at: integer, endpoint: string|nil, signal: string|nil, display: string|nil, online: boolean|nil, offline: string|nil }[]
+Fixtures.fires = {}
+
+--- The endpoint "Event endpoint is" holds right now, as "Decoder 3".
+--- @return string|nil endpoint The endpoint, or nil if it holds for none.
+function Fixtures.eventEndpoint()
+  for _, kind in ipairs({ "Encoder", "Decoder" }) do
+    for id = 1, 128 do
+      local label = kind .. " " .. id
+      if Fixtures.test("Event endpoint", label) == true then
+        return label
+      end
+    end
+  end
+  return nil
+end
+
+--- Which of a BOOL conditional's two values holds right now.
+--- @param name string The conditional's name.
+--- @param trueText string Its true_text.
+--- @param falseText string Its false_text.
+--- @return string|nil value The value that holds, or nil if neither does.
+local function boolValue(name, trueText, falseText)
+  if Fixtures.test(name, trueText) == true then
+    return trueText
+  elseif Fixtures.test(name, falseText) == true then
+    return falseText
+  end
+  return nil
+end
+
+local realFireEvent = C4.FireEvent
+function C4:FireEvent(name)
+  local endpoint = Fixtures.eventEndpoint()
+  local online = nil
+  if endpoint then
+    online = Fixtures.test("Endpoint is online", endpoint)
+  end
+  table.insert(Fixtures.fires, {
+    event = name,
+    at = Local.now(),
+    endpoint = endpoint,
+    signal = boolValue("EVENT_ENDPOINT_SIGNAL", "Present", "Absent"),
+    display = boolValue("EVENT_ENDPOINT_DISPLAY", "Connected", "Disconnected"),
+    online = online,
+    offline = Variables["Offline Endpoints"],
+  })
+  return realFireEvent(self, name)
+end
+
+--- Forgets the recorded fires.
+function Fixtures.clearFires()
+  Fixtures.fires = {}
+end
+
+--- The recorded fires of one event, as "Decoder 3" (with the state, for the
+--- signal and display events: "Encoder 1 Absent").
+--- @param event string The event name.
+--- @return string[] fires The fires, in order.
+function Fixtures.firesOf(event)
+  local list = {}
+  for _, fire in ipairs(Fixtures.fires) do
+    if fire.event == event then
+      local text = tostring(fire.endpoint)
+      if event == "Encoder Signal Changed" then
+        text = text .. " " .. tostring(fire.signal)
+      elseif event == "Decoder Display Changed" then
+        text = text .. " " .. tostring(fire.display)
+      end
+      list[#list + 1] = text
+    end
+  end
+  return list
+end
+
+--- The Print Endpoint Report line for one endpoint.
+--- @param label string "Decoder 3".
+--- @return string|nil line The line.
+function Fixtures.reportLine(label)
+  local _, _, report = require("testlib").capture(function()
+    ExecuteCommand("Print Endpoint Report", {})
+  end)
+  return report:match("%s(" .. label .. "[ -][^\n]*)")
 end
 
 Fixtures.Local = Local

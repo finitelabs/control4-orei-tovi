@@ -34,11 +34,20 @@ return {
   --- @type string
   NS_SERIAL = "TOVI_SERIAL",
 
-  --- Dynamic event and conditional namespace for per-endpoint health.
+  --- Dynamic conditional namespace for the programming conditionals whose list
+  --- is the discovered endpoints.
   --- @type string
-  NS_ENDPOINT = "TOVI_ENDPOINT",
+  NS_PROGRAMMING = "TOVI_PROGRAMMING",
 
   --- Persist key for saved routing presets.
   --- @type string
   PRESETS_PERSIST_KEY = "RoutingPresets",
+
+  --- Persist key for the events still waiting to fire, so a reload does not lose them.
+  --- @type string
+  ANNOUNCEMENTS_PERSIST_KEY = "Announcements",
+
+  --- Persist key for the sequence number of the last queued event taken off the queue.
+  --- @type string
+  ANNOUNCED_PERSIST_KEY = "Announced",
 }

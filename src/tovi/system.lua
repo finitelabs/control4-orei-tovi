@@ -4,7 +4,7 @@
 -- The controller pushes nothing, so health comes from TOV GET STATUS: NET for
 -- reachability, Sig for an encoder's input, HDMI for a decoder's display. Each
 -- apply*() call returns the transitions it saw, and the driver turns those into
--- variables, events, and proxy notifications. Rules that keep programming sane:
+-- events and proxy notifications. Rules that keep programming sane:
 --
 --  * Offline is debounced: an endpoint must read offline (or vanish from the
 --    table) on OFFLINE_POLLS consecutive polls before it is reported offline, so
@@ -15,6 +15,10 @@
 --  * The offline alert (the "offline for N minutes" trigger for power-cycling a
 --    PoE port) fires once when the threshold passes and then, if a repeat interval
 --    is set, again at each interval until the endpoint comes back.
+--  * Applying a poll, a health check, or a detail block writes nothing to
+--    storage: the driver calls save() once the poll, the check, or a whole
+--    detail sweep has been applied, and save() writes only when a persisted
+--    field changed. A quiet poll writes nothing.
 
 local log = require("lib.logging")
 local persist = require("lib.persist")
@@ -58,7 +62,6 @@ local ENDPOINTS_PERSIST_KEY = "Endpoints"
 --- @field kind EndpointKind The endpoint kind.
 --- @field id integer The endpoint id.
 --- @field value any The new value, where the change has one.
---- @field seeded boolean|nil A restored endpoint's first reading: update its variable, but it is not a transition.
 
 --- Fields persisted per endpoint; live readings (routes, signal) are re-read on
 --- the first poll and do not need to survive a reload.
@@ -77,6 +80,7 @@ local PERSISTED_FIELDS = {
 
 --- @class System
 --- @field _endpoints table<string, Endpoint> Endpoints by key ("ENC:2").
+--- @field _saved table<string, table> The persisted fields as last written or restored.
 --- @field firmware string|nil Controller firmware.
 --- @field hostname string|nil Controller host name.
 --- @field polled boolean Whether a status block has been applied since load.
@@ -109,20 +113,59 @@ function System:new()
       instance._endpoints[key] = endpoint
     end
   end
+  instance._saved = instance:_records()
   return instance
 end
 
---- Saves endpoint identity and health.
-function System:save()
-  local saved = {}
+--- The persisted fields of every endpoint.
+--- @private
+--- @return table<string, table> records Records by endpoint key.
+function System:_records()
+  local records = {}
   for key, endpoint in pairs(self._endpoints) do
     local record = {}
     for _, field in ipairs(PERSISTED_FIELDS) do
       record[field] = endpoint[field]
     end
-    saved[key] = record
+    records[key] = record
   end
-  persist:set(ENDPOINTS_PERSIST_KEY, not IsEmpty(saved) and saved or nil)
+  return records
+end
+
+--- Whether two sets of records hold the same persisted fields.
+--- @param a table<string, table> Records by endpoint key.
+--- @param b table<string, table> Records by endpoint key.
+--- @return boolean same True if no field differs.
+local function sameRecords(a, b)
+  for key, record in pairs(a) do
+    local other = b[key]
+    if not other then
+      return false
+    end
+    for _, field in ipairs(PERSISTED_FIELDS) do
+      if record[field] ~= other[field] then
+        return false
+      end
+    end
+  end
+  for key in pairs(b) do
+    if not a[key] then
+      return false
+    end
+  end
+  return true
+end
+
+--- Saves endpoint identity and health, if any of it changed since the last save.
+--- @return boolean saved Whether storage was written.
+function System:save()
+  local records = self:_records()
+  if sameRecords(records, self._saved) then
+    return false
+  end
+  persist:set(ENDPOINTS_PERSIST_KEY, not IsEmpty(records) and records or nil)
+  self._saved = records
+  return true
 end
 
 --- Looks up an endpoint.
@@ -163,12 +206,11 @@ function System:offlineCount()
   return offline, total
 end
 
---- Forgets an endpoint.
+--- Forgets an endpoint. The caller saves.
 --- @param kind EndpointKind The endpoint kind.
 --- @param id integer The endpoint id.
 function System:remove(kind, id)
   self._endpoints[System.key(kind, id)] = nil
-  self:save()
 end
 
 --- Forgets everything.
@@ -196,15 +238,13 @@ end
 --- @param value any The new value.
 --- @param changeType string|nil Change type to report when the value changes.
 --- @param quiet boolean True when the reading is not a transition (first sighting, or restored).
---- @param seed boolean|nil Report a quiet reading anyway, marked seeded, so its variable is set.
-local function track(changes, endpoint, field, value, changeType, quiet, seed)
+local function track(changes, endpoint, field, value, changeType, quiet)
   if value == nil or endpoint[field] == value then
     return
   end
   endpoint[field] = value
-  if changeType and (not quiet or seed) then
-    changes[#changes + 1] =
-      { type = changeType, kind = endpoint.kind, id = endpoint.id, value = value, seeded = quiet or nil }
+  if changeType and not quiet then
+    changes[#changes + 1] = { type = changeType, kind = endpoint.kind, id = endpoint.id, value = value }
   end
 end
 
@@ -283,15 +323,14 @@ function System:applyStatus(status, now)
       if not seeding then
         self:_reach(endpoint, row.online ~= false, now, changes)
       end
-      -- A restored endpoint's signal and display were not saved, so their first reading
-      -- after a reload still has to reach the variables, without firing transition events.
-      local restored = not seeding and endpoint.fresh == true
-      local quiet = seeding or restored
+      -- A restored endpoint's signal and display were not saved, so their first
+      -- reading after a reload is not a transition.
+      local quiet = seeding or endpoint.fresh == true
       endpoint.fresh = nil
       if group.kind == Protocol.Kind.ENCODER then
-        track(changes, endpoint, "signal", row.signal, "signal", quiet, restored)
+        track(changes, endpoint, "signal", row.signal, "signal", quiet)
       else
-        track(changes, endpoint, "hdmi", row.hdmi, "display", quiet, restored)
+        track(changes, endpoint, "hdmi", row.hdmi, "display", quiet)
         -- Routes are always reported, even on first sighting: the proxy needs them.
         track(changes, endpoint, "source", row.source, "source", false)
         track(changes, endpoint, "mode", row.mode, "mode", quiet)
@@ -314,7 +353,6 @@ function System:applyStatus(status, now)
     self:_reach(endpoint, false, now, changes)
   end
   self.polled = true
-  self:save()
   return changes
 end
 
@@ -341,7 +379,6 @@ function System:applyDetail(kind, details)
       log:debug("Detail for unknown endpoint %s %s", kind, id)
     end
   end
-  self:save()
   return changes
 end
 
@@ -422,9 +459,6 @@ function System:dueAlerts(now, thresholdS, repeatS, held)
   for _, endpoint in ipairs(due) do
     endpoint.alerts = endpoint.alerts + 1
     endpoint.lastAlert = now
-  end
-  if #due > 0 then
-    self:save()
   end
   return due
 end

@@ -161,7 +161,7 @@ do
   T.eq("which is answered CR LF and a prompt: connected", Properties["Driver Status"], "Connected")
   T.excludes("on that prompt, not on the status request", output, "carriage return")
   T.eq("the first command is the status poll", client.written[2], "TOV GET STATUS\r")
-  T.eq("whose echoed reply is read", Variables["Decoder 1 Source"], "1")
+  T.eq("whose echoed reply is read", Local.source(1), "1")
   T.excludes("and no greeting is taken for a reply", output, "Unexpected reply")
   T.excludes("or for output nobody asked for", output, "did not ask for")
 
@@ -180,7 +180,7 @@ do
       "\r",
       "TOV GET STATUS\r",
     })
-    T.eq(case .. "commands are executed", Variables["Decoder 1 Source"], delay == 400 and "1" or "2")
+    T.eq(case .. "commands are executed", Local.source(1), delay == 400 and "1" or "2")
     T.excludes(case .. "the greeting is not taken for a reply", output, "Unexpected reply")
     T.excludes(case .. "or for output nobody asked for", output, "did not ask for")
     T.excludes(case .. "and the CR's prompt is found behind it", output, "carriage return")
@@ -199,14 +199,14 @@ do
     reconnect()
     Local.advance(4000)
     T.eq("connected", Properties["Driver Status"], "Connected")
-    T.eq("the status is read", Variables["Decoder 1 Source"], "1")
+    T.eq("the status is read", Local.source(1), "1")
     ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
     Local.advance(500)
     T.eq("a route is made", h.emu.decoders[1].routes.video, 2)
-    T.eq("and its success is taken for one", Variables["Decoder 1 Source"], "2")
+    T.eq("and its success is taken for one", Local.source(1), "2")
     h.emu.decoders[1].routes.video = 1
     Local.advance(60 * 1000)
-    T.eq("polls go on reading", Variables["Decoder 1 Source"], "1")
+    T.eq("polls go on reading", Local.source(1), "1")
   end)
   local _, _, printed = T.capture(function()
     ExecuteCommand("Send Raw Command", { Command = "TOV GET DEC 999 STATUS" })
@@ -247,7 +247,7 @@ do
     "Connected",
     false,
   })
-  T.eq("its polls are still read", Variables["Decoder 1 Source"], "2")
+  T.eq("its polls are still read", Local.source(1), "2")
   local _, warnings = output:gsub("did not ask for", "")
   T.eq("and it says once what is in the way", warnings, 1)
   T.contains("with what to do about it", output, "its command line is shared")
@@ -263,7 +263,7 @@ do
   T.eq("nothing is sent while that and the greeting are arriving", h.net.current().written, {})
   Local.advance(9650)
   T.eq("a connection made meanwhile comes up", Properties["Driver Status"], "Connected")
-  T.eq("and reads its own polls", Variables["Decoder 1 Source"], "1")
+  T.eq("and reads its own polls", Local.source(1), "1")
   h.emu.bannerDelayMs = 0
   chatter:Cancel()
 
@@ -281,7 +281,7 @@ do
     "Connected",
     false,
   })
-  T.eq("and its polls are read again", { Variables["Decoder 1 Source"], Variables["Decoder 2 Source"] }, { "2", "1" })
+  T.eq("and its polls are read again", { Local.source(1), Local.source(2) }, { "2", "1" })
   h.net.separateReads = false
   other:Close()
   h.emu.decoders[2].routes.video = 0
@@ -298,10 +298,10 @@ do
   T.eq("connected", Properties["Driver Status"], "Connected")
   h.emu.decoders[1].routes.video = 1
   Local.advance(11 * 1000)
-  T.eq("the status is read without an echo in front of it", Variables["Decoder 1 Source"], "1")
+  T.eq("the status is read without an echo in front of it", Local.source(1), "1")
   h.emu.decoders[1].routes.video = 2
   Local.advance(11 * 1000)
-  T.eq("still parses status", Variables["Decoder 1 Source"], "2")
+  T.eq("still parses status", Local.source(1), "2")
   h.emu.echo = true
   h.emu.banner = true
 end
@@ -319,10 +319,10 @@ do
     T.eq(exitAtPrompt .. ": connected", Properties["Driver Status"], "Connected")
     T.truthy(exitAtPrompt .. ": and says so", Local.fired("Controller Connected"))
     T.eq(exitAtPrompt .. ": opens with a bare CR", h.net.current().written[1], "\r")
-    T.eq(exitAtPrompt .. ": commands are executed", Variables["Decoder 1 Source"], "1")
+    T.eq(exitAtPrompt .. ": commands are executed", Local.source(1), "1")
     h.emu.decoders[1].routes.video = 2
     Local.advance(60 * 1000)
-    T.eq(exitAtPrompt .. ": and keep being", Variables["Decoder 1 Source"], "2")
+    T.eq(exitAtPrompt .. ": and keep being", Local.source(1), "2")
     T.falsy(exitAtPrompt .. ": on the same connection", Local.fired("Controller Disconnected"))
   end
   T.eq("EXITGUEST was never sent", exitsSent(h.net), before)
@@ -363,12 +363,12 @@ do
   T.contains("and says what it was", output, "closed within 5 s of the controller being asked to leave guest mode")
   T.eq("it comes straight back", #h.net.clients, clients + 1)
   T.eq("and connects", Properties["Driver Status"], "Connected")
-  T.eq("to a command line that works", Variables["Decoder 1 Source"], "1")
+  T.eq("to a command line that works", Local.source(1), "1")
   T.eq("having sent EXITGUEST once", exitsSent(h.net) - before, 1)
   Local.resetRecords()
   h.emu.decoders[1].routes.video = 2
   Local.advance(60 * 1000)
-  T.eq("and not again", { exitsSent(h.net) - before, Variables["Decoder 1 Source"] }, { 1, "2" })
+  T.eq("and not again", { exitsSent(h.net) - before, Local.source(1) }, { 1, "2" })
   T.falsy("on a connection that stays up", Local.fired("Controller Disconnected"))
 
   -- The same controller, slow again on the next connection.
@@ -415,7 +415,7 @@ do
     #h.net.clients - clients,
     h.net.current().written[2],
     Properties["Driver Status"],
-    Variables["Decoder 1 Source"],
+    Local.source(1),
   }, { 1, 1, 2, "TOV GET STATUS\r", "Connected", "1" })
   Local.advance(began + 60 * 1000 - Local.now())
   h.emu.decoders[1].guest = { enabled = true, baudIndex = 5, bits = "8n1" }
@@ -432,7 +432,7 @@ do
     exitsAtPrompt(h.emu) - atPrompt,
     h.net.current().written[2],
     Properties["Driver Status"],
-    Variables["Decoder 1 Source"],
+    Local.source(1),
   }, { true, 2, 1, "TOV GET STATUS\r", "Connected", "2" })
   h.emu.decoders[1].guest = { enabled = false, baudIndex = 9, bits = "8n1" }
   Local.advance(began + 300 * 1000 - Local.now())
@@ -444,7 +444,7 @@ do
     exitsSent(h.net) - before,
     exitsAtPrompt(h.emu) - atPrompt,
     Properties["Driver Status"],
-    Variables["Decoder 1 Source"],
+    Local.source(1),
   }, { "TOV GET STATUS\r", 2, 1, "Connected", "1" })
   -- And so on for the rest of the ten minutes, however often the connection drops.
   for _ = 1, 14 do
@@ -472,7 +472,7 @@ do
   end)
   T.eq("connected", Properties["Driver Status"], "Connected")
   T.excludes("on the CR's prompt, not the status request", output, "carriage return")
-  T.eq("commands are executed", Variables["Decoder 1 Source"], "1")
+  T.eq("commands are executed", Local.source(1), "1")
   h.emu.blankPrefix = ""
 end
 
@@ -489,7 +489,7 @@ do
   T.eq("connected", Properties["Driver Status"], "Connected")
   T.eq("having opened with a bare CR", h.net.current().written[1], "\r")
   T.excludes("on the CR's prompt, not the status request", output, "carriage return")
-  T.eq("commands are executed", Variables["Decoder 1 Source"], "2")
+  T.eq("commands are executed", Local.source(1), "2")
   T.eq("without EXITGUEST", exitsSent(h.net), before)
   h.emu.banner = true
 end
@@ -505,10 +505,10 @@ do
     reconnect()
     Local.advance(2000)
     T.eq(case .. ": connected", Properties["Driver Status"], "Connected")
-    T.eq(case .. ": the status is read", Variables["Decoder 1 Source"], "1")
+    T.eq(case .. ": the status is read", Local.source(1), "1")
     ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
     Local.advance(500)
-    T.eq(case .. ": a success is taken for one", Variables["Decoder 1 Source"], "2")
+    T.eq(case .. ": a success is taken for one", Local.source(1), "2")
     local _, _, output = T.capture(function()
       ExecuteCommand("Send Raw Command", { Command = "TOV SET DEC 001 OUTPUT MUTE OFF" })
       ExecuteCommand("Send Raw Command", { Command = "TOV GET DEC 999 STATUS" })
@@ -537,10 +537,10 @@ do
   T.contains("takes longer", Properties["Driver Status"], "Connecting")
   Local.advance(2000)
   T.eq("but connects", Properties["Driver Status"], "Connected")
-  T.eq("commands are executed", Variables["Decoder 1 Source"], "1")
+  T.eq("commands are executed", Local.source(1), "1")
   h.emu.decoders[1].routes.video = 2
   Local.advance(60 * 1000)
-  T.eq("and keep being", Variables["Decoder 1 Source"], "2")
+  T.eq("and keep being", Local.source(1), "2")
   T.falsy("on the same connection", Local.fired("Controller Disconnected"))
 
   -- And takes seven seconds over its status, as a large system might. An
@@ -550,7 +550,7 @@ do
   reconnect()
   Local.advance(45 * 1000)
   T.eq("a slow status reply is waited for", Properties["Driver Status"], "Connected")
-  T.eq("and commands are executed", Variables["Decoder 1 Source"], "1")
+  T.eq("and commands are executed", Local.source(1), "1")
   T.falsy("on the same connection", Local.fired("Controller Disconnected"))
   T.eq("without EXITGUEST", exitsSent(h.net), before)
   h.emu.statusDelayMs = nil
@@ -620,7 +620,7 @@ do
     output,
     "was not answering until it was sent EXITGUEST, which it answered '[SUCCESS]Exit guest.'"
   )
-  T.eq("commands are executed", Variables["Decoder 1 Source"], "2")
+  T.eq("commands are executed", Local.source(1), "2")
   T.eq("one CR went out of the port, and nothing else", {
     #h.emu.serialSends - sends,
     h.emu.serialSends[#h.emu.serialSends].data,
@@ -656,10 +656,10 @@ do
     Local.advance(wait - early)
     T.falsy(case .. ": the driver leaves guest mode", h.emu.console.guest)
     T.eq(case .. ": connected", Properties["Driver Status"], "Connected")
-    T.eq(case .. ": commands are executed", Variables["Decoder 1 Source"], "1")
+    T.eq(case .. ": commands are executed", Local.source(1), "1")
     h.emu.decoders[1].routes.video = 2
     Local.advance(11 * 1000)
-    T.eq(case .. ": and keep being", Variables["Decoder 1 Source"], "2")
+    T.eq(case .. ": and keep being", Local.source(1), "2")
     T.falsy(case .. ": on the same connection", Local.fired("Controller Disconnected"))
     T.eq(case .. ": having asked once", exitsSent(h.net) - before, 1)
     T.eq(case .. ": and never at a normal prompt", exitsAtPrompt(h.emu), atPrompt)
@@ -763,7 +763,7 @@ do
   Local.resetRecords()
   Local.advance(150 * 1000)
   T.falsy("the driver leaves it", h.emu.console.guest)
-  T.eq("and carries on", { Properties["Driver Status"], Variables["Decoder 1 Source"] }, { "Connected", "1" })
+  T.eq("and carries on", { Properties["Driver Status"], Local.source(1) }, { "Connected", "1" })
   local onFirst = 0
   for index = written + 1, #client.written do
     if client.written[index]:find("EXITGUEST", 1, true) then
@@ -796,7 +796,7 @@ do
   Local.resetRecords()
   h.emu.decoders[1].routes.video = 2
   Local.advance(60 * 1000)
-  T.eq("the driver's commands are executed all along", Variables["Decoder 1 Source"], "2")
+  T.eq("the driver's commands are executed all along", Local.source(1), "2")
   T.falsy("on the same connection", Local.fired("Controller Disconnected"))
   T.eq("only what the other client typed went out of the port", {
     #h.emu.serialSends - sends,
@@ -806,7 +806,7 @@ do
   reconnect()
   Local.advance(2000)
   T.eq("a new connection finds a working command line", Properties["Driver Status"], "Connected")
-  T.eq("which executes", Variables["Decoder 1 Source"], "1")
+  T.eq("which executes", Local.source(1), "1")
   T.eq("and EXITGUEST is never sent", exitsSent(h.net), before)
   other:Close()
   h.emu.guestScope = "line"
@@ -834,7 +834,7 @@ do
       Local.advance(90 * 1000)
     end)
     T.eq(case .. ": connected", Properties["Driver Status"], "Connected")
-    T.eq(case .. ": the first poll gets its own reply", Variables["Decoder 1 Source"], "1")
+    T.eq(case .. ": the first poll gets its own reply", Local.source(1), "1")
     T.excludes(case .. ": no reply is taken for another command's", output, "Unexpected reply")
     T.excludes(case .. ": none fails on a stray answer", output, "failed")
     T.excludes(case .. ": and none is left over", output, "did not ask for")
@@ -971,7 +971,7 @@ do
   T.eq("opens with a bare CR", Local.serial[1].data, "\r")
   h.emu.decoders[2].routes.video = 1
   Local.advance(11 * 1000)
-  T.eq("polls over serial", Variables["Decoder 2 Source"], "1")
+  T.eq("polls over serial", Local.source(2), "1")
   -- A slow controller, in guest mode: its late answers are not taken for replies.
   h.emu.answerDelayMs = 1500
   h.emu.console.guest = { kind = "DEC", id = 1 }
@@ -981,7 +981,7 @@ do
     Local.advance(90 * 1000)
   end)
   T.eq("a slow one connects too", Properties["Driver Status"], "Connected")
-  T.eq("with replies paired to their commands", Variables["Decoder 2 Source"], "2")
+  T.eq("with replies paired to their commands", Local.source(2), "2")
   T.excludes("and none mistaken", output, "Unexpected reply")
   T.excludes("or left over", output, "did not ask for")
   h.emu.answerDelayMs = 0
@@ -1013,10 +1013,19 @@ do
   T.truthy("needs confirmation", Fixtures.bindingId("Decoder 1 IR"))
   ExecuteCommand("LUA_ACTION", { ACTION = "Reset_Driver", ["Are You Sure?"] = "Yes" })
   T.falsy("bindings removed", Fixtures.bindingId("Decoder 1 IR"))
-  T.eq("variables removed", Variables["Decoder 1 Online"], nil)
+  T.eq("the programming lists emptied", Fixtures.listItems("Endpoint is online"), {})
+  T.eq("so the endpoint answers nothing", Fixtures.test("Endpoint is online", "Decoder 1 - RX1"), false)
+  local variables = {}
+  for name, value in pairs(Variables) do
+    variables[#variables + 1] = name .. "=" .. value
+  end
+  table.sort(variables)
+  T.eq("and the variables start over", variables, { "Controller Online=0", "Offline Endpoints=0" })
   Local.advance(3000)
   T.eq("reconnected", Properties["Driver Status"], "Connected")
   T.truthy("rediscovered", Fixtures.bindingId("Decoder 1 IR"))
+  T.eq("and listed again", Fixtures.listItems("Endpoint is online")[3], "Decoder 1 - RX1")
+  T.eq("online", Fixtures.test("Endpoint is online", "Decoder 1 - RX1"), true)
 end
 
 T.section("A controller that hangs up when asked to leave guest mode")
@@ -1032,7 +1041,7 @@ do
   end)
   T.contains("is reported", output, "of the controller being asked to leave guest mode")
   T.eq("the driver reconnects", Properties["Driver Status"], "Connected")
-  T.eq("and works", Variables["Decoder 1 Source"], "1")
+  T.eq("and works", Local.source(1), "1")
   T.eq("having asked once", exitsSent(h.net) - before, 1)
   -- Guest mode again. The controller has answered commands since.
   h.emu.console.guest = { kind = "DEC", id = 1 }
@@ -1041,7 +1050,7 @@ do
   T.eq("once it has answered commands again, it is asked again", exitsSent(h.net) - before, 2)
   T.falsy("and leaves guest mode", h.emu.console.guest)
   T.eq("connected", Properties["Driver Status"], "Connected")
-  T.eq("and working", Variables["Decoder 1 Source"], "2")
+  T.eq("and working", Local.source(1), "2")
 
   -- A hang-up on EXITGUEST shows a command line that is reading, so the driver
   -- comes straight back, however long it had been leaving between attempts.

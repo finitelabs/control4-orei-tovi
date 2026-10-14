@@ -4,8 +4,8 @@
 --     those connections do not exist;
 --   * an encoder routed to a decoder inside the size is reported, and one beyond
 --     the size reads as no input;
---   * endpoints beyond the size are still discovered, monitored, and given IR and
---     RS-232 connections and programming;
+--   * endpoints beyond the size are still discovered, monitored, given IR and
+--     RS-232 connections, and listed in the programming conditionals;
 --   * instances of different sizes elect one update leader between them and keep
 --     their update settings in step.
 --
@@ -43,7 +43,24 @@ do
   T.eq("summary", Properties["Endpoints"], "4 encoders, 3 decoders")
   T.truthy("IR beyond the size", Fixtures.bindingId("Decoder 6 IR"))
   T.truthy("serial beyond the size", Fixtures.bindingId("Encoder 6 RS-232"))
-  T.eq("variables beyond the size", Variables["Decoder 6 Online"], "1")
+  Local.advance(3000)
+  T.eq("listed for programming beyond the size", Fixtures.listItems("Event endpoint"), {
+    "Encoder 1 - TX1",
+    "Encoder 2 - TX2",
+    "Encoder 5 - TX5",
+    "Encoder 6 - TX6",
+    "Decoder 1 - RX1",
+    "Decoder 2 - RX2",
+    "Decoder 6 - RX6",
+  })
+  T.eq("and monitored", Fixtures.test("Endpoint is online", "Decoder 6 - RX6"), true)
+  Fixtures.clearFires()
+  emu:setOnline("DEC", 6, false)
+  Local.advance(20 * 1000)
+  T.eq("with its own events", Fixtures.firesOf("Endpoint Offline"), { "Decoder 6" })
+  emu:setOnline("DEC", 6, true)
+  Local.advance(10 * 1000)
+  T.eq("both ways", Fixtures.firesOf("Endpoint Online"), { "Decoder 6" })
 end
 
 T.section("Only routes inside the size reach the proxy")
@@ -69,7 +86,7 @@ do
   ExecuteCommand("Route", { Decoder = "Decoder 6 - RX6", Encoder = "Encoder 5 - TX5", Signal = "Video" })
   Local.advance(500)
   T.eq("routed", emu.decoders[6].routes.video, 5)
-  T.eq("source variable", Variables["Decoder 6 Source"], "5")
+  T.contains("and known to the driver", Fixtures.reportLine("Decoder 6"), "video from 5")
   T.eq("but not reported to the proxy", ioc(), "")
 end
 

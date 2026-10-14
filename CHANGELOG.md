@@ -33,8 +33,10 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
 - IR and RS-232 connections for every encoder and decoder, so Control4 IR and
   serial device drivers control equipment through the endpoints. RS-232
   pass-through is send-only.
-- Endpoint health monitoring: Online, Offline, and Offline Alert events,
-  variables, and conditionals for every encoder and decoder.
+- Endpoint health monitoring with one fixed set of variables, events, and
+  conditionals for any number of endpoints: Endpoint Offline, Endpoint Online,
+  Endpoint Offline Alert, and signal and display events that name their endpoint
+  through the conditionals.
 - Programming commands for routing, decoder output, resolution, and mode, CEC
   display power, raw CEC, IR, and serial, relays and IO, identify, reboot, EDID
   copy, and video-wall and routing presets.

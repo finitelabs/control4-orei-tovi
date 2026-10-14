@@ -7,7 +7,6 @@ require("drivers-common-public.global.lib")
 require("lib.utils")
 
 --- @class Conditionals
---- @field _warned boolean Whether the warning that the stored conditionals do not read back as a table has been logged.
 --- A class representing conditionals.
 local Conditionals = {}
 Conditionals.__index = Conditionals
@@ -29,38 +28,15 @@ local CONDITIONAL_ID_START = 10
 --- @field conditionalId number
 --- @field name string
 
---- Whether two stored records hold the same data.
---- @param a any
---- @param b any
---- @return boolean same True if equal, field by field.
-local function sameRecord(a, b)
-  if type(a) ~= "table" or type(b) ~= "table" then
-    return a == b
-  end
-  for k, v in pairs(a) do
-    if not sameRecord(v, b[k]) then
-      return false
-    end
-  end
-  for k in pairs(b) do
-    if a[k] == nil then
-      return false
-    end
-  end
-  return true
-end
-
 --- Creates a new instance of the `Conditionals` class.
 --- @return Conditionals conditionals A new instance of the `Conditionals` class.
 function Conditionals:new()
   log:trace("Conditionals:new()")
   local instance = setmetatable({}, self)
-  instance._warned = false
   return instance
 end
 
---- Upserts a conditional into the conditionals table. Storage is written only
---- when the conditional is new or has changed; the test function is always set.
+--- Upserts a conditional into the conditionals table.
 --- @param namespace string The namespace for the conditional.
 --- @param key string The key for the conditional.
 --- @param conditional ConditionalConfig The conditional object to upsert.
@@ -68,10 +44,9 @@ end
 --- @return Conditional conditional The upserted conditional.
 function Conditionals:upsertConditional(namespace, key, conditional, testFunction)
   log:trace("Conditionals:upsertConditional(%s, %s, %s, <testFunction>)", namespace, key, conditional)
-  local conditionals = self:_peekConditionals()
-  local existing = Select(conditionals, namespace, key)
+  local conditionals = self:getConditionals()
   --- @type number
-  local conditionalId = Select(existing, "conditionalId") or self:_getNextConditionalId(conditionals)
+  local conditionalId = Select(conditionals, namespace, key, "conditionalId") or self:_getNextConditionalId()
 
   --- @type Conditional
   conditional = TableDeepCopy(conditional)
@@ -79,14 +54,13 @@ function Conditionals:upsertConditional(namespace, key, conditional, testFunctio
   conditional.conditionalId = conditionalId
   conditional.name = "CONDITIONAL_" .. conditionalId
 
+  conditionals[namespace] = conditionals[namespace] or {}
+  conditionals[namespace][key] = conditional
+
   TC[conditional.name] = testFunction
 
-  if not sameRecord(existing, conditional) then
-    conditionals[namespace] = conditionals[namespace] or {}
-    conditionals[namespace][key] = conditional
-    self:_saveConditionals(conditionals)
-  end
-  return TableDeepCopy(conditional)
+  self:_saveConditionals(conditionals)
+  return conditional
 end
 
 --- Deletes a conditional from the conditionals table.
@@ -94,7 +68,7 @@ end
 --- @param key string The key of the conditional.
 function Conditionals:deleteConditional(namespace, key)
   log:trace("Conditionals:deleteConditional(%s, %s)", namespace, key)
-  local conditionals = self:_peekConditionals()
+  local conditionals = self:getConditionals()
   --- @type Conditional|nil
   local conditional = Select(conditionals, namespace, key)
   if IsEmpty(conditional) then
@@ -118,12 +92,11 @@ end
 
 --- Gets the next available conditional ID.
 --- @private
---- @param conditionals table<string, table<string, Conditional>>? The conditionals table, if the caller has it.
 --- @return number conditionalId The next available conditional ID.
-function Conditionals:_getNextConditionalId(conditionals)
+function Conditionals:_getNextConditionalId()
   log:trace("Conditionals:_getNextConditionalId()")
   local currentConditionals = {}
-  for _, keys in pairs(conditionals or self:_peekConditionals()) do
+  for _, keys in pairs(self:getConditionals()) do
     for _, conditional in pairs(keys) do
       currentConditionals[conditional.conditionalId] = true
     end
@@ -140,57 +113,22 @@ end
 --- @diagnostic disable-next-line: unused
 function Conditionals:getConditionals()
   log:trace("Conditionals:getConditionals()")
-  local conditionals = persist:get(CONDITIONALS_PERSIST_KEY, {})
-  -- A table always: the library starts over from stored conditionals that are not one (see _peekConditionals)
-  return type(conditionals) == "table" and conditionals or {}
+  return persist:get(CONDITIONALS_PERSIST_KEY, {}) or {}
 end
 
---- The stored conditionals table itself, not a copy (see persist:peek).
---- @private
---- @return table<string, table<string, Conditional>> conditionals The conditionals table.
-function Conditionals:_peekConditionals()
-  local conditionals = persist:peek(CONDITIONALS_PERSIST_KEY, {})
-  if type(conditionals) ~= "table" then
-    -- Stored conditionals that do not read back as a table start over rather than fail every call
-    if not self._warned then
-      self._warned = true -- once, as every read comes here until the next save
-      log:warn("Stored %s does not read back as a table; starting over", CONDITIONALS_PERSIST_KEY)
-    end
-    return {}
-  end
-  return conditionals
-end
-
---- Saves the conditionals to persistent storage. The table is stored as it is,
---- so it must not be changed afterwards except to save it again.
+--- Saves the conditionals to persistent storage.
 --- @private
 --- @param conditionals table<string, table<string, Conditional>>? The conditionals table to save.
 --- @diagnostic disable-next-line: unused
 function Conditionals:_saveConditionals(conditionals)
   log:trace("Conditionals:_saveConditionals(%s)", conditionals)
-  persist:commit(CONDITIONALS_PERSIST_KEY, not IsEmpty(conditionals) and conditionals or nil)
-end
-
---- Opts the conditionals in to write-behind (see lib.persist): a change made
---- inside `persist:defer()` reaches storage at most once per `ms`.
---- @param ms number The flush interval in milliseconds.
---- @return void
-function Conditionals:setWriteBehind(ms)
-  log:trace("Conditionals:setWriteBehind(%s)", ms)
-  persist:setWriteBehind(CONDITIONALS_PERSIST_KEY, ms)
-end
-
---- Writes any change still waiting under write-behind to storage now.
---- @return void
-function Conditionals:flush()
-  log:trace("Conditionals:flush()")
-  persist:flush(CONDITIONALS_PERSIST_KEY)
+  persist:set(CONDITIONALS_PERSIST_KEY, not IsEmpty(conditionals) and conditionals or nil)
 end
 
 --- Resets all conditionals, removing them from the system and clearing persisted storage.
 function Conditionals:reset()
   log:trace("Conditionals:reset()")
-  for _, nsConditionals in pairs(self:_peekConditionals()) do
+  for _, nsConditionals in pairs(self:getConditionals()) do
     for _, conditional in pairs(nsConditionals) do
       log:debug("Removing conditional '%s' (id=%s)", conditional.name, conditional.conditionalId)
       TC[conditional.name] = nil
@@ -206,9 +144,9 @@ local conditionals = Conditionals:new()
 function GetConditionals()
   log:trace("GetConditionals()")
   local progConditionals = {}
-  for _, keys in pairs(conditionals:_peekConditionals()) do
+  for _, keys in pairs(conditionals:getConditionals()) do
     for _, conditional in pairs(keys) do
-      progConditionals[tostring(conditional.conditionalId)] = TableDeepCopy(conditional)
+      progConditionals[tostring(conditional.conditionalId)] = conditional
     end
   end
   return progConditionals

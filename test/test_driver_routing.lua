@@ -1,7 +1,7 @@
 -- Pins how the driver turns AV switch proxy messages into TOV routing commands,
 -- and controller state back into proxy notifications, against the in-process
 -- ToVi emulator:
---   * discovery creates per-endpoint bindings and variables, and the first poll
+--   * discovery creates per-endpoint bindings, and the first poll
 --     tells the proxy the current routes;
 --   * SET_INPUT honors the requested legs, Audio Follows Video, and the
 --     "... Follows Video" extras, and rapid selections coalesce and report only
@@ -59,9 +59,9 @@ do
   T.truthy("decoder serial binding", Fixtures.bindingId("Decoder 1 RS-232"))
   T.truthy("encoder IR binding", Fixtures.bindingId("Encoder 3 IR"))
   T.eq("bindings are IR_OUT providers", ShimDynamicBindings()[Fixtures.bindingId("Decoder 2 IR")].class, "IR_OUT")
-  T.eq("online variable", Variables["Decoder 1 Online"], "1")
-  T.eq("source variable", Variables["Decoder 1 Source"], "1")
-  T.eq("signal variable", Variables["Encoder 3 Signal"], "0")
+  T.eq("online", Fixtures.test("Endpoint is online", "Decoder 1 - Living Room"), true)
+  T.eq("source reported", Local.source(1), "1")
+  T.contains("signal read", Fixtures.reportLine("Encoder 3"), "signal no")
   T.eq("controller online variable", Variables["Controller Online"], "1")
   T.contains("current video route reported", ioc(), "1000>2000 V")
   T.contains("unrouted decoder reported as no input", ioc(), "-1>2001 V")
@@ -79,7 +79,7 @@ do
   T.eq("usb untouched", emu.decoders[2].routes.usb, 0)
   T.contains("video notified", ioc(), "1001>2001 V")
   T.contains("audio notified", ioc(), "1001>2001 A")
-  T.eq("source variable", Variables["Decoder 2 Source"], "2")
+  T.eq("source reported", Local.source(2), "2")
 end
 
 T.section("SET_INPUT audio-only leg")
@@ -132,7 +132,7 @@ do
   T.check("queued selections collapsed", switches <= 2, switches .. " video switches sent")
   T.excludes("a replaced selection is never reported", ioc(), "1001>2000")
   T.contains("the newest is (video was already on encoder 3)", ioc(), "1002>2000 A")
-  T.eq("source variable", Variables["Decoder 1 Source"], "3")
+  T.eq("source reported", Local.source(1), "3")
 end
 
 T.section("Room off")
@@ -394,7 +394,7 @@ do
   emu.decoders[1].routes.video = 3
   Local.advance(11000)
   T.contains("web GUI change reported", ioc(), "1002>2000 V")
-  T.eq("source variable follows", Variables["Decoder 1 Source"], "3")
+  T.eq("source reported follows", Local.source(1), "3")
 end
 
 T.section("A From column that reads 000 for a decoder with a source")
@@ -407,7 +407,7 @@ do
   Local.resetRecords()
   ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
   Local.advance(2000)
-  T.eq("the status block is what the video source is read from", Variables["Decoder 2 Source"], "0")
+  T.eq("the status block is what the video source is read from", Local.source(2), "0")
   T.contains("so the proxy is told there is no video input", ioc(), "-1>2001 V")
   T.contains("and the detail block what the audio source is", ioc(), "1000>2001 A")
   local _, _, report = T.capture(function()
@@ -416,7 +416,7 @@ do
   T.contains("the report shows both", report:match("Decoder 2 [^\n]*"), "video from 0, audio from 1")
   emu.decoders[2].from = nil
   Local.advance(11000)
-  T.eq("without it the route is read again", Variables["Decoder 2 Source"], "1")
+  T.eq("without it the route is read again", Local.source(2), "1")
 end
 
 T.section("A name that ends like the detail block's title")

@@ -2,7 +2,9 @@
 -- property, action, or programming command can never ship without its handler
 -- (or a handler outlive its XML): every OPC handler names a property, every EC
 -- handler an action or command and vice versa, every DYNAMIC_LIST parameter has
--- a GCPL list, and every static event and conditional is wired.
+-- a GCPL list, and every static event and conditional is wired. The events are
+-- ids 1-8 and the static conditionals ids 1-3, the whole of the fixed
+-- programming surface that driver.xml declares.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_xml.lua)
 
@@ -85,6 +87,47 @@ end
 local conditionalsXml = xml:match("<conditionals>(.-)</conditionals>") or ""
 for name in conditionalsXml:gmatch("<name>(.-)</name>") do
   T.check("TC." .. name, type(TC[name]) == "function")
+end
+
+T.section("Events 1-8")
+do
+  local byId = {}
+  for block in eventsXml:gmatch("<event>(.-)</event>") do
+    byId[#byId + 1] = block:match("<id>(.-)</id>") .. " " .. block:match("<name>(.-)</name>")
+  end
+  T.eq("in order", byId, {
+    "1 Controller Connected",
+    "2 Controller Disconnected",
+    "3 Endpoint Offline",
+    "4 All Endpoints Online",
+    "5 Endpoint Online",
+    "6 Endpoint Offline Alert",
+    "7 Encoder Signal Changed",
+    "8 Decoder Display Changed",
+  })
+end
+
+T.section("Static conditionals 1-3")
+do
+  local byId = {}
+  for block in conditionalsXml:gmatch("<conditional>(.-)</conditional>") do
+    byId[#byId + 1] = table.concat({
+      block:match("<id>(.-)</id>"),
+      block:match("<name>(.-)</name>"),
+      block:match("<type>(.-)</type>"),
+      block:match("<true_text>(.-)</true_text>"),
+      block:match("<false_text>(.-)</false_text>"),
+    }, " ")
+  end
+  T.eq("in order", byId, {
+    "1 CONTROLLER_CONNECTED BOOL Connected Disconnected",
+    "2 EVENT_ENDPOINT_SIGNAL BOOL Present Absent",
+    "3 EVENT_ENDPOINT_DISPLAY BOOL Connected Disconnected",
+  })
+  for block in conditionalsXml:gmatch("<conditional>(.-)</conditional>") do
+    local name = block:match("<name>(.-)</name>")
+    T.contains(name .. " reads as it tests", block:match("<description>(.-)</description>"), "is STRING")
+  end
 end
 
 T.finish()

@@ -6,9 +6,11 @@
 --     the OREI endpoint id: encoder N is connection 999 + N, decoder N is 1999 + N.
 --     Control4 cannot add AV connections at runtime, so the driver ships in fixed
 --     sizes (variants.json), each declaring its own count of them;
---   * polls TOV GET STATUS for routes and endpoint health, and exposes health as
---     variables, events (including "offline for N minutes", for power-cycling a
---     PoE port from programming), and conditionals;
+--   * polls TOV GET STATUS for routes and endpoint health, and exposes health to
+--     programming as one fixed set of variables, events (including "offline for
+--     N minutes", for power-cycling a PoE port), and conditionals, the same for
+--     any number of endpoints: an endpoint event names its endpoint through the
+--     conditionals;
 --   * gives every discovered encoder and decoder an IR_OUT and an RS_232 provider
 --     binding, so ordinary Control4 IR and serial device drivers (TVs, Apple TV,
 --     receivers) bind straight to the endpoint the device is wired to.
@@ -37,7 +39,6 @@ local constants = require("constants")
 local log = require("lib.logging")
 local persist = require("lib.persist")
 local values = require("lib.values")
-local events = require("lib.events")
 local conditionals = require("lib.conditionals")
 local bindings = require("lib.bindings")
 local Controller = require("tovi.controller")
@@ -92,9 +93,24 @@ local CEC_DISPLAY_OFF = "40 36"
 --- never holds IR, serial, or room selections for long.
 local REGISTRATION_TICK_MS = 20
 
---- The libraries save their whole table for every record they add. Inside
---- persist:defer() those saves are held and go out at most this often.
-local REGISTRATION_WRITE_BEHIND_MS = 5 * ONE_SECOND
+--- Events carry no data: programming learns which endpoint an event is about
+--- from the conditionals, when it runs. Endpoint events therefore fire one at a
+--- time, this far apart, so the programming for one can run before the next
+--- changes the event endpoint.
+local ANNOUNCE_GAP_MS = 250
+
+--- The first of a run of events waits this long, so the poll that queued it has
+--- finished, and updated Offline Endpoints, before programming runs.
+local ANNOUNCE_START_MS = 20
+
+--- The conditionals' endpoint lists are rebuilt this long after the last
+--- endpoint was discovered or renamed, so a whole discovery rebuilds them once.
+local CONDITIONAL_LIST_DELAY_MS = 2 * ONE_SECOND
+
+--- On a large system the names arrive one detail reply at a time for a minute or
+--- more, which would hold the lists back as long; they are rebuilt at least this
+--- often while that lasts.
+local CONDITIONAL_LIST_MAX_DELAY_MS = 10 * ONE_SECOND
 
 --- @type Controller
 local controller
@@ -125,7 +141,7 @@ local pendingRoomOff = {}
 --- decoder id -> true when the driver's last output write turned it off or failed.
 --- @type table<integer, boolean>
 local outputTurnedOff = {}
---- endpoint key -> the endpoint, while its Offline event is being held back.
+--- endpoint key -> the endpoint, while its Endpoint Offline event is being held back.
 --- @type table<string, { kind: EndpointKind, id: integer }>
 local heldOffline = {}
 --- endpoint key -> os.time() until which its outage events are held back.
@@ -135,7 +151,7 @@ local quietUntil = {}
 local anyOffline = false
 --- Encoder inputs and decoder outputs this size of the driver declares.
 local encoderSlots, decoderSlots = 0, 0
---- Endpoints waiting for their bindings and programming, in discovery order.
+--- Endpoints waiting for their bindings, in discovery order.
 --- @type { kind: EndpointKind, id: integer }[]
 local registrationQueue = {}
 --- endpoint key -> true while the endpoint is in registrationQueue.
@@ -194,13 +210,295 @@ local function endpointChoices(kind)
   return choices
 end
 
---- Variable name for one of an endpoint's readings ("Decoder 3 Online").
+--------------------------------------------------------------------------------
+-- Programming: one fixed set of events and conditionals for the whole system
+--------------------------------------------------------------------------------
+
+--- The endpoint an endpoint event is about, as the conditionals read it.
+--- @class EventEndpoint
+--- @field kind EndpointKind The endpoint kind.
+--- @field id integer The endpoint id.
+--- @field signal boolean|nil Encoder Signal Changed: whether the input signal is now present.
+--- @field display boolean|nil Decoder Display Changed: whether the display is now connected.
+
+--- A queued event.
+--- @class Announcement
+--- @field seq integer Its place in the order events are queued, kept across reloads.
+--- @field event string The event name (driver.xml).
+--- @field kind EndpointKind|nil The endpoint it is about; nil for All Endpoints Online.
+--- @field id integer|nil The endpoint id.
+--- @field signal boolean|nil Encoder Signal Changed: whether the input signal is now present.
+--- @field display boolean|nil Decoder Display Changed: whether the display is now connected.
+
+--- Events waiting to fire, oldest first.
+--- @type Announcement[]
+local announceQueue = {}
+--- Whether the announce timer is running.
+local announcing = false
+--- seq of the newest event queued.
+local lastSeq = 0
+--- Whether announceQueue has gained or lost events, other than by firing them,
+--- since storage last had it.
+local queueChanged = false
+--- What the most recent endpoint event was about.
+--- @type EventEndpoint|nil
+local eventEndpoint = nil
+--- list_items each programming conditional was last registered with in this load.
+--- @type table<string, string>
+local registeredLists = {}
+
+--- Fires the next queued event, then waits ANNOUNCE_GAP_MS before the one after.
+--- A change withdraws the queued events it undoes, except All Endpoints Online:
+--- an endpoint can go offline again while the returns before it are still
+--- firing, and then it no longer holds.
+local function announceNext()
+  local item, taken
+  while #announceQueue > 0 do
+    taken = table.remove(announceQueue, 1)
+    if taken.event ~= "All Endpoints Online" or (system:offlineCount()) == 0 then
+      item = taken
+      break
+    end
+    log:debug("Dropping %s: an endpoint is offline again", taken.event)
+  end
+  if taken then
+    -- Every event up to this one is dealt with; a reload replays only those after it.
+    persist:set(constants.ANNOUNCED_PERSIST_KEY, taken.seq)
+  end
+  if not item then
+    announcing = false
+    return
+  end
+  if item.kind then
+    eventEndpoint = { kind = item.kind, id = item.id, signal = item.signal, display = item.display }
+    log:debug("Firing %s for %s", item.event, endpointLabel(item.kind, item.id))
+  else
+    log:debug("Firing %s", item.event)
+  end
+  C4:FireEvent(item.event)
+  SetTimer("Announce", ANNOUNCE_GAP_MS, announceNext)
+end
+
+--- Starts the announce timer if events are waiting and it is not running.
+local function startAnnouncing()
+  if not announcing and #announceQueue > 0 then
+    announcing = true
+    SetTimer("Announce", ANNOUNCE_START_MS, announceNext)
+  end
+end
+
+--- Queues one of the driver's events.
+--- @param event string The event name (driver.xml).
+--- @param kind EndpointKind|nil The endpoint the event is about; nil for a system event.
+--- @param id integer|nil The endpoint id.
+--- @param state { signal: boolean|nil, display: boolean|nil }|nil The new reading the event reports.
+local function announce(event, kind, id, state)
+  lastSeq = lastSeq + 1
+  announceQueue[#announceQueue + 1] = {
+    seq = lastSeq,
+    event = event,
+    kind = kind,
+    id = id,
+    signal = state and state.signal,
+    display = state and state.display,
+  }
+  queueChanged = true
+  startAnnouncing()
+end
+
+--- Takes a queued event off the queue before it fires.
+--- @param event string The event name.
+--- @param kind EndpointKind|nil The endpoint it is about.
+--- @param id integer|nil The endpoint id.
+--- @return boolean withdrawn True if one was waiting.
+local function withdraw(event, kind, id)
+  for i, item in ipairs(announceQueue) do
+    if item.event == event and item.kind == kind and item.id == id then
+      table.remove(announceQueue, i)
+      queueChanged = true
+      return true
+    end
+  end
+  return false
+end
+
+--- Takes every queued event about an endpoint off the queue.
 --- @param kind EndpointKind The endpoint kind.
 --- @param id integer The endpoint id.
---- @param reading string The reading.
---- @return string name The variable name.
-local function variableName(kind, id, reading)
-  return endpointLabel(kind, id) .. " " .. reading
+local function withdrawAll(kind, id)
+  for i = #announceQueue, 1, -1 do
+    if announceQueue[i].kind == kind and announceQueue[i].id == id then
+      table.remove(announceQueue, i)
+      queueChanged = true
+    end
+  end
+end
+
+--- Writes the queue to storage if it changed. A poll's events reach storage with
+--- the health they report, so a reload before they fire still fires them.
+local function saveAnnouncements()
+  if not queueChanged then
+    return
+  end
+  queueChanged = false
+  persist:set(constants.ANNOUNCEMENTS_PERSIST_KEY, #announceQueue > 0 and announceQueue or nil)
+end
+
+--- Queues again the events a previous load had queued and not yet fired.
+local function restoreAnnouncements()
+  local through = tointeger(persist:get(constants.ANNOUNCED_PERSIST_KEY)) or 0
+  lastSeq = through
+  local stored = persist:get(constants.ANNOUNCEMENTS_PERSIST_KEY, {})
+  for _, item in ipairs(type(stored) == "table" and stored or {}) do
+    local seq = type(item) == "table" and tointeger(item.seq) or nil
+    if seq and seq > through and type(item.event) == "string" then
+      lastSeq = math.max(lastSeq, seq)
+      local kind, id = item.kind, tointeger(item.id)
+      if kind == nil or (type(kind) == "string" and system:get(kind, id)) then
+        announceQueue[#announceQueue + 1] = {
+          seq = seq,
+          event = item.event,
+          kind = kind,
+          id = id,
+          signal = item.signal,
+          display = item.display,
+        }
+      end
+    end
+  end
+  table.sort(announceQueue, function(a, b)
+    return a.seq < b.seq
+  end)
+  if #announceQueue > 0 then
+    log:info("Firing %d event(s) queued before the driver was reloaded", #announceQueue)
+  end
+  startAnnouncing()
+end
+
+--- Forgets queued events and the event endpoint.
+local function resetAnnouncements()
+  CancelTimer("Announce")
+  announceQueue, announcing, eventEndpoint, lastSeq, queueChanged = {}, false, nil, 0, false
+  persist:delete(constants.ANNOUNCEMENTS_PERSIST_KEY)
+  persist:delete(constants.ANNOUNCED_PERSIST_KEY)
+end
+
+--- Applies a BOOL conditional's VALUE and LOGIC to a state. An unknown state is
+--- false whichever value is tested.
+--- @param tParams table The conditional parameters.
+--- @param trueText string The true_text of the conditional.
+--- @param state boolean|nil The state.
+--- @return boolean result The result.
+local function boolTest(tParams, trueText, state)
+  if state == nil then
+    return false
+  end
+  local test = Select(tParams, "VALUE") == trueText
+  if Select(tParams, "LOGIC") == "NOT_EQUAL" then
+    return test ~= state
+  end
+  return test == state
+end
+
+function TC.EVENT_ENDPOINT_SIGNAL(_strConditionName, tParams)
+  return boolTest(tParams, "Present", eventEndpoint and eventEndpoint.signal)
+end
+
+function TC.EVENT_ENDPOINT_DISPLAY(_strConditionName, tParams)
+  return boolTest(tParams, "Connected", eventEndpoint and eventEndpoint.display)
+end
+
+--- The known endpoint a LIST conditional's chosen item names. Only the
+--- "Decoder 3" part is read, so a renamed endpoint still matches.
+--- @param tParams table The conditional parameters.
+--- @return Endpoint|nil endpoint The endpoint, or nil for an item that names none.
+local function chosenEndpoint(tParams)
+  local kind, id = parseEndpointChoice(Select(tParams, "VALUE"))
+  return kind and system:get(kind, id) or nil
+end
+
+--- The conditionals whose list is the discovered endpoints. An item that names
+--- no known endpoint is false in each.
+local PROGRAMMING_CONDITIONALS = {
+  {
+    key = "event_endpoint",
+    config = {
+      type = "LIST",
+      condition_statement = "Event endpoint",
+      description = "NAME event endpoint is LOGIC STRING",
+    },
+    test = function(_strConditionName, tParams)
+      local endpoint = chosenEndpoint(tParams)
+      if not endpoint then
+        return false
+      end
+      local matched = eventEndpoint ~= nil and eventEndpoint.kind == endpoint.kind and eventEndpoint.id == endpoint.id
+      if Select(tParams, "LOGIC") == "NOT_EQUAL" then
+        return not matched
+      end
+      return matched
+    end,
+  },
+  {
+    key = "endpoint_online",
+    config = {
+      type = "LIST",
+      condition_statement = "Endpoint is online",
+      description = "NAME endpoint STRING is online",
+    },
+    test = function(_strConditionName, tParams)
+      local endpoint = chosenEndpoint(tParams)
+      return endpoint ~= nil and endpoint.online == true
+    end,
+  },
+  {
+    key = "endpoint_offline",
+    config = {
+      type = "LIST",
+      condition_statement = "Endpoint is offline",
+      description = "NAME endpoint STRING is offline",
+    },
+    test = function(_strConditionName, tParams)
+      local endpoint = chosenEndpoint(tParams)
+      return endpoint ~= nil and endpoint.online ~= true
+    end,
+  },
+}
+
+--- Whether the conditionals' lists are waiting to be rebuilt.
+local listsStale = false
+
+--- Registers the programming conditionals with the current endpoint list. Their
+--- tests live only in memory, so this runs on every start; after that, only a
+--- changed list is written.
+local function refreshConditionals()
+  CancelTimer("ConditionalLists")
+  CancelTimer("ConditionalListsLatest")
+  listsStale = false
+  local items = {}
+  for _, choice in ipairs(endpointChoices(nil)) do
+    -- list_items is one comma-joined string, and names come from the controller.
+    items[#items + 1] = (choice:gsub(",", " "))
+  end
+  local list = table.concat(items, ",")
+  for _, definition in ipairs(PROGRAMMING_CONDITIONALS) do
+    if registeredLists[definition.key] ~= list then
+      local config = TableDeepCopy(definition.config)
+      config.list_items = list
+      conditionals:upsertConditional(constants.NS_PROGRAMMING, definition.key, config, definition.test)
+      registeredLists[definition.key] = list
+    end
+  end
+end
+
+--- Rebuilds the conditionals' lists once a run of discoveries or renames is
+--- over, or CONDITIONAL_LIST_MAX_DELAY_MS after the first of them while it lasts.
+local function refreshConditionalsSoon()
+  SetTimer("ConditionalLists", CONDITIONAL_LIST_DELAY_MS, refreshConditionals)
+  if not listsStale then
+    listsStale = true
+    SetTimer("ConditionalListsLatest", CONDITIONAL_LIST_MAX_DELAY_MS, refreshConditionals)
+  end
 end
 
 --------------------------------------------------------------------------------
@@ -235,9 +533,11 @@ local function updateSummary()
   if system.firmware then
     UpdateProperty("Controller Firmware", system.firmware)
   end
-  -- Edge-detect "everything is back" so the event means something.
+  -- Edge-detect "everything is back" so the event means something. One still
+  -- waiting moves behind the Endpoint Online events just queued.
   if offline == 0 and anyOffline then
-    C4:FireEvent("All Endpoints Online")
+    withdraw("All Endpoints Online")
+    announce("All Endpoints Online")
   end
   anyOffline = offline > 0
 end
@@ -435,151 +735,8 @@ local function detachEndpointBindings(kind, id)
 end
 
 --------------------------------------------------------------------------------
--- Per-endpoint programming (variables, events, conditionals)
+-- Endpoint registration (bindings)
 --------------------------------------------------------------------------------
-
---- Event definitions per endpoint kind: key suffix, name suffix, description.
-local EVENT_DEFINITIONS = {
-  [ENC] = {
-    { "offline", "Offline", "goes offline" },
-    { "online", "Online", "comes back online" },
-    { "alert", "Offline Alert", "has been offline for the Offline Alert time" },
-    { "signal_lost", "Signal Lost", "loses its input signal" },
-    { "signal_detected", "Signal Detected", "detects an input signal" },
-  },
-  [DEC] = {
-    { "offline", "Offline", "goes offline" },
-    { "online", "Online", "comes back online" },
-    { "alert", "Offline Alert", "has been offline for the Offline Alert time" },
-    { "display_disconnected", "Display Disconnected", "loses its display (hot-plug)" },
-    { "display_connected", "Display Connected", "detects its display (hot-plug)" },
-  },
-}
-
---- Fires one of an endpoint's events.
---- @param kind EndpointKind The endpoint kind.
---- @param id integer The endpoint id.
---- @param suffix string The event key suffix (see EVENT_DEFINITIONS).
-local function fireEndpointEvent(kind, id, suffix)
-  log:debug("Firing %s %s event", endpointLabel(kind, id), suffix)
-  events:fire(constants.NS_ENDPOINT, System.key(kind, id) .. ":" .. suffix)
-end
-
---- Builds a BOOL conditional test over a live endpoint reading.
---- @param kind EndpointKind The endpoint kind.
---- @param id integer The endpoint id.
---- @param trueText string The true_text of the conditional.
---- @param read fun(endpoint: Endpoint): boolean Reads the state.
---- @return fun(strConditionName: string, tParams: table): boolean test The test.
-local function conditionTest(kind, id, trueText, read)
-  return function(_strConditionName, tParams)
-    local endpoint = system:get(kind, id)
-    local state = endpoint ~= nil and read(endpoint) == true
-    local test = Select(tParams, "VALUE") == trueText
-    if Select(tParams, "LOGIC") == "NOT_EQUAL" then
-      return test ~= state
-    end
-    return test == state
-  end
-end
-
---- Creates an endpoint's variables (with current values), events, and
---- conditionals. Idempotent; run for every known endpoint on each start because
---- conditional test functions live only in memory.
---- @param kind EndpointKind The endpoint kind.
---- @param id integer The endpoint id.
-local function registerEndpointProgramming(kind, id)
-  local endpoint = system:get(kind, id)
-  if not endpoint then
-    return
-  end
-  local label = endpointLabel(kind, id)
-  local key = System.key(kind, id)
-  local now = os.time()
-
-  values:update(variableName(kind, id, "Online"), endpoint.online == true, "BOOL")
-  values:update(variableName(kind, id, "Offline Minutes"), System.offlineMinutes(endpoint, now), "NUMBER")
-  if kind == ENC then
-    values:update(variableName(kind, id, "Signal"), endpoint.signal == true, "BOOL")
-  else
-    values:update(variableName(kind, id, "Display Connected"), endpoint.hdmi == true, "BOOL")
-    values:update(variableName(kind, id, "Source"), endpoint.source or 0, "NUMBER")
-  end
-
-  for _, definition in ipairs(EVENT_DEFINITIONS[kind]) do
-    local suffix, name, description = definition[1], definition[2], definition[3]
-    events:getOrAddEvent(
-      constants.NS_ENDPOINT,
-      key .. ":" .. suffix,
-      label .. " " .. name,
-      "When " .. string.lower(label) .. " " .. description
-    )
-  end
-
-  conditionals:upsertConditional(
-    constants.NS_ENDPOINT,
-    key .. ":online",
-    {
-      type = "BOOL",
-      condition_statement = label .. " online",
-      description = "NAME " .. string.lower(label) .. " is STRING",
-      true_text = "Online",
-      false_text = "Offline",
-    },
-    conditionTest(kind, id, "Online", function(e)
-      return e.online
-    end)
-  )
-  if kind == ENC then
-    conditionals:upsertConditional(
-      constants.NS_ENDPOINT,
-      key .. ":signal",
-      {
-        type = "BOOL",
-        condition_statement = label .. " input signal",
-        description = "NAME " .. string.lower(label) .. " input signal is STRING",
-        true_text = "Present",
-        false_text = "Absent",
-      },
-      conditionTest(kind, id, "Present", function(e)
-        return e.signal
-      end)
-    )
-  else
-    conditionals:upsertConditional(
-      constants.NS_ENDPOINT,
-      key .. ":display",
-      {
-        type = "BOOL",
-        condition_statement = label .. " display",
-        description = "NAME " .. string.lower(label) .. " display is STRING",
-        true_text = "Connected",
-        false_text = "Disconnected",
-      },
-      conditionTest(kind, id, "Connected", function(e)
-        return e.hdmi
-      end)
-    )
-  end
-end
-
---- Deletes an endpoint's variables, events, and conditionals.
---- @param kind EndpointKind The endpoint kind.
---- @param id integer The endpoint id.
-local function unregisterEndpointProgramming(kind, id)
-  local key = System.key(kind, id)
-  local readings = kind == ENC and { "Online", "Offline Minutes", "Signal" }
-    or { "Online", "Offline Minutes", "Display Connected", "Source" }
-  for _, reading in ipairs(readings) do
-    values:delete(variableName(kind, id, reading))
-  end
-  for _, definition in ipairs(EVENT_DEFINITIONS[kind]) do
-    events:deleteEvent(constants.NS_ENDPOINT, key .. ":" .. definition[1])
-  end
-  for _, suffix in ipairs({ "online", "signal", "display" }) do
-    conditionals:deleteConditional(constants.NS_ENDPOINT, key .. ":" .. suffix)
-  end
-end
 
 --- Registers the next queued endpoint, then yields to Director before the next.
 local function registerNextEndpoint()
@@ -588,10 +745,7 @@ local function registerNextEndpoint()
     local kind, id = nextEndpoint.kind, nextEndpoint.id
     registrationQueued[System.key(kind, id)] = nil
     if system:get(kind, id) then
-      local ok, err = pcall(persist.defer, persist, function()
-        attachEndpointBindings(kind, id)
-        registerEndpointProgramming(kind, id)
-      end)
+      local ok, err = pcall(attachEndpointBindings, kind, id)
       if not ok then
         log:error("Could not register %s: %s", endpointLabel(kind, id), err)
       end
@@ -599,12 +753,10 @@ local function registerNextEndpoint()
   end
   if #registrationQueue > 0 then
     SetTimer("Registration", REGISTRATION_TICK_MS, registerNextEndpoint)
-  else
-    persist:flush()
   end
 end
 
---- Queues an endpoint's bindings and programming for registration.
+--- Queues an endpoint's bindings for registration.
 --- @param kind EndpointKind The endpoint kind.
 --- @param id integer The endpoint id.
 local function queueRegistration(kind, id)
@@ -632,38 +784,31 @@ local function isQuiet(kind, id)
   return untilTime ~= nil and os.time() < untilTime
 end
 
---- Updates offline durations and fires offline alerts that are due.
+--- Announces held-back outages whose grace has ended, and offline alerts that are due.
 local function checkHealth()
   if not system then
     return
   end
   local now = os.time()
-  for _, kind in ipairs({ ENC, DEC }) do
-    for _, endpoint in ipairs(system:list(kind)) do
-      -- An online endpoint's minutes are zeroed when it comes back; skipping it keeps
-      -- this cheap on a large system.
-      if not endpoint.online then
-        values:update(
-          variableName(kind, endpoint.id, "Offline Minutes"),
-          System.offlineMinutes(endpoint, now),
-          "NUMBER"
-        )
-      end
-    end
-  end
   -- An endpoint that is still offline when its reboot grace ends is announced then.
   for key, held in pairs(heldOffline) do
     if not isQuiet(held.kind, held.id) then
       heldOffline[key] = nil
       log:warn("%s did not come back after its reboot", endpointLabel(held.kind, held.id))
-      fireEndpointEvent(held.kind, held.id, "offline")
-      C4:FireEvent("Any Endpoint Offline")
+      announce("Endpoint Offline", held.kind, held.id)
     end
   end
   local thresholdS = (tointeger(Properties["Offline Alert (Minutes)"]) or 5) * 60
   local repeatS = (tointeger(Properties["Offline Alert Repeat (Minutes)"]) or 0) * 60
+  -- An endpoint has at most one alert waiting, so repeats cannot outrun the queue.
+  local alertWaiting = {}
+  for _, item in ipairs(announceQueue) do
+    if item.event == "Endpoint Offline Alert" then
+      alertWaiting[System.key(item.kind, item.id)] = true
+    end
+  end
   local due = system:dueAlerts(now, thresholdS, repeatS, function(endpoint)
-    return isQuiet(endpoint.kind, endpoint.id)
+    return alertWaiting[System.key(endpoint.kind, endpoint.id)] == true or isQuiet(endpoint.kind, endpoint.id)
   end)
   for _, endpoint in ipairs(due) do
     log:warn(
@@ -671,7 +816,7 @@ local function checkHealth()
       endpointLabel(endpoint.kind, endpoint.id),
       System.offlineMinutes(endpoint, now)
     )
-    fireEndpointEvent(endpoint.kind, endpoint.id, "alert")
+    announce("Endpoint Offline Alert", endpoint.kind, endpoint.id)
   end
 end
 
@@ -679,7 +824,9 @@ end
 --- state). Defined below handleChanges, which both uses it and is used by its reply.
 local wantDetail
 
---- Turns system changes into variables, events, and proxy notifications.
+--- Turns system changes into events and proxy notifications. A change that
+--- undoes one whose event has not fired yet withdraws that event instead of
+--- queuing its own, so no event fires about a state the driver knows has passed.
 --- @param changes SystemChange[] The changes.
 local function handleChanges(changes)
   for _, change in ipairs(changes) do
@@ -689,43 +836,39 @@ local function handleChanges(changes)
       log:info("Discovered %s", label)
       queueRegistration(kind, id)
       wantDetail(kind, id)
+      refreshConditionalsSoon()
     elseif change.type == "online" then
       log:info("%s is back online", label)
-      values:update(variableName(kind, id, "Online"), true, "BOOL")
-      values:update(variableName(kind, id, "Offline Minutes"), 0, "NUMBER")
       local key = System.key(kind, id)
+      withdraw("Endpoint Offline Alert", kind, id)
       if heldOffline[key] then
         -- Back before its outage was ever announced.
         heldOffline[key] = nil
-      else
-        fireEndpointEvent(kind, id, "online")
+      elseif not withdraw("Endpoint Offline", kind, id) then
+        announce("Endpoint Online", kind, id)
       end
     elseif change.type == "offline" then
       log:warn("%s is offline", label)
-      values:update(variableName(kind, id, "Online"), false, "BOOL")
       if isQuiet(kind, id) then
         heldOffline[System.key(kind, id)] = { kind = kind, id = id }
-      else
-        fireEndpointEvent(kind, id, "offline")
-        C4:FireEvent("Any Endpoint Offline")
+      elseif not withdraw("Endpoint Online", kind, id) then
+        announce("Endpoint Offline", kind, id)
       end
     elseif change.type == "signal" then
-      values:update(variableName(kind, id, "Signal"), value, "BOOL")
-      if not change.seeded then
-        fireEndpointEvent(kind, id, value and "signal_detected" or "signal_lost")
+      if not withdraw("Encoder Signal Changed", kind, id) then
+        announce("Encoder Signal Changed", kind, id, { signal = value == true })
       end
     elseif change.type == "display" then
-      values:update(variableName(kind, id, "Display Connected"), value, "BOOL")
-      if not change.seeded then
-        fireEndpointEvent(kind, id, value and "display_connected" or "display_disconnected")
+      if not withdraw("Decoder Display Changed", kind, id) then
+        announce("Decoder Display Changed", kind, id, { display = value == true })
       end
     elseif change.type == "source" then
-      values:update(variableName(kind, id, "Source"), value or 0, "NUMBER")
       notifyRoute(id, value, "VIDEO")
     elseif change.type == "audio" then
       notifyRoute(id, value, "AUDIO")
     elseif change.type == "name" then
       log:info("%s is named '%s'", label, value)
+      refreshConditionalsSoon()
     elseif change.type == "mode" then
       log:info("%s is in %s mode", label, value == "VW" and "video wall" or "matrix")
     end
@@ -751,6 +894,8 @@ local function fetchWantedDetails()
   end
   local wanted = table.remove(detailWanted, 1)
   if not wanted then
+    -- The sweep is over: one save for every detail it changed.
+    system:save()
     return
   end
   local kind, id = wanted.kind, wanted.id
@@ -825,6 +970,13 @@ local function wantAllDetails()
   fetchWantedDetails()
 end
 
+--- Writes whatever changed of the endpoints and the queued events, in the same
+--- callback that changed them.
+local function saveState()
+  system:save()
+  saveAnnouncements()
+end
+
 --- Reads the system status and applies it.
 local function poll()
   if not controller:isReady() or pollInFlight then
@@ -843,6 +995,7 @@ local function poll()
       handleChanges(system:applyStatus(status, os.time()))
       updateSummary()
       checkHealth()
+      saveState()
       if detailsDue then
         -- Only now is it known which restored endpoints are still there.
         detailsDue = false
@@ -860,7 +1013,10 @@ end
 local function restartPolling()
   local intervalS = tointeger(Properties["Poll Interval (Seconds)"]) or 10
   SetTimer("StatusPoll", math.max(MIN_POLL_INTERVAL_S, intervalS) * ONE_SECOND, poll, true)
-  SetTimer("HealthCheck", HEALTH_CHECK_INTERVAL_MS, checkHealth, true)
+  SetTimer("HealthCheck", HEALTH_CHECK_INTERVAL_MS, function()
+    checkHealth()
+    saveState()
+  end, true)
 end
 
 --------------------------------------------------------------------------------
@@ -886,7 +1042,7 @@ local function followSignals()
   return signals
 end
 
---- Routes one signal and reports the result to the proxy and variables.
+--- Routes one signal and reports the result to the proxy.
 --- @param decoder integer The decoder id (0 for every decoder).
 --- @param encoder integer The encoder id (0 for no source).
 --- @param signal Signal The signal.
@@ -915,7 +1071,6 @@ local function routeSignal(decoder, encoder, signal)
     for _, target in ipairs(decoders) do
       system:noteRoute(target, signal, encoder)
       if video then
-        values:update(variableName(DEC, target, "Source"), encoder, "NUMBER")
         notifyRoute(target, encoder, "VIDEO")
       end
       if audio then
@@ -1149,11 +1304,7 @@ local function onControllerState(state, detail)
 end
 
 function TC.CONTROLLER_CONNECTED(_strConditionName, tParams)
-  local test = Select(tParams, "VALUE") == "Connected"
-  if Select(tParams, "LOGIC") == "NOT_EQUAL" then
-    return test ~= wasConnected
-  end
-  return test == wasConnected
+  return boolTest(tParams, "Connected", wasConnected)
 end
 
 --- Data from the controller's rear RS-232 port, when the control method is
@@ -1252,11 +1403,6 @@ function OnDriverInit()
   log:trace("OnDriverInit()")
   readAvSlots()
 
-  values:setWriteBehind(REGISTRATION_WRITE_BEHIND_MS)
-  events:setWriteBehind(REGISTRATION_WRITE_BEHIND_MS)
-  conditionals:setWriteBehind(REGISTRATION_WRITE_BEHIND_MS)
-  bindings:setWriteBehind(REGISTRATION_WRITE_BEHIND_MS)
-
   -- Director resolves stored connections before OnDriverLateInit, so dynamic
   -- bindings and variables must exist by the end of OnDriverInit.
   values:restoreValues()
@@ -1267,14 +1413,11 @@ function OnDriverInit()
     onReady = onControllerReady,
     onState = onControllerState,
   })
-  persist:defer(function()
-    for _, kind in ipairs({ ENC, DEC }) do
-      for _, endpoint in ipairs(system:list(kind)) do
-        attachEndpointBindings(kind, endpoint.id)
-      end
+  for _, kind in ipairs({ ENC, DEC }) do
+    for _, endpoint in ipairs(system:list(kind)) do
+      attachEndpointBindings(kind, endpoint.id)
     end
-  end)
-  persist:flush()
+  end
 end
 
 function OnDriverLateInit()
@@ -1282,7 +1425,6 @@ function OnDriverLateInit()
   if not CheckMinimumVersion("Driver Status") then
     return
   end
-  events:restoreEvents()
 
   for p, _ in pairs(Properties) do
     local ok, err = pcall(OnPropertyChanged, p)
@@ -1291,17 +1433,13 @@ function OnDriverLateInit()
     end
   end
 
-  -- Conditional tests live only in memory, so every known endpoint registers again.
-  for _, kind in ipairs({ ENC, DEC }) do
-    for _, endpoint in ipairs(system:list(kind)) do
-      queueRegistration(kind, endpoint.id)
-    end
-  end
+  refreshConditionals()
   values:update("Controller Online", false, "BOOL")
   values:update("Offline Endpoints", (system:offlineCount()), "NUMBER")
   -- Seeded silently from restored health, so an outage that spans a reload still
   -- ends with All Endpoints Online.
   anyOffline = system:offlineCount() > 0
+  restoreAnnouncements()
 
   --#ifndef DRIVERCENTRAL
   SetTimer("UpdateCheck", 30 * ONE_MINUTE, function()
@@ -1325,6 +1463,9 @@ function OnDriverDestroyed()
   log:trace("OnDriverDestroyed()")
   gInitialized = false
   CancelTimer("Registration")
+  CancelTimer("Announce")
+  CancelTimer("ConditionalLists")
+  CancelTimer("ConditionalListsLatest")
   CancelTimer("StatusPoll")
   CancelTimer("HealthCheck")
   --#ifndef DRIVERCENTRAL
@@ -1336,7 +1477,6 @@ function OnDriverDestroyed()
   for _, emitter in pairs(irEmitters) do
     emitter:stop()
   end
-  persist:flush()
 end
 
 --------------------------------------------------------------------------------
@@ -1822,22 +1962,24 @@ function EC.Remove_Missing_Endpoints(tParams)
   if Select(tParams, "Are You Sure?") ~= "Yes" then
     return
   end
-  persist:defer(function()
-    for _, kind in ipairs({ ENC, DEC }) do
-      for _, endpoint in ipairs(system:list(kind)) do
-        if not endpoint.present then
-          log:info("Removing %s", endpointLabel(kind, endpoint.id))
-          detachEndpointBindings(kind, endpoint.id)
-          unregisterEndpointProgramming(kind, endpoint.id)
-          system:remove(kind, endpoint.id)
-          local key = System.key(kind, endpoint.id)
-          heldOffline[key], quietUntil[key] = nil, nil
+  for _, kind in ipairs({ ENC, DEC }) do
+    for _, endpoint in ipairs(system:list(kind)) do
+      if not endpoint.present then
+        log:info("Removing %s", endpointLabel(kind, endpoint.id))
+        detachEndpointBindings(kind, endpoint.id)
+        system:remove(kind, endpoint.id)
+        withdrawAll(kind, endpoint.id)
+        local key = System.key(kind, endpoint.id)
+        heldOffline[key], quietUntil[key] = nil, nil
+        if eventEndpoint and eventEndpoint.kind == kind and eventEndpoint.id == endpoint.id then
+          eventEndpoint = nil
         end
       end
     end
-  end)
-  persist:flush()
+  end
+  refreshConditionals()
   updateSummary()
+  saveState()
 end
 
 function EC.Reset_Driver(tParams)
@@ -1852,10 +1994,11 @@ function EC.Reset_Driver(tParams)
   irEmitters, serialPorts = {}, {}
   CancelTimer("Registration")
   registrationQueue, registrationQueued = {}, {}
+  resetAnnouncements()
   bindings:reset()
   values:reset()
-  events:reset()
   conditionals:reset()
+  registeredLists = {}
   system:reset()
   persist:delete(constants.PRESETS_PERSIST_KEY)
   reportedRoutes, outputTurnedOff, quietUntil, detailSweep = {}, {}, {}, {}
@@ -1864,6 +2007,7 @@ function EC.Reset_Driver(tParams)
   anyOffline = false
   values:update("Controller Online", false, "BOOL")
   values:update("Offline Endpoints", 0, "NUMBER")
+  refreshConditionals()
   UpdateProperty("Endpoints", "--")
   setStatus("Reset - Reconnecting...")
   restartController()

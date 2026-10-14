@@ -6,7 +6,9 @@
 --    IR hold cap, and session timeouts need time that moves on command.
 --    Local.advance(ms) fires due timers in order; os.time() follows the clock.
 --  * Recording for proxy notifies, serial writes, fired events, and property
---    writes (written through to Properties, as Director would).
+--    writes (written through to Properties, as Director would), and the route
+--    the proxy was last told of for each output, which outlives resetRecords as
+--    the proxy's own does.
 --  * The driver config values CheckMinimumVersion and OPC.Driver_Version read, and
 --    the AV switch capabilities a driver size declares (Local.avSize).
 
@@ -103,9 +105,31 @@ Local.proxy = {}
 Local.serial = {}
 Local.events = {}
 Local.attribs = {}
+--- output connection -> "VIDEO"/"AUDIO" -> input connection, from INPUT_OUTPUT_CHANGED.
+--- @type table<integer, table<string, integer>>
+Local.routes = {}
 
 function C4:SendToProxy(idBinding, strCommand, tParams, strMessage)
   table.insert(Local.proxy, { binding = idBinding, command = strCommand, params = tParams, message = strMessage })
+  if strCommand == "INPUT_OUTPUT_CHANGED" and type(tParams) == "table" then
+    local output = tonumber(tParams.OUTPUT)
+    local legs = Local.routes[output] or {}
+    legs[tParams.VIDEO == "True" and "VIDEO" or "AUDIO"] = tonumber(tParams.INPUT)
+    Local.routes[output] = legs
+  end
+end
+
+--- The encoder the proxy was last told feeds a decoder: "3" for encoder 3, "0"
+--- for no input, nil when nothing has been reported for that decoder.
+--- @param decoder integer The decoder id.
+--- @param leg string|nil "VIDEO" (the default) or "AUDIO".
+--- @return string|nil encoder The encoder id.
+function Local.source(decoder, leg)
+  local input = (Local.routes[1999 + decoder] or {})[leg or "VIDEO"]
+  if input == nil then
+    return nil
+  end
+  return tostring(input < 0 and 0 or input - 999)
 end
 
 function C4:SendToSerial(idBinding, data)
