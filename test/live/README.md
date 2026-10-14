@@ -46,6 +46,20 @@ hardware. Nothing here ships or runs in CI.
   routed to it, while its detail block goes on showing the route, and
   `from dec 2 route` prints the route there again. `help` lists the other
   commands.
+- `tovi_probe.py` talks Telnet to a real X4UH-CB (or the emulator) one step at a
+  time and logs every byte sent and received with its timing, on one or more
+  connections at once. It is how the behaviour recorded in
+  `docs/hardware-validation.md` was captured. `python3 -I test/live/tovi_probe.py --help`
+  lists the steps. Disconnect the driver first (clear its **IP Address**): it
+  shares the controller's one command line.
+- `tovi-probe.ps1` is a PowerShell version for a field tester on Windows, with
+  nothing to install. Its safe stage
+  (`powershell -ExecutionPolicy Bypass -File .\tovi-probe.ps1 -Address <controller-ip>`)
+  reads the greeting, status blocks, an error, `HELP`, and what `EXITGUEST` does
+  at a normal prompt. Its guest stage (`-Stage guest -Decoder N`) enters guest
+  mode on decoder N, sends `-Query` (hex bytes) to the device, opens a second
+  connection, and leaves with `EXITGUEST`. It writes a `.log` file next to itself
+  to send back.
 - `tovi_test_device/` is a minimal device driver that consumes IR (`IR_OUT`) and
   serial (`RS_232`) through the standard Director calls any device driver uses.
   Package it with
