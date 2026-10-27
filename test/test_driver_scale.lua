@@ -48,6 +48,7 @@ end
 
 --- The Endpoints table as storage holds it.
 local function stored()
+  ShimPersistLand()
   return Deserialize(C4:PersistGetValue("Endpoints")) or {}
 end
 

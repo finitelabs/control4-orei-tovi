@@ -1428,6 +1428,7 @@ end
 function Fixtures.remove(h)
   OnDriverDestroyed()
   Local.clearTimers()
+  ShimPersistLand()
   for _, key in ipairs({
     "Values",
     "Events",

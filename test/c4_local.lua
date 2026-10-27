@@ -59,6 +59,7 @@ end
 --- Moves the clock forward, firing every timer that comes due, in due order.
 --- @param ms integer Milliseconds to advance.
 function Local.advance(ms)
+  ShimPersistLand()
   local target = nowMs + ms
   while true do
     local nextTimer = nil
