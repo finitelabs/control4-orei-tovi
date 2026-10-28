@@ -328,6 +328,7 @@ do
   local twice, most = {}, 0
   for _ = 1, 6 * MINUTE_MS / POLL_MS do
     Local.advance(POLL_MS)
+    ShimPersistLand()
     local waiting = {}
     for _, item in ipairs(Deserialize(C4:PersistGetValue("Announcements")) or {}) do
       if item.event == "Endpoint Offline Alert" then
