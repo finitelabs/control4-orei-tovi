@@ -50,7 +50,7 @@ end
 
 -- Template handlers that exist in every driver regardless of its XML.
 local OPC_TEMPLATE = { suppressDebug = true }
-local EC_TEMPLATE = { suppressDebug = true }
+local EC_TEMPLATE = { suppressDebug = true, SET_UPDATE_SETTING = true }
 
 T.section("Property handlers")
 for name, handler in pairs(OPC) do

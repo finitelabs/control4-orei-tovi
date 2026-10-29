@@ -15,6 +15,7 @@ local T = require("testlib")
 local Fixtures = require("tovi_fixtures")
 local Local = Fixtures.Local
 
+package.loaded["lib.driver-filenames"] = { "orei_tovi_4x4.c4z", "orei_tovi_8x8.c4z" } -- what the build writes in
 local h = Fixtures.boot({
   avSize = { encoders = 4, decoders = 4 },
   emulator = {
@@ -93,16 +94,12 @@ end
 T.section("One update leader across every installed size")
 do
   local myId = C4:GetDeviceID()
-  DRIVER_FILENAMES = { "orei_tovi_4x4.c4z", "orei_tovi_8x8.c4z" }
   local installed = { ["orei_tovi_4x4.c4z"] = { [myId] = {} }, ["orei_tovi_8x8.c4z"] = { [myId - 1] = {} } }
   C4.GetDriverFileName = function()
     return "orei_tovi_4x4.c4z"
   end
   C4.GetDevicesByC4iName = function(_, filename)
     return installed[filename]
-  end
-  C4.SendUIRequest = function()
-    return ""
   end
   local sent = {}
   C4.SendToDevice = function(_, deviceId, command, params)
@@ -118,7 +115,13 @@ do
   T.eq("an 8x8 with a lower id leads", checks, 0)
   Properties["Update Channel"] = "Prerelease"
   OnPropertyChanged("Update Channel")
-  T.eq("settings reach the 8x8", sent, { string.format("%d UPDATE_PROPERTY Update Channel=Prerelease", myId - 1) })
+  T.eq("settings reach the 8x8", sent, { string.format("%d SET_UPDATE_SETTING Update Channel=Prerelease", myId - 1) })
+
+  sent = {}
+  ExecuteCommand("SET_UPDATE_SETTING", { Name = "Automatic Updates", Value = "Off" })
+  T.eq("and a setting from the 8x8 is taken", Properties["Automatic Updates"], "Off")
+  T.eq("without sending it back", sent, {})
+  Properties["Automatic Updates"] = "True"
 
   installed["orei_tovi_8x8.c4z"] = { [myId + 1] = {} }
   Local.advance(30 * 60 * 1000)
