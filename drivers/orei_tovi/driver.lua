@@ -23,9 +23,6 @@ DC_X = nil
 DC_FILENAME = "orei_tovi___SIZE__.c4z"
 --#else
 DRIVER_GITHUB_REPO = "finitelabs/control4-orei-tovi"
-DRIVER_FILENAMES = {
-  -- #variant-filenames orei_tovi
-}
 --#endif
 
 require("lib.utils")
@@ -47,7 +44,9 @@ local Protocol = require("tovi.protocol")
 local SerialPort = require("tovi.serial")
 local Session = require("tovi.session")
 local System = require("tovi.system")
+local updateSettings = require("lib.update-settings")
 --#ifndef DRIVERCENTRAL
+local driverFilenames = require("lib.driver-filenames")
 local githubUpdater = require("lib.github-updater")
 --#endif
 
@@ -1334,7 +1333,7 @@ end
 --- @return integer[] ids The ids.
 local function getDriverIds()
   local filenames = { C4:GetDriverFileName() }
-  for _, filename in ipairs(DRIVER_FILENAMES) do
+  for _, filename in ipairs(driverFilenames) do
     if filename ~= filenames[1] then
       filenames[#filenames + 1] = filename
     end
@@ -1353,26 +1352,12 @@ local function getDriverIds()
   return ids
 end
 
---- Pushes an update setting to the other instances so they stay in lockstep.
---- SetDeviceProperties only writes when the value differs, so this cannot loop.
---- @param propertyName string The property.
---- @param propertyValue string The value.
-local function syncPropertyToOtherInstances(propertyName, propertyValue)
-  local myId = C4:GetDeviceID()
-  for _, deviceId in ipairs(getDriverIds()) do
-    if deviceId ~= myId then
-      log:info("Syncing '%s' = '%s' to device %d", propertyName, propertyValue, deviceId)
-      SetDeviceProperties(deviceId, { [propertyName] = propertyValue }, true)
-    end
-  end
-end
-
 --- Updates the driver from GitHub releases.
 --- @param forceUpdate? boolean Force the update even if the driver is up to date.
 function UpdateDrivers(forceUpdate)
   log:trace("UpdateDrivers(%s)", forceUpdate)
   githubUpdater
-    :updateAll(DRIVER_GITHUB_REPO, DRIVER_FILENAMES, Properties["Update Channel"] == "Prerelease", forceUpdate)
+    :updateAll(DRIVER_GITHUB_REPO, driverFilenames, Properties["Update Channel"] == "Prerelease", forceUpdate)
     :next(function(updatedDrivers)
       if not IsEmpty(updatedDrivers) then
         log:info("Updated driver(s): %s", table.concat(updatedDrivers, ","))
@@ -1540,12 +1525,10 @@ end
 
 function OPC.Automatic_Updates(propertyValue)
   log:trace("OPC.Automatic_Updates('%s')", propertyValue)
-  --#ifndef DRIVERCENTRAL
   if not gInitialized then
     return
   end
-  syncPropertyToOtherInstances("Automatic Updates", propertyValue)
-  --#endif
+  updateSettings:share("Automatic Updates", propertyValue)
 end
 
 --#ifndef DRIVERCENTRAL
@@ -1554,9 +1537,15 @@ function OPC.Update_Channel(propertyValue)
   if not gInitialized then
     return
   end
-  syncPropertyToOtherInstances("Update Channel", propertyValue)
+  updateSettings:share("Update Channel", propertyValue)
 end
 --#endif
+
+--- An update setting changed on another instance.
+function EC.SET_UPDATE_SETTING(params)
+  log:trace("EC.SET_UPDATE_SETTING(%s)", params)
+  updateSettings:take(params)
+end
 
 --------------------------------------------------------------------------------
 -- Programming command helpers

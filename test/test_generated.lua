@@ -97,7 +97,7 @@ do
   T.contains("own fragment spliced in", driverXml, "<!-- #embed generated/connections___SIZE__.xml -->")
   T.contains("package named per size", c4zproj, 'name="orei_tovi___SIZE__"')
   T.contains("DriverCentral file name per size", driverLua, 'DC_FILENAME = "orei_tovi___SIZE__.c4z"')
-  T.contains("updater lists every size", driverLua, "-- #variant-filenames orei_tovi")
+  T.contains("updater lists every size", driverLua, 'require("lib.driver-filenames")')
   -- An unbalanced block does not fail the build: it only prints an error and
   -- lets one distribution's code into the other.
   local opens, closes = 0, 0
