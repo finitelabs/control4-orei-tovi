@@ -41,3 +41,8 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
   display power, raw CEC, IR, and serial, relays and IO, identify, reboot, EDID
   copy, and video-wall and routing presets.
 - Automatic driver updates via GitHub or DriverCentral.
+  <!-- #ifdef DRIVERCENTRAL -->
+- Added a `Support Code` property to the OREI ToVi Matrix driver. A code from
+  Finite Labs support opens the driver's Lua tab in Composer for an hour; leave
+  it blank otherwise.
+  <!-- #endif -->
