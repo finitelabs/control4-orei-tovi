@@ -147,9 +147,6 @@ use a larger size.
 
 ## Driver Installation
 
-Driver installation and setup are similar to most other IP-based drivers. Below
-is an outline of the basic steps for your convenience.
-
 1. Download the latest `control4-orei-tovi.zip` from
    [Github](https://github.com/finitelabs/control4-orei-tovi/releases/latest).
 
