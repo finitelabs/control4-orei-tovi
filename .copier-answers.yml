@@ -6,7 +6,7 @@ distributions: drivercentral oss
 extra_build_secrets: ''
 extra_required_checks: ''
 github_org: finitelabs
-icon_style: shaped
+icon_style: square
 primary_color: '#D03B34'
 project_description: Control4 driver for OREI ToVi integration. Connect your Control4
     system to an OREI ToVi AV-over-IP system (X4UH-CB) to switch video and audio,
