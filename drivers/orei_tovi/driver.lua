@@ -1448,6 +1448,10 @@ function OnDriverLateInit()
   restartController()
 end
 
+--#ifdef DRIVERCENTRAL
+OnDriverLateInit = diagnostics:wrapLateInit(OnDriverLateInit)
+--#endif
+
 function OnDriverDestroyed()
   log:trace("OnDriverDestroyed()")
   gInitialized = false
