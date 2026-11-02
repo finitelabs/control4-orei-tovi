@@ -1413,19 +1413,7 @@ function Fixtures.boot(opts)
   local net = Fixtures.network(emu, opts.network)
   dofile(Fixtures.DRIVER)
   OnDriverInit()
-  -- The DriverCentral arm runs the late init under diagnostics:wrap, which reports an error and
-  -- carries on. A test boot fails on it instead.
-  local diagnostics = require("lib.diagnostics")
-  local lateInitError
-  diagnostics.captureError = function(self, message, traceback, source)
-    lateInitError = lateInitError or string.format("%s: %s\n%s", source, message, traceback or "")
-    return getmetatable(self).captureError(self, message, traceback, source)
-  end
-  OnDriverLateInit()
-  diagnostics.captureError = nil
-  if lateInitError then
-    error("the late init failed: " .. lateInitError, 0)
-  end
+  ShimLateInit()
   if opts.connect ~= false then
     -- Connect, sync (300 ms for the greeting, 300 ms of quiet), first poll and details.
     Local.advance(2000)
