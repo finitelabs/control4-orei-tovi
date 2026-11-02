@@ -156,7 +156,6 @@ use a larger size.
 
 1. Use the "Search" tab to find the "OREI ToVi Matrix" driver of that size and
    add it to the room where the equipment rack is.
-   <br><img alt="Search Drivers" src="./images/search-drivers.png" width="250"/>
 
 1. Connect the driver to the controller as described in
    [Connecting to the Controller](#connecting-to-the-controller).
