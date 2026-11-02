@@ -197,7 +197,6 @@ for setting it up.
 
 1. Use the "Search" tab to find the "OREI ToVi Matrix" driver of that size and
    add it to the room where the equipment rack is.
-   <br><img alt="Search Drivers" src="./images/search-drivers.png" width="250"/>
 
 1. Select the newly added driver in the "System Design" tab. You will notice
    that the `Cloud Status` reflects the license state. If you have purchased a
@@ -222,7 +221,6 @@ for setting it up.
 
 1. Use the "Search" tab to find the "OREI ToVi Matrix" driver of that size and
    add it to the room where the equipment rack is.
-   <br><img alt="Search Drivers" src="./images/search-drivers.png" width="250"/>
 
 1. Connect the driver to the controller as described in
    [Connecting to the Controller](#connecting-to-the-controller).
