@@ -2024,6 +2024,9 @@ function EC.Reset_Driver(tParams)
   values:update("Offline Endpoints", 0, "NUMBER")
   refreshConditionals()
   UpdateProperty("Endpoints", "--")
+  --#ifdef DRIVERCENTRAL
+  UpdateProperty("Cloud Monitoring", "Enabled", true)
+  --#endif
   setStatus("Reset - Reconnecting...")
   restartController()
 end

@@ -1011,8 +1011,10 @@ T.section("Reset Driver")
 do
   ExecuteCommand("LUA_ACTION", { ACTION = "Reset_Driver", ["Are You Sure?"] = "No" })
   T.truthy("needs confirmation", Fixtures.bindingId("Decoder 1 IR"))
+  Properties["Cloud Monitoring"] = "Disabled"
   ExecuteCommand("LUA_ACTION", { ACTION = "Reset_Driver", ["Are You Sure?"] = "Yes" })
   T.falsy("bindings removed", Fixtures.bindingId("Decoder 1 IR"))
+  T.eq("Cloud Monitoring is back on, as at install", Properties["Cloud Monitoring"], "Enabled")
   T.eq("the programming lists emptied", Fixtures.listItems("Endpoint is online"), {})
   T.eq("so the endpoint answers nothing", Fixtures.test("Endpoint is online", "Decoder 1 - RX1"), false)
   local variables = {}
