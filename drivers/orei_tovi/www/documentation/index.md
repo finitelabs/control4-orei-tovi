@@ -546,6 +546,12 @@ Forgets the whole system and the saved routing presets, then reconnects and
 discovers the endpoints from scratch. The [conditionals'](#conditionals)
 endpoint lists are empty until the endpoints are discovered again.
 
+<!-- #ifdef DRIVERCENTRAL -->
+
+It also turns Cloud Monitoring back on, as a fresh install has it.
+
+<!-- #endif -->
+
 **Parameters:**
 
 - **Are You Sure?** \[ **_No_** | Yes \] - Confirmation to reset the driver.
