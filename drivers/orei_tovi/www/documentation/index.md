@@ -19,12 +19,8 @@ ______________________________________________________________________
 
 # <span style="color:#D03B34">Overview</span>
 
-<!-- #ifndef DRIVERCENTRAL -->
-
 > DISCLAIMER: This software is neither affiliated with nor endorsed by either
 > Control4 or OREI.
-
-<!-- #endif -->
 
 Integrate an [OREI ToVi](https://www.orei.com) AV-over-IP system (X4UH series)
 into Control4. One driver talks to the X4UH-CB controller, over the network or
