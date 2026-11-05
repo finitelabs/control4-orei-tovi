@@ -17,11 +17,7 @@
 -- The controller pushes nothing, so everything it does not report on its own
 -- comes from polling; the API reference this is built against is FW 1.10.03.
 
---#ifdef DRIVERCENTRAL
-DC_PID = 962
-DC_X = nil
-DC_FILENAME = "orei_tovi___SIZE__.c4z"
---#else
+--#ifndef DRIVERCENTRAL
 DRIVER_GITHUB_REPO = "finitelabs/control4-orei-tovi"
 --#endif
 
@@ -46,6 +42,7 @@ local Session = require("tovi.session")
 local System = require("tovi.system")
 local updateSettings = require("lib.update-settings")
 --#ifdef DRIVERCENTRAL
+local drivercentral = require("lib.drivercentral")
 local supportCode = require("lib.support-code")
 local diagnostics = require("lib.diagnostics")
 --#endif
@@ -512,6 +509,16 @@ end
 --- @param text string The status.
 local function setStatus(text)
   C4:UpdateProperty("Driver Status", text)
+end
+
+--- Whether the license gate holds the driver stopped. An OSS build has no gate.
+--- @return boolean
+local function stopped()
+  local held = false
+  --#ifdef DRIVERCENTRAL
+  held = not drivercentral:licensed()
+  --#endif
+  return held
 end
 
 --- Refreshes the Endpoints summary and the Driver Status while connected.
@@ -1014,6 +1021,9 @@ end
 
 --- (Re)starts the status poll timer at the configured interval.
 local function restartPolling()
+  if stopped() then
+    return
+  end
   local intervalS = tointeger(Properties["Poll Interval (Seconds)"]) or 10
   SetTimer("StatusPoll", math.max(MIN_POLL_INTERVAL_S, intervalS) * ONE_SECOND, poll, true)
   SetTimer("HealthCheck", HEALTH_CHECK_INTERVAL_MS, function()
@@ -1256,6 +1266,9 @@ end
 
 --- Applies the connection properties and (re)connects.
 local function restartController()
+  if stopped() then
+    return
+  end
   local method = Properties["Control Method"] == "Serial" and Controller.Method.SERIAL or Controller.Method.NETWORK
   local host = tostring(Properties["IP Address"] or ""):gsub("^%s+", ""):gsub("%s+$", "")
   controller:configure({
@@ -1283,6 +1296,13 @@ end
 --- @param state ControllerState The new state.
 --- @param detail string|nil Extra detail.
 local function onControllerState(state, detail)
+  --#ifdef DRIVERCENTRAL
+  -- Stopped by the license: no connection state to show, and no event for a controller that has not gone anywhere.
+  if stopped() then
+    setStatus(drivercentral.UNLICENSED_STATUS)
+    return
+  end
+  --#endif
   local connected = state == Controller.State.CONNECTED
   if state == Controller.State.NOT_CONFIGURED then
     setStatus(Properties["Control Method"] == "Serial" and "Not configured" or "Enter the controller's IP address")
@@ -1380,8 +1400,7 @@ end
 
 function OnDriverInit()
   --#ifdef DRIVERCENTRAL
-  require("cloud-client-byte")
-  C4:AllowExecute(false)
+  drivercentral:startClient()
   --#else
   C4:AllowExecute(true)
   --#endif
@@ -1444,6 +1463,25 @@ function OnDriverLateInit()
 
   gInitialized = true
   setStatus("Ready")
+  --#ifdef DRIVERCENTRAL
+  -- Started before the first poll or connect, so a build without a product sends nothing.
+  drivercentral:startGate(function(licensed)
+    if licensed then
+      log:info("License active; connecting to the controller")
+      restartPolling()
+      restartController()
+    else
+      log:warn("No active license; disconnecting from the controller")
+      CancelTimer("StatusPoll")
+      CancelTimer("HealthCheck")
+      controller:stop()
+      for _, emitter in pairs(irEmitters) do
+        emitter:stop()
+      end
+      setStatus(drivercentral.UNLICENSED_STATUS)
+    end
+  end)
+  --#endif
   restartPolling()
   restartController()
 end
