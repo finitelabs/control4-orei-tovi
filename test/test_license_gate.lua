@@ -71,6 +71,10 @@ do
   T.eq("a route, a refresh, a reconnect and a minute of polls send nothing", lines, 0)
   T.eq("and open no connection", #net.clients, clients)
   T.eq("Driver Status still says why", Properties["Driver Status"], "No active license")
+  ExecuteCommand("Reset Driver", { ["Are You Sure?"] = "Yes" })
+  round(3)
+  T.eq("Reset Driver while stopped leaves Driver Status saying why", Properties["Driver Status"], "No active license")
+  T.eq("and opens no connection", #net.clients, clients)
 end
 
 T.section("A license reconnects it at once")

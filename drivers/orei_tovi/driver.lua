@@ -2040,6 +2040,8 @@ function EC.Reset_Driver(tParams)
     return
   end
   log:print("Resetting driver")
+  -- Before the stop, so a stopped driver's state callback writes why it stays down over it.
+  setStatus("Reset - Reconnecting...")
   controller:stop()
   for _, emitter in pairs(irEmitters) do
     emitter:stop()
@@ -2065,7 +2067,6 @@ function EC.Reset_Driver(tParams)
   --#ifdef DRIVERCENTRAL
   UpdateProperty("Cloud Monitoring", "Enabled", true)
   --#endif
-  setStatus("Reset - Reconnecting...")
   restartController()
 end
 
