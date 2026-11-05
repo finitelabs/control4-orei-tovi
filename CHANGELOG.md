@@ -49,4 +49,7 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
   `Diagnostics Snapshot` action to the driver. Cloud Monitoring sends Finite
   Labs an hourly report of the driver's memory use and a report of each error it
   hits; the documentation says what they hold.
+- The driver needs an active DriverCentral license or trial. Five minutes
+  without one, it disconnects from the controller and Driver Status reads
+  `No active license`; a license reconnects it at once.
   <!-- #endif -->
