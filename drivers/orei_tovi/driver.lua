@@ -1434,11 +1434,9 @@ function OnDriverLateInit()
     return
   end
 
+  -- The router runs each handler in its own xpcall and reports its error, so the rest still run.
   for p, _ in pairs(Properties) do
-    local ok, err = pcall(OnPropertyChanged, p)
-    if not ok then
-      log:error("OnPropertyChanged('%s') failed: %s", p, tostring(err))
-    end
+    OnPropertyChanged(p)
   end
 
   refreshConditionals()
