@@ -702,3 +702,10 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
   display power, raw CEC, IR, and serial, relays and IO, identify, reboot, EDID
   copy, and video-wall and routing presets.
 - Automatic driver updates via GitHub or DriverCentral.
+
+### Changed
+
+- Changed Log Level in the DriverCentral build to stop at `4 - Debug`:
+  `5 - Trace` and `6 - Ultra` are offered only while a Support Code from Finite
+  Labs support has the Lua tab open, and a driver set to either goes back to
+  `4 - Debug`.
