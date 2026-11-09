@@ -1,2 +1,8 @@
 # <output name>|<query>: one listing photo per line, in upload order. README.md lists the fields.
-# 1-overview|img=overview.png&fit=1&t=Title%20of%20the%20photo&s=One%20sentence%20on%20what%20it%20shows.
+01-routing|img=composer-route.png&fit=1&t=Routing&s=Route%20any%20source%20to%20any%20room%2C%20with%20every%20encoder%20and%20decoder%20by%20name.
+02-connections|img=composer-connections.png&fit=1&t=One%20AV%20switch&s=Each%20encoder%20is%20an%20input%20and%20each%20decoder%20an%20output%20of%20one%20Control4%20AV%20switch.
+03-follows-video|img=composer-follows-video.png&fit=1&t=Follows%20video&s=Audio%2C%20USB%2C%20IR%2C%20RS-232%20and%20CEC%20follow%20video%2C%20or%20switch%20on%20their%20own.
+04-pass-through|img=composer-pass-through.png&fit=1&t=IR%20and%20RS-232%20pass-through&s=Send%20IR%20and%20RS-232%20to%20the%20device%20at%20each%20encoder%20and%20decoder.
+05-monitoring|img=composer-monitoring.png&fit=1&t=Monitoring&s=An%20alert%20when%20an%20encoder%20or%20decoder%20stays%20offline.
+06-programming|img=composer-programming.png&fit=1&t=Programming&s=Events%2C%20conditionals%20and%20commands%20for%20every%20encoder%20and%20decoder%20in%20Control4%20programming.
+07-setup|img=composer-setup.png&fit=1&t=Setup&s=Enter%20the%20controller%27s%20IP%20address%2C%20or%20connect%20over%20RS-232.
