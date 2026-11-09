@@ -205,7 +205,7 @@
           <item>Serial</item>
         </items>
         <default>Network</default>
-        <description>How the driver reaches the X4UH-CB controller: Telnet over the network, or the controller's rear RS-232 port through a Control4 serial port bound to the Controller RS-232 connection.</description>
+        <description>Network for Telnet, or Serial for the controller's rear RS-232 port.</description>
       </property>
       <property>
         <name>IP Address</name>
@@ -247,7 +247,7 @@
           <item>No</item>
         </items>
         <default>Yes</default>
-        <description>When a room selects a video source, also route that encoder's audio to the decoder.</description>
+        <description>When a room selects a video source, also route its audio.</description>
       </property>
       <property>
         <name>USB Follows Video</name>
@@ -257,7 +257,7 @@
           <item>Yes</item>
         </items>
         <default>No</default>
-        <description>When a room selects a video source, also route USB (KVM) between the decoder and that encoder.</description>
+        <description>When a room selects a video source, also route USB (KVM) with it.</description>
       </property>
       <property>
         <name>IR Follows Video</name>
@@ -267,7 +267,7 @@
           <item>Yes</item>
         </items>
         <default>No</default>
-        <description>When a room selects a video source, also extend IR between the decoder and that encoder.</description>
+        <description>When a room selects a video source, also extend IR with it.</description>
       </property>
       <property>
         <name>RS-232 Follows Video</name>
@@ -277,7 +277,7 @@
           <item>Yes</item>
         </items>
         <default>No</default>
-        <description>When a room selects a video source, also extend RS-232 between the decoder and that encoder.</description>
+        <description>When a room selects a video source, also extend RS-232 with it.</description>
       </property>
       <property>
         <name>CEC Follows Video</name>
@@ -287,7 +287,7 @@
           <item>Yes</item>
         </items>
         <default>No</default>
-        <description>When a room selects a video source, also extend CEC between the decoder and that encoder.</description>
+        <description>When a room selects a video source, also extend CEC with it.</description>
       </property>
       <property>
         <name>Room Off Action</name>
@@ -319,7 +319,7 @@
         <minimum>1</minimum>
         <maximum>1440</maximum>
         <default>5</default>
-        <description>How long an endpoint must stay offline before the Endpoint Offline Alert event fires for it.</description>
+        <description>How long an endpoint stays offline before the Endpoint Offline Alert fires.</description>
       </property>
       <property>
         <name>Offline Alert Repeat (Minutes)</name>
@@ -327,7 +327,7 @@
         <minimum>0</minimum>
         <maximum>1440</maximum>
         <default>0</default>
-        <description>Fire the Endpoint Offline Alert event again at this interval while the endpoint stays offline. 0 fires it once per outage.</description>
+        <description>Repeat the Endpoint Offline Alert at this interval. 0 fires it once per outage.</description>
       </property>
       <property>
         <name>Pass-Through</name>
@@ -342,7 +342,7 @@
           <item>No</item>
         </items>
         <default>Yes</default>
-        <description>Send each IR code as many times as the device driver's repeat count asks. Set to No if codes register twice.</description>
+        <description>Repeat each IR code as the device driver asks. Set No if codes register twice.</description>
       </property>
     </properties>
     <actions>
