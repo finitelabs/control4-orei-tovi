@@ -683,29 +683,18 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
 
 ### Added
 
-- Initial release.
-- Control for OREI ToVi AV-over-IP systems (X4UH-CB controller, X4UH-UC-ETX
-  encoders, X4UH-KVM-ERX decoders). One driver controls the whole system over
-  the network (Telnet) or the controller's RS-232 port.
-- Native Control4 matrix switching (AV switch proxy): room source selection with
-  separate video and audio, Audio/USB/IR/RS-232/CEC Follows Video, and a choice
-  of what room off does.
-- Seven driver sizes, from 4x4 to 128x128, one `.c4z` each.
-- IR and RS-232 connections for every encoder and decoder, so Control4 IR and
-  serial device drivers control equipment through the endpoints. RS-232
-  pass-through is send-only.
-- Endpoint health monitoring with one fixed set of variables, events, and
-  conditionals for any number of endpoints: Endpoint Offline, Endpoint Online,
-  Endpoint Offline Alert, and signal and display events that name their endpoint
-  through the conditionals.
-- Programming commands for routing, decoder output, resolution, and mode, CEC
-  display power, raw CEC, IR, and serial, relays and IO, identify, reboot, EDID
-  copy, and video-wall and routing presets.
-- Automatic driver updates via GitHub or DriverCentral.
-
-### Changed
-
-- Changed Log Level in the DriverCentral build to stop at `4 - Debug`:
-  `5 - Trace` and `6 - Ultra` are offered only while a Support Code from Finite
-  Labs support has the Lua tab open, and a driver set to either goes back to
-  `4 - Debug`.
+- Added the OREI ToVi Matrix driver, which controls a whole OREI ToVi AV-over-IP
+  system through its controller over the network or RS-232
+- Added native Control4 matrix switching with separate video and audio, and a
+  choice of what room off does
+- Added settings to have audio, USB, IR, RS-232 and CEC follow video
+- Added seven driver sizes from 4x4 to 128x128
+- Added IR and send-only RS-232 connections for every encoder and decoder, so
+  Control4 IR and serial drivers control equipment through them
+- Added endpoint health monitoring, with Endpoint Offline, Endpoint Online and
+  Endpoint Offline Alert events, signal and display events, and conditionals
+  that name the endpoint
+- Added programming commands for routing, decoder output, resolution and mode,
+  CEC, IR and serial, relays and IO, identify, reboot, EDID copy, and video wall
+  and routing presets
+- Added automatic driver updates from GitHub or DriverCentral
