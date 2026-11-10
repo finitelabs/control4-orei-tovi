@@ -4,18 +4,22 @@
 
 Control an OREI ToVi AV-over-IP system from Control4 as a native matrix switch.
 Each encoder is a source and each decoder an output, so rooms switch sources as
-they do on any Control4 matrix, and every endpoint's IR and RS-232 ports carry
-commands to the equipment behind it.
+they do on any Control4 matrix. Every encoder and decoder also gets IR and
+RS-232 connections, so Control4's IR and serial drivers reach the equipment
+behind it.
 
 ## Features
 
 - One driver for the whole system, over the network or RS-232
 - Native Control4 matrix switching, with separate video and audio
 - Audio, USB, IR, RS-232 and CEC that can follow video
-- IR and RS-232 connections for every encoder and decoder
-- Endpoint health monitoring with offline and online events
-- Programming commands for routing, presets, CEC and endpoint control
-- Driver sizes from 4x4 to 128x128
+- A choice of what room off does: turn the decoder's output off, disconnect the
+  source, or leave it connected
+- IR and RS-232 connections for every encoder and decoder, with IR hold for
+  volume ramping
+- Endpoint health monitoring with offline, online and alert events
+- Programming commands for routing, presets, CEC, relays and endpoint control
+- Route changes made in OREI's app or web interface shown in Control4
 
 ## System requirements
 
@@ -23,3 +27,13 @@ commands to the equipment behind it.
 - An OREI ToVi X4UH-CB controller with its encoders and decoders added to it
 - A network connection to the X4UH-CB control port with Telnet on, or a Control4
   RS-232 port wired to it
+
+## Compatibility
+
+Built for the OREI ToVi X4UH series, with driver sizes from 4x4 to 128x128.
+
+| Model        | Type            |
+| ------------ | --------------- |
+| X4UH-CB      | ToVi controller |
+| X4UH-UC-ETX  | ToVi encoder    |
+| X4UH-KVM-ERX | ToVi decoder    |
