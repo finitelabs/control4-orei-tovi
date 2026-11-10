@@ -2,6 +2,9 @@
 
 ## Overview
 
+*This software is neither affiliated with nor endorsed by either Control4 or
+OREI.*
+
 Control an OREI ToVi AV-over-IP system from Control4 as a native matrix switch.
 Each encoder is a source and each decoder an output, so rooms switch sources as
 they do on any Control4 matrix. Every encoder and decoder also gets IR and
@@ -13,8 +16,8 @@ behind it.
 - One driver for the whole system, over the network or RS-232
 - Native Control4 matrix switching, with separate video and audio
 - Audio, USB, IR, RS-232 and CEC that can follow video
-- A choice of what room off does: turn the decoder's output off, disconnect the
-  source, or leave it connected
+- Room off that turns the decoder's output off, disconnects the source or leaves
+  it connected, as you choose
 - IR and RS-232 connections for every encoder and decoder, with IR hold for
   volume ramping
 - Endpoint health monitoring with offline, online and alert events
