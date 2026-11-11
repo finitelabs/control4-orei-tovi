@@ -22,5 +22,22 @@ function ExecuteCommand(strCommand, tParams)
     end
   elseif strCommand == "SendSerial" then
     C4:SendToSerial(SERIAL_BINDING, "VOL?\r")
+  elseif strCommand == "SendSerialBurst" then
+    for _, query in ipairs({ "VOL?\r", "PWR?\r", "INP?\r" }) do
+      C4:SendToSerial(SERIAL_BINDING, query)
+    end
   end
+end
+
+local received = 0
+
+--- What the ToVi driver hands back from the port.
+function ReceivedFromSerial(idBinding, strData)
+  received = received + #strData
+  local shown = strData:gsub("[^\32-\126]", function(c)
+    return string.format("\\x%02X", c:byte())
+  end)
+  print("ToVi Test Device: received on binding " .. tostring(idBinding) .. ": " .. shown)
+  C4:UpdateProperty("Last Received", shown)
+  C4:UpdateProperty("Bytes Received", tostring(received))
 end

@@ -1075,6 +1075,67 @@ do
   b.close()
 end
 
+T.section("A device on a port answers only in guest mode for that port")
+do
+  local b = bench({
+    encoders = { [1] = {} },
+    decoders = {
+      [1] = { device = "echo" },
+      [2] = {
+        device = function(bytes)
+          return bytes == "ka 01 ff\r" and "a 01 OK01x" or nil
+        end,
+      },
+    },
+  })
+  local emu = b.emu
+  local other = b.connect()
+  b.ask("TOV SET DEC 000 GUEST ON BR 5 BIT 8n1")
+  local verdict = line("TOV SET DEC 001 SENDGUEST HEX 48 65", "[SUCCESS]Set decoder 001 serial guest message success.")
+  T.eq("SENDGUEST prints its verdict", b.ask("TOV SET DEC 001 SENDGUEST HEX 48 65"), verdict)
+  Local.advance(1000)
+  T.eq("and not what the device sends back", b.client.received, verdict)
+  T.eq("which is dropped", emu.portReplies, { { kind = "DEC", id = 1, data = "He", heard = false } })
+
+  T.eq("in guest mode", b.ask("TOV SET DEC 001 GUEST"), "TOV SET DEC 001 GUEST\r\n")
+  T.eq("the device's answer is not there at once", b.send("PING\r"), "")
+  Local.advance(20)
+  T.eq("it arrives 20 ms later", b.client.received, "PING\r")
+  T.eq("on every connection", other.received:sub(-5), "PING\r")
+  T.eq("and is heard", emu.portReplies[2].heard, true)
+  b.client.received = ""
+  emu:fromPort("DEC", 2, "a 02 OK00x")
+  T.eq("another port's bytes are dropped", b.client.received, "")
+  emu:fromPort("DEC", 1, "\255\0A")
+  Local.advance(20)
+  T.eq("a 0xFF from the port arrives doubled over Telnet", b.client.received, "\255\255\0A")
+  T.eq("EXITGUEST ends guest mode as before", b.send("EXITGUEST"), EXITED)
+  Local.advance(1000)
+  T.eq("and nothing comes after it", b.client.received, EXITED)
+
+  b.ask("\r")
+  b.ask("TOV SET DEC 002 GUEST")
+  b.send("ka 01 ff\r")
+  Local.advance(20)
+  T.eq("a scripted device answers what it knows", b.client.received, "a 01 OK01x")
+  b.send("kf 01 ff\r")
+  Local.advance(1000)
+  T.eq("and nothing to the rest", b.client.received, "")
+  b.send("EXITGUEST")
+  b.close()
+
+  b = bench({ guestScope = "session", decoders = { [1] = { device = "echo" } } })
+  other = b.connect()
+  b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1")
+  b.ask("TOV SET DEC 001 GUEST")
+  other.received = ""
+  b.send("PING\r")
+  Local.advance(20)
+  T.eq("in a client's own guest mode that client hears it", b.client.received, "PING\r")
+  T.eq("and no other", other.received, "")
+  b.close()
+end
+
 T.section("Timing")
 do
   local b = bench({ promptDelayMs = 300 })

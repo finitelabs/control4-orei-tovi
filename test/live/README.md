@@ -33,6 +33,9 @@ hardware. Nothing here ships or runs in CI.
   - `--banner welcome|prompt|none`: what a client is sent on connect: the Telnet
     options, the greeting and the prompt (the default), the prompt alone, or
     nothing.
+  - `--device-echo`: put a device on every endpoint's port that answers what
+    leaves the port with the same bytes 20 ms later, as a port with TX wired to
+    RX would. What it sends reaches a client only in guest mode for that port.
 
   An endpoint's port has to be set `GUEST ON` before `... GUEST` enters guest
   mode for it, for example `TOV SET DEC 001 GUEST ON BR 5 BIT 8n1`.
@@ -44,8 +47,11 @@ hardware. Nothing here ships or runs in CI.
   set `GUEST ON`, and `guestport dec 2 on` lets it in again. `from dec 2 0`
   prints `000` in that decoder's `From` column of `TOV GET STATUS` whatever is
   routed to it, while its detail block goes on showing the route, and
-  `from dec 2 route` prints the route there again. `help` lists the other
-  commands.
+  `from dec 2 route` prints the route there again. `device dec 2 echo` puts a
+  device that answers with what it receives on that decoder's port,
+  `device dec 2 reply OK\r` one that answers anything with `OK` and a CR, and
+  `device dec 2 off` takes it away. `serial dec 2 ...` sends bytes from that
+  port at once. `help` lists the other commands.
 - `tovi_probe.py` talks Telnet to a real X4UH-CB (or the emulator) one step at a
   time and logs every byte sent and received with its timing, on one or more
   connections at once. It is how the behaviour recorded in
@@ -58,5 +64,7 @@ hardware. Nothing here ships or runs in CI.
   `cd test/live/tovi_test_device && zip ../tovi_test_device.c4z driver.xml driver.lua`,
   add it to the project, and bind its **IR** and **Serial** connections to an
   encoder's or decoder's IR and RS-232 connections on the ToVi driver. Its actions
-  send IR (pulse, a one-second hold, a toggle code three times) and serial. The
-  emulator log shows what reached the controller.
+  send IR (pulse, a one-second hold, a toggle code three times) and serial (one
+  query, or three in a row). The emulator log shows what reached the controller,
+  and the device's **Last Received** and **Bytes Received** properties, and its
+  Lua output, show what the ToVi driver handed back from the port.

@@ -44,6 +44,14 @@ param. and writes usb in small letters; --no-cr-prompt prints no prompt for an
 empty line; --no-blank-line prints the prompt straight after a one-line reply;
 and --no-sendguest rejects SENDGUEST the way firmware older than 1.10.03 does.
 
+A port can have a device on it that answers what leaves the port 20 ms later:
+--device-echo puts one on every port that sends back what it receives, as a
+port with TX wired to RX would, and `device dec 2 ...` on the console sets one
+port's. What a device sends reaches a client only in guest mode for that port;
+at a normal prompt it is dropped, as nothing a device sent back after SENDGUEST
+appeared on a controller. Whether a controller passes it on at all is not
+established: with TX wired to RX on endpoint firmware 1.10.01 it did not.
+
 Every command is logged, which is the point when testing pass-through: bind a real
 Control4 IR or serial device driver to the driver's endpoint bindings and the log
 shows exactly what reaches the controller (Pronto words, serial bytes).
@@ -55,7 +63,7 @@ Usage:
     python3 test/emulator/tovi_emulator.py [--port 2323] [--encoders 4] [--decoders 4]
         [--exit-succeeds] [--prompt-after-exit] [--no-echo] [--echo-fragments]
         [--reference-wording] [--no-cr-prompt] [--no-blank-line] [--no-sendguest]
-        [--guest-per-session] [--banner welcome|prompt|none]
+        [--guest-per-session] [--banner welcome|prompt|none] [--device-echo]
 
 While it runs, type on stdin:
     offline dec 2 | online dec 2 | signal enc 1 off | hdmi dec 1 off
@@ -68,6 +76,9 @@ While it runs, type on stdin:
                                   GUEST ON, as a real controller refused one it could not
                                   connect to; guestport dec 2 on lets it in again)
     serial dec 1 VOL 22\\r        (bytes from the device on an endpoint's RS-232 port)
+    device dec 1 echo            (the device on that port answers what leaves it with the same
+                                  bytes; device dec 1 reply OK\\r answers anything with those
+                                  bytes, and device dec 1 off takes it away)
     remove enc 4 | add enc 4 | status | quiet on|off (stop answering) | help
 """
 
@@ -214,6 +225,8 @@ class Endpoint:
         # What a decoder's From column reads in TOV GET STATUS, where that is
         # not its video route. No command changes it.
         self.from_column = None
+        # What is on its RS-232 port: None, "echo", or the bytes it answers with.
+        self.device = None
         base = 10 if kind == "ENC" else 20
         self.ip = f"169.254.{base}.{eid}"
         self.mac = f"6C:DF:FB:00:{base}:{eid:02X}"
@@ -239,6 +252,7 @@ class Controller:
         sendguest=True,
         guest_per_session=False,
         banner="welcome",
+        device_echo=False,
     ):
         self.exit_succeeds = exit_succeeds
         self.prompt_after_exit = prompt_after_exit
@@ -260,6 +274,9 @@ class Controller:
         for i, decoder in self.decoders.items():
             source = i if i in self.encoders else 0
             decoder.routes = {field: source for field in SIGNALS.values()}
+        if device_echo:
+            for endpoint in [*self.encoders.values(), *self.decoders.values()]:
+                endpoint.device = "echo"
         # Only an input that reads 1 has been seen; what the Set column holds
         # for an output is a guess.
         self.gpio = {
@@ -322,6 +339,15 @@ class Controller:
             session.send(data)
         self.flush()
 
+    def to_device(self, kind, eid, data):
+        """Hands bytes that left a port to the device on it, which answers 20 ms later."""
+        endpoint = self.table(kind).get(eid)
+        device = endpoint.device if endpoint else None
+        if not device or not data:
+            return
+        answer = data if device == "echo" else device
+        asyncio.get_running_loop().call_later(0.02, self.from_port, kind, eid, answer)
+
     def receive(self, session, data):
         """Input from one client: typing at the prompt, or in guest mode bytes for the port."""
         owner = session if self.guest_per_session else self
@@ -361,10 +387,12 @@ class Controller:
         if at < 0:
             session.exit_tail = (held + data)[1 - len(EXIT_TOKEN) :]
             log(f"GUEST {kind} {eid:03d} <- {data!r}")
+            self.to_device(kind, eid, data)
             return b""
         head = data[: max(at - len(held), 0)]
         if head:
             log(f"GUEST {kind} {eid:03d} <- {head!r}")
+            self.to_device(kind, eid, head)
         session.exit_tail = b""
         owner.guest = None
         log(f"GUEST MODE left for {kind} {eid:03d}")
@@ -668,6 +696,7 @@ class Controller:
                 except ValueError:
                     data = message.encode("latin-1")
             log(f"SERIAL -> {kind} {eid:03d}: {data!r}")
+            self.to_device(kind, eid, data)
             return f"[SUCCESS]Set {noun} {eid:03d} serial guest message success."
         m = match(r"^CEC SEND (.+)$", args)
         if m:
@@ -861,6 +890,18 @@ async def console(controller):
                     .encode("latin-1")
                 )
                 controller.from_port(kind, eid, data)
+            elif verb == "device":
+                endpoint = controller.table(words[1].upper())[int(words[2])]
+                mode = words[3].lower()
+                if mode == "reply":
+                    endpoint.device = (
+                        line.split(None, 4)[4]
+                        .encode()
+                        .decode("unicode_escape")
+                        .encode("latin-1")
+                    )
+                else:
+                    endpoint.device = {"echo": "echo", "off": None}[mode]
             elif verb == "quiet":
                 controller.quiet = words[1].lower() == "on"
             elif verb == "status":
@@ -936,6 +977,12 @@ def parse_args(argv=None):
         help="what a client is sent on connect: the Telnet options, the greeting and"
         " the prompt, the prompt alone, or nothing",
     )
+    parser.add_argument(
+        "--device-echo",
+        action="store_true",
+        help="put a device on every port that answers what leaves the port with the"
+        " same bytes, as TX wired to RX would",
+    )
     return parser.parse_args(argv)
 
 
@@ -953,6 +1000,7 @@ def build(args):
         sendguest=not args.no_sendguest,
         guest_per_session=args.guest_per_session,
         banner=args.banner,
+        device_echo=args.device_echo,
     )
 
 
