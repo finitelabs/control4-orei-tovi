@@ -35,6 +35,17 @@
 -- terminator, it is answered CR LF, [SUCCESS]Exit guest., CR LF with NO prompt,
 -- to every client, and the connection stays open.
 --
+-- An endpoint made with `device` has something on its RS-232 port that answers
+-- what leaves it, `deviceDelayMs` (20 ms) later: "echo" sends the bytes back, as
+-- a port with TX wired to RX would, and a function of the bytes returns its
+-- answer, or nil for none. `emu:fromPort(kind, id, bytes)` sends bytes from a
+-- port at any time. They reach a client only in guest mode for that port, every
+-- client in the command line's and only that client in its own, with a 0xFF
+-- doubled over Telnet; anywhere else they are dropped, as nothing a device sent
+-- back after SENDGUEST appeared on a controller. `portReplies` records each, and
+-- whether a client heard it. Whether a controller passes them on at all is not
+-- established: with TX wired to RX on endpoint firmware 1.10.01 it did not.
+--
 -- What the vendor's API reference describes and the controller does differently
 -- is an option:
 --   * `banner = "prompt"` sends the prompt alone on connect and `banner = false`
@@ -75,8 +86,10 @@
 -- `blankBeforePrompt = false`, --no-sendguest `sendGuest = "reject"`,
 -- --guest-per-session `guestScope = "session"`, and --banner welcome|prompt|none
 -- `banner = true | "prompt" | false`. Every other option is at its default there.
--- Two endpoint settings are typed on its stdin while it runs: `from dec 2 0` is
--- `from = 0` and `guestport dec 2 off` is `guestPortDown = true`.
+-- Three endpoint settings are typed on its stdin while it runs: `from dec 2 0` is
+-- `from = 0`, `guestport dec 2 off` is `guestPortDown = true`, and
+-- `device dec 2 echo` is `device = "echo"` (--device-echo sets it on every
+-- port). `serial dec 2 ...` there is `emu:fromPort("DEC", 2, ...)`.
 
 local Local = require("c4_local")
 
@@ -200,7 +213,8 @@ Emulator.__index = Emulator
 ---   exitMatch = "anywhere" | "write" | "line" | "never",
 ---   exitAtPrompt = "close" | "success" | "error" | "silent", exitInGuest = "success" | "close" | "refuse",
 ---   promptAfterExit = bool, answerBlank = bool, blankPrefix = string, executes = bool,
----   answerDelayMs = integer, statusDelayMs = integer, promptDelayMs = integer }
+---   answerDelayMs = integer, statusDelayMs = integer, promptDelayMs = integer, deviceDelayMs = integer }
+---   Each encoder and decoder can also take `device = "echo" | fun(bytes): string|nil`.
 function Fixtures.emulator(opts)
   opts = opts or {}
   local emu = setmetatable({}, Emulator)
@@ -217,7 +231,12 @@ function Fixtures.emulator(opts)
   emu.log = {}
   emu.irSends = {}
   emu.serialSends = {}
+  emu.portReplies = {}
   emu.cecSends = {}
+  -- How long a device on a port takes to answer.
+  emu.deviceDelayMs = opts.deviceDelayMs or 20
+  -- The clients in guest mode of their own, with `guestScope = "session"`.
+  emu.guestClients = {}
   emu.unresponsive = false
   -- The one command line: its state, who hears its output, and the output that
   -- is still on its way. `port` is whoever feeds it without a connection.
@@ -301,6 +320,7 @@ function Fixtures.emulator(opts)
       sac = e.sac or "ARC",
       guest = e.guest or { enabled = false, baudIndex = 9, bits = "8n1" },
       guestPortDown = e.guestPortDown == true,
+      device = e.device,
     }
   end
   for id, d in pairs(opts.decoders or { [1] = {}, [2] = {} }) do
@@ -329,6 +349,7 @@ function Fixtures.emulator(opts)
       from = d.from,
       guest = d.guest or { enabled = false, baudIndex = 9, bits = "8n1" },
       guestPortDown = d.guestPortDown == true,
+      device = d.device,
     }
   end
   return emu
@@ -797,6 +818,7 @@ function Emulator:receive(data)
       local forwarded, rest = self:_scanGuest(guest, conn, data)
       if forwarded ~= "" then
         table.insert(self.serialSends, { kind = guest.kind, id = guest.id, data = forwarded, guest = true })
+        self:_toDevice(guest.kind, guest.id, forwarded)
       end
       if not rest then
         return
@@ -1100,6 +1122,7 @@ function Emulator:_setEndpoint(kind, id, args, text)
       data = text:sub(-#ascii)
     end
     table.insert(self.serialSends, { kind = kind, id = id, data = data })
+    self:_toDevice(kind, id, data)
     return string.format("[SUCCESS]Set %s %03d serial guest message success.", noun, id)
   end
   local cec = args:match("^CEC SEND (.+)$")
@@ -1134,7 +1157,11 @@ function Emulator:_setEndpoint(kind, id, args, text)
     if err then
       return err
     end
-    self:_guestOwner().guest = { kind = kind, id = id }
+    local owner = self:_guestOwner()
+    owner.guest = { kind = kind, id = id }
+    if owner ~= self.console then
+      self.guestClients[owner] = true
+    end
     return nil
   end
   if args == "REBOOT" then
@@ -1152,6 +1179,49 @@ function Emulator:_setEndpoint(kind, id, args, text)
     return string.format("[SUCCESS]Set %s %03d IO %s output level %s.", noun, id, pin, level)
   end
   return unknown(kind)
+end
+
+--- Bytes from the device on an endpoint's RS-232 port. Only a client in guest
+--- mode for that port hears them.
+--- @param kind string "ENC" or "DEC".
+--- @param id integer The endpoint id.
+--- @param bytes string The bytes.
+function Emulator:fromPort(kind, id, bytes)
+  local reply = { kind = kind, id = id, data = bytes, heard = false }
+  table.insert(self.portReplies, reply)
+  local function here(guest)
+    return guest ~= nil and guest.kind == kind and guest.id == id
+  end
+  if self.guestScope == "session" then
+    for client in pairs(self.guestClients) do
+      if here(client.guest) and client.hear then
+        reply.heard = true
+        client:hear(bytes)
+      end
+    end
+  elseif here(self.console.guest) then
+    reply.heard = true
+    self:_print(bytes)
+  end
+end
+
+--- Hands bytes that left a port to the device on it, which answers a little later.
+--- @private
+--- @param kind string "ENC" or "DEC".
+--- @param id integer The endpoint id.
+--- @param bytes string What left the port.
+function Emulator:_toDevice(kind, id, bytes)
+  local endpoint = (kind == "ENC" and self.encoders or self.decoders)[id]
+  local device = endpoint and endpoint.device
+  if not device then
+    return
+  end
+  local answer = device == "echo" and bytes or device(bytes)
+  if answer and answer ~= "" then
+    C4:SetTimer(self.deviceDelayMs, function()
+      self:fromPort(kind, id, answer)
+    end)
+  end
 end
 
 --- Sets an endpoint's reachability.
@@ -1242,6 +1312,11 @@ function Fixtures.network(emu, opts)
     return table.concat(out)
   end
 
+  --- Frames output as a Telnet server sends it: a 0xFF data byte is doubled.
+  local function telnet(text)
+    return (text:gsub("\255", "\255\255"))
+  end
+
   C4.CreateTCPClient = function()
     -- `written` holds what the client sent the command line, and `negotiation`
     -- the writes that carried Telnet commands and nothing else.
@@ -1251,7 +1326,7 @@ function Fixtures.network(emu, opts)
       -- A client in guest mode of its own is a pipe to the port, not a reader
       -- of the command line.
       if client.open and not client.hungUp and not client.guest then
-        deliver(client, text, alone)
+        deliver(client, telnet(text), alone)
       end
     end)
     function client:OnConnect(fn)
@@ -1322,6 +1397,12 @@ function Fixtures.network(emu, opts)
         self:_feed(text)
       end
       return self
+    end
+    --- Delivers bytes from a port to a client in guest mode of its own.
+    function client:hear(text)
+      if self.open and not self.hungUp then
+        deliver(self, telnet(text))
+      end
     end
     function client:_feed(text)
       emu.writer = self
