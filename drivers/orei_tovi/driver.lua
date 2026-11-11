@@ -157,6 +157,9 @@ local registrationQueue = {}
 --- endpoint key -> true while the endpoint is in registrationQueue.
 --- @type table<string, boolean>
 local registrationQueued = {}
+--- decoder id -> true once RS-232 Follows Video has said it skips that decoder.
+--- @type table<integer, boolean>
+local guestRouteNoted = {}
 --#ifdef DRIVERCENTRAL
 --- Errors raised before late init turned Cloud Monitoring on, held for its first report.
 --- @type { source: string, message: string, traceback: string }[]|nil
@@ -765,6 +768,9 @@ local function attachEndpointBindings(kind, id)
         replyWaitMs = function()
           return tointeger(Properties["Serial Reply Wait (Milliseconds)"]) or 1000
         end,
+        configured = function()
+          system:noteGuest(kind, id)
+        end,
       })
     serialPorts[bindingId] = port
     RFP[bindingId] = function(_idBinding, strCommand, tParams)
@@ -1271,8 +1277,20 @@ function RFP.SET_INPUT(idBinding, _strCommand, tParams)
     if Properties["Audio Follows Video"] ~= "No" then
       audio = true
     end
+    local endpoint = system:get(DEC, decoder)
     for _, signal in ipairs(followSignals()) do
-      routeSignal(decoder, encoder, signal)
+      if signal == Protocol.Signal.RS232 and endpoint and endpoint.guestEnabled then
+        -- The controller refuses an RS-232 route to a port set up for serial pass-through.
+        if not guestRouteNoted[decoder] then
+          guestRouteNoted[decoder] = true
+          log:info(
+            "Decoder %d's RS-232 port is set up for serial pass-through, so RS-232 does not follow video",
+            decoder
+          )
+        end
+      else
+        routeSignal(decoder, encoder, signal)
+      end
     end
   end
   if audio then

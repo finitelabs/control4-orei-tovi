@@ -55,6 +55,7 @@ local ENDPOINTS_PERSIST_KEY = "Endpoints"
 --- @field resolution integer|nil Decoder: output resolution code.
 --- @field videoOutput boolean|nil Decoder: HDMI output enabled.
 --- @field muted boolean|nil Decoder: output muted.
+--- @field guestEnabled boolean|nil Whether the RS-232 port is set GUEST ON, as for a bound serial driver.
 --- @field fresh boolean|nil Restored from storage and not yet polled.
 
 --- @class SystemChange
@@ -368,6 +369,9 @@ function System:applyDetail(kind, details)
       track(changes, endpoint, "name", detail.name, "name", false)
       endpoint.version = detail.version or endpoint.version
       endpoint.mac = detail.mac or endpoint.mac
+      if detail.guestEnabled ~= nil then
+        endpoint.guestEnabled = detail.guestEnabled
+      end
       if kind == Protocol.Kind.DECODER then
         if detail.selected then
           track(changes, endpoint, "audioSource", detail.selected.audio, "audio", false)
@@ -408,6 +412,17 @@ function System:noteOutput(decoder, on)
   local endpoint = self:get(Protocol.Kind.DECODER, decoder)
   if endpoint then
     endpoint.videoOutput = on
+  end
+end
+
+--- Records that the driver set an endpoint's RS-232 port GUEST ON, so routing
+--- sees it before the next detail read.
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+function System:noteGuest(kind, id)
+  local endpoint = self:get(kind, id)
+  if endpoint then
+    endpoint.guestEnabled = true
   end
 end
 

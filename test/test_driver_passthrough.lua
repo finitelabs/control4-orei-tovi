@@ -13,8 +13,9 @@
 --     never put in guest mode; the driver takes it back out if another client
 --     does, from a new connection. The bound driver's <serialsettings> configure
 --     the port either way;
---   * what a controller refuses is logged and costs nothing else: an RS-232 route
---     to a decoder whose port a bound driver has configured, and SENDGUEST on
+--   * RS-232 Follows Video skips a decoder whose port is set up for a bound
+--     driver, which the controller would refuse, and says so once;
+--   * what a controller refuses is logged and costs nothing else: SENDGUEST on
 --     firmware that does not know it;
 --   * Send Serial sends nothing when its hex is not hex.
 --
@@ -529,29 +530,49 @@ do
   Local.resetRecords()
 end
 
-T.section("An RS-232 route to a decoder whose port is configured")
+T.section("RS-232 Follows Video skips a decoder whose port is set up for pass-through")
 do
-  -- A real controller refused it once the port was set GUEST ON, which is how
-  -- the bound driver's settings reach the port.
+  -- A real controller refuses an RS-232 route to a decoder whose port is set
+  -- GUEST ON, which is how the bound driver's settings reach the port.
   Properties["RS-232 Follows Video"] = "Yes"
   local serialFrom = emu.decoders[1].routes.serial
+  local from = #emu.log
   local output = logged(function()
     ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1002", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
     Local.advance(1000)
+    ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+    Local.advance(1000)
+    ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1002", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+    Local.advance(1000)
   end)
-  Properties["RS-232 Follows Video"] = "No"
-  T.contains(
-    "the refusal is logged in the controller's words",
-    output,
-    "'TOV SET DEC 001 SWITCH 003 RS232' failed: Decoder 001 can not change source in guest mode."
-  )
+  T.excludes("no RS-232 route is asked for", table.concat(emu.log, "|", from + 1), "RS232")
+  T.excludes("so none is refused", output, "can not change source in guest mode")
+  local _, said = output:gsub("set up for serial pass%-through, so RS%-232 does not follow video", "")
+  T.eq("the log says why, once", said, 1)
   T.eq("the RS-232 route stays where it was", emu.decoders[1].routes.serial, serialFrom)
   T.eq("video and audio are switched all the same", { emu.decoders[1].routes.video, emu.decoders[1].routes.audio }, {
     3,
     3,
   })
   T.eq("and reported", Local.source(1), "3")
-  T.eq("on a connection that stays up", { connections(), Local.fired("Controller Disconnected") }, { 1, false })
+
+  -- With the serial driver unbound, another client sets the port back. The
+  -- driver reads that in the detail it fetches on connect.
+  C4:Unbind(900, 1)
+  OnBindingChanged(decoderSerial, "RS_232", false, 900, 1)
+  emu.decoders[1].guest.enabled = false
+  ExecuteCommand("LUA_ACTION", { ACTION = "Reconnect" })
+  Local.advance(5000)
+  ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+  Local.advance(1000)
+  T.eq("a port the controller reports off follows video again", emu.decoders[1].routes.serial, 2)
+  Properties["RS-232 Follows Video"] = "No"
+  C4:Bind(C4:GetDeviceID(), decoderSerial, 900, 1, "RS_232")
+  OnBindingChanged(decoderSerial, "RS_232", true, 900, 1)
+  Local.advance(1000)
+  T.eq("binding it again sets the port up again", emu.decoders[1].guest.enabled, true)
+  T.eq("on one connection", connections(), 1)
+  Local.resetRecords()
 end
 
 T.section("Firmware that does not know SENDGUEST")

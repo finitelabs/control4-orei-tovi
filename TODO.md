@@ -30,12 +30,12 @@ Known loose ends from field testing. Delete this file before tagging a release.
 
 ## Decide
 
-- [ ] **RS-232 routing on a decoder with a bound serial driver.** The driver
-  configures the port with `GUEST ON` and never sends `GUEST OFF`, and the
-  controller refuses RS-232 routes to that decoder
-  (`can not change source in guest mode`). With RS-232 Follows Video set to Yes,
-  every switch logs a warning. Skip the RS-232 follow for those decoders, send
-  `GUEST OFF` when the serial driver is unbound, or both.
+- [ ] **`GUEST OFF` when a serial driver is unbound.** The driver configures a
+  bound port with `GUEST ON` and never sends `GUEST OFF`, and the controller
+  refuses RS-232 routes to that decoder (`can not change source in guest mode`).
+  RS-232 Follows Video now skips such decoders; once the serial driver is
+  unbound the port stays `GUEST ON` and the decoder stays skipped. Decide
+  whether unbinding should send `GUEST OFF`.
 - [ ] **Room Off Action default.** Turn Off Decoder Output blanks the display
   when a room switches to a source outside the matrix. Consider Leave Connected
   as the default.
