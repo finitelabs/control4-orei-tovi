@@ -174,13 +174,20 @@ local heldErrors = {}
 --- @param subject string|nil What it was working on, for the log.
 local function guarded(source, fn, subject)
   xpcall(fn, function(err)
-    local traceback = debug.traceback("", 2)
-    log:error("%s failed%s: %s%s", source, subject and (" for " .. subject) or "", tostring(err), traceback)
+    local full = debug.traceback(tostring(err), 2)
+    log:error("%s failed%s: %s", source, subject and (" for " .. subject) or "", full)
     --#ifdef DRIVERCENTRAL
+    -- Split as lib.diagnostics splits the errors it catches itself.
+    local marker = "\nstack traceback:\n"
+    local message, traceback = full, ""
+    local at = full:find(marker, 1, true)
+    if at then
+      message, traceback = full:sub(1, at - 1), full:sub(at + #marker)
+    end
     if heldErrors then
-      heldErrors[#heldErrors + 1] = { source = source, message = tostring(err), traceback = traceback }
+      heldErrors[#heldErrors + 1] = { source = source, message = message, traceback = traceback }
     else
-      diagnostics:captureError(tostring(err), traceback, source)
+      diagnostics:captureError(message, traceback, source)
     end
     --#endif
   end)

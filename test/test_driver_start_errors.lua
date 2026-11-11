@@ -31,8 +31,8 @@ local raiseWhen = {}
 --- Points the modules the driver is about to load at the test's switches.
 local function instrument()
   local diagnostics = require("lib.diagnostics")
-  function diagnostics:captureError(message, _, source)
-    reported[#reported + 1] = { source = source, message = message }
+  function diagnostics:captureError(message, traceback, source)
+    reported[#reported + 1] = { source = source, message = message, traceback = traceback }
   end
   local bindings = require("lib.bindings")
   local getOrAdd = getmetatable(bindings).getOrAddDynamicBinding
@@ -126,6 +126,12 @@ do
   T.eq("Decoder 3's RS-232 is attached", attached("Decoder 3 RS-232", before), true)
   T.eq("the error is reported at late init", sources(), { "OnDriverInit.attachEndpointBindings" })
   T.contains("with what raised", reported[1] and reported[1].message or "", "a broken binding record for Decoder 2 IR")
+  local traceback = reported[1] and reported[1].traceback or ""
+  T.check(
+    "and its traceback as Cloud Monitoring's own reports carry one, with no header",
+    traceback ~= "" and not traceback:find("stack traceback", 1, true),
+    traceback:sub(1, 60)
+  )
   Local.advance(5000)
   T.eq("and the driver connects", Properties["Driver Status"], "Connected")
   brokenBindings = {}
