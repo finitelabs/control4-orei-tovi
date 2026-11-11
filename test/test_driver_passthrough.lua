@@ -4,11 +4,15 @@
 --     Pronto pattern goes out unconverted as "IR SEND", honoring repeat count,
 --     delays, macro order, toggle codes (a held button is one press), and a held
 --     button until its release or fifteen seconds on the clock;
---   * serial arrives as SEND with base64 data and goes out as SENDGUEST HEX on the
---     driver's one connection; the bound driver's <serialsettings> configure the
---     port; the driver never puts the controller in guest mode, where it would
---     execute nothing, and takes it back out if another client does, from a new
---     connection;
+--   * serial arrives as SEND with base64 data. Two-Way, it goes out in guest
+--     mode on the driver's one connection, and what the port sends back reaches
+--     the bound driver as SERIAL_DATA; sends queued meanwhile share the stay, a
+--     route waits only until the device has answered, and the command line is
+--     given back. Where guest mode is refused, or the bytes hold EXITGUEST, they
+--     go out as SENDGUEST HEX. Send Only, they always do, and the controller is
+--     never put in guest mode; the driver takes it back out if another client
+--     does, from a new connection. The bound driver's <serialsettings> configure
+--     the port either way;
 --   * what a controller refuses is logged and costs nothing else: an RS-232 route
 --     to a decoder whose port a bound driver has configured, and SENDGUEST on
 --     firmware that does not know it;
@@ -246,8 +250,9 @@ do
   T.eq("other outputs unaffected", irSentTo("DEC", 1), { POWER })
 end
 
-T.section("Serial send-only")
+T.section("Serial before the port is configured")
 do
+  -- The port is not set GUEST ON, so guest mode is refused and the bytes go out as SENDGUEST HEX.
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR ON\r") })
   Local.advance(200)
   local last = emu.serialSends[#emu.serialSends]
@@ -256,6 +261,7 @@ do
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode(binary) })
   Local.advance(200)
   T.eq("binary safe", emu.serialSends[#emu.serialSends].data, binary)
+  T.falsy("not in guest mode", emu.serialSends[#emu.serialSends].guest)
 end
 
 T.section("Serial settings come from the bound driver")
@@ -275,12 +281,165 @@ do
   T.eq("port configured", emu.decoders[1].guest, { enabled = true, baudIndex = 5, bits = "8n1" })
 end
 
-T.section("Serial stays on the one connection, in command mode")
+--- The SERIAL_DATA the bound driver has been sent, decoded and joined.
+local function returned()
+  local bytes = {}
+  for _, message in ipairs(Local.proxyMessages("SERIAL_DATA")) do
+    if message.binding == decoderSerial and message.message == "NOTIFY" then
+      bytes[#bytes + 1] = C4:Base64Decode(message.params)
+    end
+  end
+  return table.concat(bytes)
+end
+
+--- How many times the controller was asked to enter guest mode.
+local function entries()
+  local count = 0
+  for _, line in ipairs(emu.log) do
+    if line:match("^TOV SET %u+ %d+ GUEST%s*$") then
+      count = count + 1
+    end
+  end
+  return count
+end
+
+T.section("Serial, Two-Way: the reply comes back to the bound driver")
 do
+  Local.resetRecords()
+  emu.decoders[1].device = function(bytes)
+    return bytes == "PWR?\r" and "PWR=ON\r" or nil
+  end
+  local before = entries()
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+  Local.advance(400)
+  T.eq("the bytes go out in guest mode", emu.serialSends[#emu.serialSends], {
+    kind = "DEC",
+    id = 1,
+    data = "PWR?\r",
+    guest = true,
+  })
+  T.eq("the device's reply reaches the bound driver", returned(), "PWR=ON\r")
+  T.eq("as a notification on its binding", Local.proxyMessages("SERIAL_DATA")[1].binding, decoderSerial)
+  Local.advance(1500)
+  T.falsy("the command line is given back", emu.console.guest)
+  T.eq("after one entry", entries() - before, 1)
+  local polled = #emu.log
+  emu.decoders[2].online = true
+  Local.advance(10 * 1000)
+  T.contains("polls go on", table.concat(emu.log, "|", polled + 1), "TOV GET STATUS")
+  T.eq("on the one connection", { connections(), #h.net.clients }, { 1, 1 })
+  emu.decoders[2].online = false
+  Local.advance(20 * 1000)
+end
+
+T.section("Serial, Two-Way: sends in a row share one stay")
+do
+  Local.resetRecords()
+  emu.decoders[1].device = "echo"
+  local before, sends = entries(), #emu.serialSends
+  for _, query in ipairs({ "VOL?\r", "INP?\r", "MUTE?\r" }) do
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode(query) })
+  end
+  Local.advance(2000)
+  T.eq("one entry", entries() - before, 1)
+  T.eq("all three out, in order", {
+    emu.serialSends[sends + 1].data,
+    emu.serialSends[sends + 2].data,
+    emu.serialSends[sends + 3].data,
+  }, { "VOL?\r", "INP?\r", "MUTE?\r" })
+  T.eq("and every reply back", returned(), "VOL?\rINP?\rMUTE?\r")
+  Local.resetRecords()
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("\0\255\r") })
+  Local.advance(2000)
+  T.eq("binary both ways, 0xFF and NUL included", returned(), "\0\255\r")
+end
+
+T.section("Serial, Two-Way: a route waits only until the device has answered")
+do
+  emu.decoders[1].device = "echo"
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+  Local.advance(400)
+  T.truthy("in guest mode", emu.console.guest)
+  local issued = Local.now()
+  ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+  for _ = 1, 300 do
+    if emu.decoders[1].routes.video == 2 then
+      break
+    end
+    Local.advance(10)
+  end
+  T.eq("the route is made", emu.decoders[1].routes.video, 2)
+  T.check("before the reply wait is over", Local.now() - issued < 1000, Local.now() - issued .. " ms")
+  ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1000", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+  Local.advance(1000)
+end
+
+T.section("Serial, Two-Way: what guest mode cannot carry goes out as SENDGUEST HEX")
+do
+  emu.decoders[1].device = nil
+  emu.decoders[1].guestPortDown = true
+  local sends, before = #emu.serialSends, entries()
+  local output = logged(function()
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR ON\r") })
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR OFF\r") })
+    Local.advance(2000)
+  end)
+  T.eq("a refused entry falls back", { emu.serialSends[sends + 1].data, emu.serialSends[sends + 1].guest }, {
+    "PWR ON\r",
+    nil,
+  })
+  T.eq("for each send", emu.serialSends[sends + 2].data, "PWR OFF\r")
+  T.contains("in the controller's words", output, "Connect to decoder 001 guest port 6752 failed.")
+  local _, warnings = output:gsub("not sent in guest mode", "")
+  T.eq("said once", warnings, 1)
+  T.eq("after two tries", entries() - before, 2)
+  emu.decoders[1].guestPortDown = false
+
+  sends, before = #emu.serialSends, entries()
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("say exitguest\r") })
+  Local.advance(2000)
+  T.eq("bytes that hold EXITGUEST are not sent in guest mode", entries() - before, 0)
+  T.eq("but with SENDGUEST HEX", { emu.serialSends[sends + 1].data, emu.serialSends[sends + 1].guest }, {
+    "say exitguest\r",
+    nil,
+  })
+end
+
+T.section("Serial, Two-Way: a stop in guest mode gives the command line back")
+do
+  emu.decoders[1].device = "echo"
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+  Local.advance(400)
+  T.truthy("in guest mode", emu.console.guest)
+  ExecuteCommand("LUA_ACTION", { ACTION = "Reconnect" })
+  Local.advance(100)
+  T.falsy("the reconnect left it first", emu.console.guest)
+  Local.advance(5000)
+  T.contains("and connected again", Properties["Driver Status"], "Connected")
+end
+
+T.section("Serial Reply Wait shows only with Two-Way")
+do
+  Properties["Serial Pass-Through"] = "Send Only"
+  OnPropertyChanged("Serial Pass-Through")
+  T.eq("hidden for Send Only", Local.attribs["Serial Reply Wait (Milliseconds)"], 1)
+  Properties["Serial Pass-Through"] = "Two-Way"
+  OnPropertyChanged("Serial Pass-Through")
+  T.eq("shown for Two-Way", Local.attribs["Serial Reply Wait (Milliseconds)"], 0)
+  emu.decoders[1].device = nil
+end
+
+T.section("Serial, Send Only, stays on the one connection, in command mode")
+do
+  Properties["Serial Pass-Through"] = "Send Only"
+  OnPropertyChanged("Serial Pass-Through")
+  emu.log = {}
+  Local.resetRecords()
+  local opened = #h.net.clients
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("VOL?\r") })
   ExecuteCommand("Send Serial", { Endpoint = "Decoder 1 - RX1", Format = "Text", Data = "PWR\\r" })
   Local.advance(1000)
-  T.eq("one connection, and the only one ever opened", { connections(), #h.net.clients }, { 1, 1 })
+  T.eq("one connection, and no other opened", { connections(), #h.net.clients }, { 1, opened })
   T.falsy("the controller was not put in guest mode", emu.console.guest)
   local guestCommands = 0
   for _, line in ipairs(emu.log) do

@@ -753,6 +753,18 @@ local function attachEndpointBindings(kind, id)
         request = function(command, opts)
           return controller:request(command, opts)
         end,
+        exchange = function(bytes, opts)
+          return controller:exchange(kind, id, bytes, opts)
+        end,
+        deliver = function(bytes)
+          SendToProxy(bindingId, "SERIAL_DATA", C4:Base64Encode(bytes), "NOTIFY")
+        end,
+        twoWay = function()
+          return Properties["Serial Pass-Through"] ~= "Send Only"
+        end,
+        replyWaitMs = function()
+          return tointeger(Properties["Serial Reply Wait (Milliseconds)"]) or 1000
+        end,
       })
     serialPorts[bindingId] = port
     RFP[bindingId] = function(_idBinding, strCommand, tParams)
@@ -1618,6 +1630,11 @@ function OPC.Port(_v)
   if gInitialized then
     restartController()
   end
+end
+
+function OPC.Serial_Pass_Through(v)
+  local attribute = v == "Send Only" and constants.HIDE_PROPERTY or constants.SHOW_PROPERTY
+  C4:SetPropertyAttribs("Serial Reply Wait (Milliseconds)", attribute)
 end
 
 function OPC.Poll_Interval_Seconds(_v)

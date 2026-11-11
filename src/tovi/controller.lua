@@ -159,6 +159,16 @@ function Controller:request(command, opts)
   return self._session:request(command, opts)
 end
 
+--- Queues bytes for an endpoint's RS-232 port in guest mode. See Session:exchange().
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+--- @param bytes string What goes out of the port.
+--- @param opts table Session exchange options.
+--- @return Deferred result Settled once the bytes are written, or not.
+function Controller:exchange(kind, id, bytes, opts)
+  return self._session:exchange(kind, id, bytes, opts)
+end
+
 --- (Re)connects using the current configuration.
 function Controller:start()
   log:trace("Controller:start()")
@@ -236,6 +246,7 @@ end
 --- @param reason string Why the session ended.
 function Controller:_teardown(reason)
   CancelTimer("ToviReconnect")
+  self._session:releaseGuest()
   self._tcp:close()
   self._session:close(reason)
 end

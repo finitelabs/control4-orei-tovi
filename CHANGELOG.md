@@ -28,8 +28,9 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
   choice of what room off does
 - Added settings to have audio, USB, IR, RS-232 and CEC follow video
 - Added seven driver sizes from 4x4 to 128x128
-- Added IR and send-only RS-232 connections for every encoder and decoder, so
-  Control4 IR and serial drivers control equipment through them
+- Added IR and two-way RS-232 connections for every encoder and decoder, so
+  Control4 IR and serial drivers control equipment through them and serial
+  drivers get the device's replies
 - Added endpoint health monitoring, with Endpoint Offline, Endpoint Online and
   Endpoint Offline Alert events, signal and display events, and conditionals
   that name the endpoint
