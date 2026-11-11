@@ -611,9 +611,10 @@ end
 --- Writes EXITGUEST if this session may have the command line in guest mode, from
 --- the entry on, so that a stop or a reconnect does not leave it there. Nothing
 --- waits for the verdict, and the connection closes behind it: at a normal prompt
---- the token is only typed, and never ended with a CR.
+--- the token is only typed, and never ended with a CR. Leaving, it has gone out
+--- already, and a second would only be typed.
 function Session:releaseGuest()
-  if self._state ~= "closed" and self._guest then
+  if self._state ~= "closed" and self._guest and self._guest.phase ~= "leave" then
     log:ultra("Session(%s) guest -> %s", self._name, Protocol.guestExit())
     pcall(self._write, Protocol.guestExit())
   end

@@ -338,6 +338,12 @@ do
   h = ready()
   h.session:releaseGuest()
   T.eq("with no stay, nothing is written", h.wrote(), {})
+  h = ready()
+  enter(h, "PWR?\r", { waitMs = 200 })
+  Local.advance(200)
+  T.eq("leaving", h.wrote(), { ENTRY .. "\r", "PWR?\r", "EXITGUEST" })
+  h.session:releaseGuest()
+  T.eq("a stop before the verdict writes no second EXITGUEST", h.wrote(), {})
 end
 
 T.section("A controller that answers slowly is given longer to refuse")
