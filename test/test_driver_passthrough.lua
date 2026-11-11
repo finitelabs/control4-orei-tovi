@@ -566,11 +566,16 @@ do
   ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
   Local.advance(1000)
   T.eq("a port the controller reports off follows video again", emu.decoders[1].routes.serial, 2)
-  Properties["RS-232 Follows Video"] = "No"
   C4:Bind(C4:GetDeviceID(), decoderSerial, 900, 1, "RS_232")
   OnBindingChanged(decoderSerial, "RS_232", true, 900, 1)
   Local.advance(1000)
   T.eq("binding it again sets the port up again", emu.decoders[1].guest.enabled, true)
+  -- Before any detail read: what the driver set itself is what it goes by.
+  local since = #emu.log
+  ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1002", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+  Local.advance(1000)
+  T.excludes("and the next selection skips RS-232 at once", table.concat(emu.log, "|", since + 1), "RS232")
+  Properties["RS-232 Follows Video"] = "No"
   T.eq("on one connection", connections(), 1)
   Local.resetRecords()
 end
