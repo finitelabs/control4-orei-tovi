@@ -416,6 +416,34 @@ do
   T.falsy("the reconnect left it first", emu.console.guest)
   Local.advance(5000)
   T.contains("and connected again", Properties["Driver Status"], "Connected")
+
+  -- 50 ms after the entry, while the driver still waits for its quiet: the
+  -- controller has entered guest mode already.
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+  Local.advance(50)
+  T.truthy("an entry in flight", emu.console.guest)
+  local opened = Local.now()
+  ExecuteCommand("LUA_ACTION", { ACTION = "Reconnect" })
+  Local.advance(100)
+  T.falsy("a reconnect leaves it too", emu.console.guest)
+  for _ = 1, 100 do
+    if Properties["Driver Status"]:find("^Connected") then
+      break
+    end
+    Local.advance(100)
+  end
+  T.check("and is connected again in seconds", Local.now() - opened < 5000, Local.now() - opened .. " ms")
+
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+  Local.advance(50)
+  Properties["IP Address"] = ""
+  OnPropertyChanged("IP Address")
+  Local.advance(100)
+  T.falsy("so does a stop", emu.console.guest)
+  Properties["IP Address"] = "192.168.6.100"
+  OnPropertyChanged("IP Address")
+  Local.advance(5000)
+  T.contains("connected again", Properties["Driver Status"], "Connected")
 end
 
 T.section("Serial Reply Wait shows only with Two-Way")
