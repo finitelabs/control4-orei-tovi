@@ -25,6 +25,7 @@ local Session = require("tovi.session")
 --- @field deliver fun(bytes: string) Hands what the port sends back to the bound device driver.
 --- @field twoWay fun(): boolean Whether sends go out in guest mode, so replies come back.
 --- @field replyWaitMs fun(): integer How long to listen for a reply after each send.
+--- @field configured fun()|nil Called once the port has been set to the bound driver's settings.
 
 --- @class SerialPort
 --- @field _name string Port name.
@@ -35,6 +36,7 @@ local Session = require("tovi.session")
 --- @field _deliver fun(bytes: string) Receive callback.
 --- @field _twoWay fun(): boolean Two-way setting.
 --- @field _replyWaitMs fun(): integer Reply wait setting.
+--- @field _configured fun()|nil Settings callback.
 --- @field _refusalNoted boolean Whether a refused guest mode has been logged since one was entered.
 local SerialPort = {}
 SerialPort.__index = SerialPort
@@ -52,6 +54,7 @@ function SerialPort:new(opts)
   instance._deliver = opts.deliver
   instance._twoWay = opts.twoWay
   instance._replyWaitMs = opts.replyWaitMs
+  instance._configured = opts.configured
   instance._refusalNoted = false
   return instance
 end
@@ -82,6 +85,9 @@ function SerialPort:applySettings(settings)
     })
     :next(function()
       log:info("%s set to %d baud %s", self._name, settings.baud, bits)
+      if self._configured then
+        self._configured()
+      end
     end, function(err)
       log:warn("%s: could not set serial settings: %s", self._name, err)
     end)
