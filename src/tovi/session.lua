@@ -14,7 +14,8 @@
 --    RS-232 port: it then executes nothing, and whatever is sent goes out of that
 --    port. The controller has ONE command line, shared by every Telnet, SSH, and
 --    RS-232 client, and guest mode outlives the connection that asked for it, so
---    any other client can leave it that way. (The driver never enters it.)
+--    any other client can leave it that way. (This session enters it only for
+--    an exchange, below, and leaves it again itself.)
 --
 -- So before the first command, and again after any timeout, the session sends a
 -- bare CR and waits for the prompt that answers it: a prompt with nothing in
@@ -65,6 +66,18 @@
 -- prompt is the reply, as on a transport that echoes nothing. Only output that
 -- arrives while a command is in flight can show that: another client may type
 -- the very line this session typed.
+--
+-- An exchange sends bytes out of an endpoint's RS-232 port and hands back what
+-- the port sends meanwhile, the one way a controller returns it. It waits in the
+-- queue like a command, and its command is the entry, TOV SET ... GUEST, which
+-- prints only its echo: 300 ms of quiet behind the echo, with no prompt, is
+-- guest mode, and an [ERROR] and a prompt is a refusal. Everything that arrives
+-- in guest mode goes to the exchange's receiver. Sends for the same port join
+-- the stay while nothing else waits, and the stay ends the reply wait after the
+-- last write, or once the device has answered and gone quiet while other work
+-- waits. It ends as the connect does: EXITGUEST alone, its verdict, then a bare
+-- CR and the prompt. Bytes that hold EXITGUEST are refused before anything is
+-- written, since the controller would leave guest mode at it and run the rest.
 --
 -- The transport is injected (write function + feed()), so the same session runs
 -- over a Control4 TCP client, the controller's rear RS-232 port, or a test fake.
@@ -150,6 +163,31 @@ local MAX_QUEUE = 256
 --- A receive buffer larger than this without a prompt is garbage; drop it.
 local MAX_BUFFER = 256 * 1024
 
+--- How long the line must stay quiet after TOV SET ... GUEST before guest mode is
+--- taken as entered. A refusal comes with its prompt within a tenth of a second;
+--- an entry prints only the echo. A controller that has been slower to answer
+--- gets its last answer's time and GUEST_ENTER_MARGIN_MS instead.
+local GUEST_ENTER_QUIET_MS = 300
+local GUEST_ENTER_MARGIN_MS = 100
+
+--- Listening for a device's answer after each write in guest mode, unless the
+--- caller says otherwise.
+local GUEST_WAIT_MS = ONE_SECOND
+
+--- How long a device that has answered must then stay quiet before a stay in
+--- guest mode ends early for other work that is waiting.
+local GUEST_ANSWER_QUIET_MS = 200
+
+--- How much of what arrived in a stay is kept, to find a verdict or a reply split across reads.
+local GUEST_RECENT_KEEP = 512
+
+--- Why bytes were not sent in guest mode: they hold EXITGUEST, which would end it
+--- and have what follows run as commands.
+local GUEST_EXIT_IN_DATA = "The bytes hold EXITGUEST"
+
+--- Why an entry was answered with a prompt and no [ERROR].
+local GUEST_NOT_ENTERED = "The controller did not enter guest mode"
+
 --- @enum SessionPriority
 local Priority = {
   HIGH = 1,
@@ -163,6 +201,35 @@ local Priority = {
 --- @field key string|nil Coalescing key; a newer request with the same key replaces a queued one.
 --- @field timeoutMs integer Reply timeout.
 --- @field waiters Deferred[] Deferreds settled with the reply.
+--- @field sentMs number|nil When it was written.
+--- @field exchange SessionExchange|nil For bytes sent in guest mode: the command is the entry.
+
+--- @class SessionExchange
+--- @field kind EndpointKind The endpoint kind.
+--- @field id integer The endpoint id.
+--- @field bytes string What goes out of the port.
+--- @field deliver fun(bytes: string) Takes what the port receives.
+--- @field waitMs integer How long to listen after the write.
+
+--- A stay in guest mode this session asked for, from the entry to the verdict on EXITGUEST.
+--- @class SessionGuest
+--- @field kind EndpointKind The endpoint kind.
+--- @field id integer The endpoint id.
+--- @field phase string "enter" (the entry is in flight), "open" (in guest mode), or "leave" (EXITGUEST written).
+--- @field request SessionRequest The exchange that entered it.
+--- @field deliver fun(bytes: string) Takes what the port receives.
+--- @field waitMs integer How long to listen after the last write.
+--- @field written string The end of what was written in this stay, for EXITGUEST split across writes.
+--- @field recent string The end of what was received in this stay, for a verdict or a reply split across reads.
+--- @field answered boolean Whether the device has sent anything since the last write.
+--- @field quiet boolean Whether it has been quiet since, for GUEST_ANSWER_QUIET_MS.
+--- @field leaving string What has arrived since EXITGUEST was written.
+
+--- Why an exchange did not go out in guest mode where sending the bytes another
+--- way is safe: the controller refused guest mode, or the bytes hold EXITGUEST.
+--- @class SessionRefusal
+--- @field refused boolean Always true.
+--- @field message string Why.
 
 --- @class SessionOptions
 --- @field name string Name used for logs and timer ids.
@@ -225,6 +292,9 @@ local Priority = {
 --- @field _notedForeign boolean Whether output passed over while a command was in flight has been reported since
 --- open().
 --- @field _everReady boolean Whether onReady has been called since open().
+--- @field _answerMs number How long the controller took to answer the last thing it answered on this connection.
+--- @field _prompt string|nil The controller's prompt, such as "X4UH-CB>", as its command line last printed it.
+--- @field _guest SessionGuest|nil The stay in guest mode this session asked for, while it lasts.
 --- @field _generation integer Bumped on open/close so stale timers can tell they are stale.
 local Session = {}
 Session.__index = Session
@@ -278,6 +348,7 @@ function Session:new(opts)
   instance._answered = false
   instance._warnedUnsolicited = false
   instance._everReady = false
+  instance._answerMs = 0
   instance._generation = 0
   return instance
 end
@@ -313,6 +384,7 @@ function Session:open()
   log:trace("Session(%s):open()", self._name)
   self._generation = self._generation + 1
   self._everReady = false
+  self._answerMs = 0
   self._answered = false
   self._warnedUnsolicited = false
   self._timeouts = 0
@@ -417,6 +489,7 @@ function Session:close(reason)
   CancelTimer(self:_timerId("Timeout"))
   CancelTimer(self:_timerId("ExitRecent"))
   self._exitRecent = false
+  self:_guestReset()
   local inFlight, queue = self._inFlight, self._queue
   self._inFlight, self._queue = nil, {}
   local message = reason or "Connection closed"
@@ -451,6 +524,21 @@ function Session:request(command, opts)
       end
     end
   end
+  return self:_enqueue({
+    command = command,
+    priority = opts.priority or Priority.NORMAL,
+    key = key,
+    timeoutMs = opts.timeoutMs or DEFAULT_TIMEOUT_MS,
+    waiters = { d },
+  })
+end
+
+--- Queues a request, making room by dropping the oldest low-priority one when the queue is full.
+--- @private
+--- @param request SessionRequest The request, with its one waiter.
+--- @return Deferred result That waiter.
+function Session:_enqueue(request)
+  local d = request.waiters[1]
   if #self._queue >= MAX_QUEUE then
     local dropIndex = nil
     for i, queued in ipairs(self._queue) do
@@ -460,28 +548,87 @@ function Session:request(command, opts)
       end
     end
     if not dropIndex then
-      log:warn("Controller command queue is full; dropping '%s'", command)
+      log:warn("Controller command queue is full; dropping '%s'", request.command)
       return d:reject("Command queue is full")
     end
     local dropped = table.remove(self._queue, dropIndex)
     log:warn("Controller command queue is full; dropping '%s'", dropped.command)
     self:_settle(dropped, nil, "Command queue is full")
   end
-  self._queue[#self._queue + 1] = {
-    command = command,
-    priority = opts.priority or Priority.NORMAL,
-    key = key,
-    timeoutMs = opts.timeoutMs or DEFAULT_TIMEOUT_MS,
-    waiters = { d },
-  }
+  self._queue[#self._queue + 1] = request
   self:_pump()
   return d
+end
+
+--- Sends bytes out of an endpoint's RS-232 port in guest mode, and hands what the
+--- port receives meanwhile to `deliver`. It is queued like a command. Once the
+--- controller has entered guest mode the bytes go out, and so do bytes for the
+--- same port that are queued then, or sent while nothing else waits. The stay
+--- ends `waitMs` after the last write, or sooner once the device has answered and
+--- gone quiet while other work waits. Then EXITGUEST, alone, ends guest mode, and
+--- a bare CR and its prompt bring the command line back.
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+--- @param bytes string What goes out of the port.
+--- @param opts { deliver: fun(bytes: string), waitMs: integer|nil, priority: SessionPriority|nil }
+--- @return Deferred result Resolves once the bytes are written. Rejects with a SessionRefusal where they can safely
+--- go another way, or with a timeout or a closed connection, after which they may or may not have gone out.
+function Session:exchange(kind, id, bytes, opts)
+  local d = deferred.new()
+  if self._state == "closed" then
+    return d:reject("Not connected to the controller")
+  end
+  if Protocol.hasGuestExit(bytes) then
+    return d:reject(Session.refusal(GUEST_EXIT_IN_DATA))
+  end
+  local exchange =
+    { kind = kind, id = id, bytes = bytes, deliver = opts.deliver, waitMs = opts.waitMs or GUEST_WAIT_MS }
+  local guest = self._guest
+  if guest and guest.phase == "open" and guest.kind == kind and guest.id == id and #self._queue == 0 then
+    -- In guest mode for this port already, and nothing else waits for the line.
+    local err = self:_guestWrite(exchange)
+    if err then
+      return d:reject(err)
+    end
+    return d:resolve({})
+  end
+  return self:_enqueue({
+    command = Protocol.guestEnter(kind, id),
+    priority = opts.priority or Priority.NORMAL,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    waiters = { d },
+    exchange = exchange,
+  })
+end
+
+--- A reason an exchange did not go out in guest mode, where sending its bytes another way is safe.
+--- @param message string Why.
+--- @return SessionRefusal refusal The reason.
+function Session.refusal(message)
+  return { refused = true, message = message }
+end
+
+--- Writes EXITGUEST if this session may have the command line in guest mode, from
+--- the entry on, so that a stop or a reconnect does not leave it there. Nothing
+--- waits for the verdict, and the connection closes behind it: at a normal prompt
+--- the token is only typed, and never ended with a CR. Leaving, it has gone out
+--- already, and a second would only be typed.
+function Session:releaseGuest()
+  if self._state ~= "closed" and self._guest and self._guest.phase ~= "leave" then
+    log:ultra("Session(%s) guest -> %s", self._name, Protocol.guestExit())
+    pcall(self._write, Protocol.guestExit())
+  end
 end
 
 --- Feeds received text (already stripped of transport framing such as Telnet).
 --- @param text string The received text.
 function Session:feed(text)
   if self._state == "closed" or text == nil or text == "" then
+    return
+  end
+  if self._state == "guest" then
+    -- What the port receives, NUL bytes and all.
+    self:_guestFeed(text)
     return
   end
   if not self._everReady and #self._received < RECEIVED_KEEP then
@@ -507,6 +654,10 @@ function Session:feed(text)
     if self._syncPhase == "exit" and self:_bareVerdict() then
       return
     end
+  end
+  if self._guest then
+    -- The entry's answer is still arriving.
+    self:_guestAwaitQuiet()
   end
   self:_checkComplete()
 end
@@ -690,6 +841,7 @@ function Session:_checkComplete()
   if not Protocol.isPrompt(tail) then
     return
   end
+  self._prompt = tail:match("([%w%-]+>)")
   local body = lastNewline and text:sub(1, lastNewline - 1) or ""
   self._buffer = ""
   local lines = splitLines(body)
@@ -742,6 +894,11 @@ function Session:_reply(request, lines)
   CancelTimer(self:_timerId("Timeout"))
   self._inFlight = nil
   self._timeouts = 0
+  self._answerMs = math.max(0, math.min(C4:GetTime() - (request.sentMs or C4:GetTime()), PROBE_TIMEOUT_MS))
+  if request.exchange then
+    -- A prompt: the controller is at its command line, not in guest mode.
+    self:_guestReset()
+  end
   if not self._answered then
     self._answered = true
     -- A controller that answers commands can be asked to leave guest mode again.
@@ -759,7 +916,9 @@ function Session:_reply(request, lines)
     end
   end
   local err = Protocol.responseError(lines)
-  if err then
+  if request.exchange then
+    self:_settle(request, nil, Session.refusal(err or GUEST_NOT_ENTERED))
+  elseif err then
     self:_settle(request, nil, err)
   else
     self:_settle(request, lines, nil)
@@ -799,6 +958,10 @@ end
 
 --- @private
 function Session:_pump()
+  if self._state == "guest" then
+    self:_guestCheckLeave()
+    return
+  end
   if self._state ~= "ready" or self._inFlight or #self._queue == 0 then
     return
   end
@@ -811,6 +974,7 @@ function Session:_pump()
   local request = table.remove(self._queue, nextIndex)
   self._inFlight = request
   self._buffer = ""
+  request.sentMs = C4:GetTime()
   local generation = self._generation
   SetTimer(self:_timerId("Timeout"), request.timeoutMs, function()
     if generation ~= self._generation or self._inFlight ~= request then
@@ -818,6 +982,23 @@ function Session:_pump()
     end
     self:_onTimeout(request)
   end)
+  if request.exchange then
+    local exchange = request.exchange
+    self._guest = {
+      kind = exchange.kind,
+      id = exchange.id,
+      phase = "enter",
+      request = request,
+      deliver = exchange.deliver,
+      waitMs = exchange.waitMs,
+      written = "",
+      recent = "",
+      answered = false,
+      quiet = false,
+      leaving = "",
+    }
+    self:_guestAwaitQuiet()
+  end
   self:_send(request.command)
 end
 
@@ -825,6 +1006,9 @@ end
 --- @param request SessionRequest The request that timed out.
 function Session:_onTimeout(request)
   self._inFlight = nil
+  -- An entry that drew no answer may have entered guest mode, or not: the resync
+  -- finds out, and a command line left there is cleared on the next connection.
+  self:_guestReset()
   -- Not ready any more: a waiter that queues its next command from its failure
   -- handler must not get it sent ahead of the resync.
   self._state = "syncing"
@@ -847,6 +1031,331 @@ function Session:_onTimeout(request)
   -- A late reply would complete the next command; re-synchronize first.
   self._syncAttempts = 0
   self:_startSync()
+end
+
+--------------------------------------------------------------------------------
+-- Guest mode: bytes to an endpoint's RS-232 port, and what it sends back
+--------------------------------------------------------------------------------
+
+--- Finds the verdict on EXITGUEST in what arrived. No device sends it, so it is
+--- the verdict wherever it is, even behind a device's bytes on the same line.
+--- @param text string What arrived.
+--- @return integer|nil cut Where what came in front of it ends, without the line break before it.
+local function findGuestExited(text)
+  local start = text:find(Protocol.GUEST_EXITED, 1, true)
+  if not start then
+    return nil
+  end
+  local cut = start - 1
+  if text:sub(cut, cut) == "\n" then
+    cut = cut - 1
+  end
+  if text:sub(cut, cut) == "\r" then
+    cut = cut - 1
+  end
+  return cut
+end
+
+--- Where the command line's own output ends in what arrived in a stay: behind
+--- the last prompt that starts a line after a verdict or a block's rule, or that
+--- is the controller's own prompt on a line of its own. A command line in guest
+--- mode prints none of them, so what is in front of it is a late reply, and only
+--- what follows it can have come from the port.
+--- @param text string What arrived.
+--- @param prompt string|nil The controller's prompt, as the command line has printed it.
+--- @return integer|nil cut The position of the last character of that prompt.
+local function commandLineEnd(text, prompt)
+  local cut, output, at = nil, false, 1
+  while true do
+    local lineEnd = text:find("[\r\n]", at)
+    local line = text:sub(at, (lineEnd or #text + 1) - 1)
+    -- A prompt has no line break behind it, so what follows it shares its line.
+    local offset, behind = 0, output
+    while true do
+      local _, finish, word = line:find("^[ \t]*([%w%-]+>) ?", offset + 1)
+      if not finish then
+        break
+      end
+      if behind or (at > 1 and word == prompt and not line:find("%S", finish + 1)) then
+        cut = at + finish - 1
+      end
+      offset = finish
+    end
+    if offset > 0 then
+      output = false
+    end
+    local said = line:sub(offset + 1)
+    if said:match("^%s*%[ERROR%]") or said:match("^%s*%[SUCCESS%]") or said:match("^%s*====+%s*$") then
+      output = true
+    end
+    if not lineEnd then
+      return cut
+    end
+    at = lineEnd + 1
+  end
+end
+
+--- (Re)starts the wait for the line to go quiet behind the entry.
+--- @private
+function Session:_guestAwaitQuiet()
+  local guest = self._guest
+  if not guest or guest.phase ~= "enter" then
+    return
+  end
+  local generation = self._generation
+  local quiet = math.max(GUEST_ENTER_QUIET_MS, self._answerMs + GUEST_ENTER_MARGIN_MS)
+  -- Inside the entry's own timeout, which then resynchronizes instead.
+  quiet = math.min(quiet, guest.request.timeoutMs - GUEST_ENTER_MARGIN_MS)
+  SetTimer(self:_timerId("Guest"), quiet, function()
+    if generation == self._generation and self._guest == guest and self._inFlight == guest.request then
+      self:_guestEntered()
+    end
+  end)
+end
+
+--- The line went quiet behind the entry with no prompt: the command line is in
+--- guest mode. Writes the bytes that asked for it, and those queued for the port.
+--- @private
+function Session:_guestEntered()
+  local guest = self._guest
+  local request = guest.request
+  -- What follows the entry's echo came from the port.
+  local rest = nil
+  local at = 1
+  while true do
+    local newline = self._buffer:find("\n", at, true)
+    if not newline then
+      break
+    end
+    if Protocol.isEchoOf((self._buffer:sub(at, newline - 1):gsub("\r+$", "")), request.command) then
+      rest = self._buffer:sub(newline + 1)
+      break
+    end
+    at = newline + 1
+  end
+  if not rest then
+    if self._echoes then
+      -- A connection that echoes owes the entry its echo first.
+      self:_guestAwaitQuiet()
+      return
+    end
+    rest = self._buffer
+  end
+  CancelTimer(self:_timerId("Timeout"))
+  self._inFlight = nil
+  self._timeouts = 0
+  self._state = "guest"
+  self._buffer = ""
+  guest.phase = "open"
+  log:debug("Session(%s) in guest mode for %s %s", self._name, guest.kind, Protocol.formatId(guest.id))
+  if rest ~= "" then
+    self:_guestReceive(rest)
+  end
+  if self._guest ~= guest then
+    -- Another client ended it before anything was written.
+    self:_settle(request, nil, Session.refusal(GUEST_NOT_ENTERED))
+    return
+  end
+  local err = self:_guestWrite(request.exchange)
+  self:_settle(request, not err and {} or nil, err)
+  self:_guestTakeQueued()
+end
+
+--- Writes the bytes of every queued exchange for the port the session is in guest mode for, in the order queued.
+--- @private
+function Session:_guestTakeQueued()
+  local guest = self._guest
+  local index = 1
+  while self._guest == guest and guest.phase == "open" and index <= #self._queue do
+    local queued = self._queue[index]
+    local exchange = queued.exchange
+    if exchange and exchange.kind == guest.kind and exchange.id == guest.id then
+      table.remove(self._queue, index)
+      local err = self:_guestWrite(exchange)
+      self:_settle(queued, not err and {} or nil, err)
+    else
+      index = index + 1
+    end
+  end
+end
+
+--- Writes an exchange's bytes out of the port, and listens for its wait.
+--- @private
+--- @param exchange SessionExchange The exchange.
+--- @return string|SessionRefusal|nil err Why they were not written.
+function Session:_guestWrite(exchange)
+  local guest = self._guest
+  -- The controller finds EXITGUEST across writes, so the end of the last one counts.
+  if Protocol.hasGuestExit(guest.written .. exchange.bytes) then
+    return Session.refusal(GUEST_EXIT_IN_DATA)
+  end
+  guest.written = (guest.written .. exchange.bytes):sub(1 - #Protocol.guestExit())
+  guest.deliver = exchange.deliver
+  guest.waitMs = exchange.waitMs
+  guest.answered = false
+  guest.quiet = false
+  log:ultra("Session(%s) guest -> %s", self._name, Protocol.toHexBytes(exchange.bytes))
+  local ok, err = pcall(self._write, exchange.bytes)
+  if not ok then
+    log:error("Failed to write to the controller: %s", err)
+    self:_lost("Write failed")
+    return "Write failed"
+  end
+  local generation = self._generation
+  SetTimer(self:_timerId("GuestWait"), guest.waitMs, function()
+    if generation == self._generation and self._guest == guest and guest.phase == "open" then
+      self:_guestLeave()
+    end
+  end)
+  return nil
+end
+
+--- Takes what arrives while the session is in guest mode.
+--- @private
+--- @param text string What arrived.
+function Session:_guestFeed(text)
+  local guest = self._guest
+  if guest.phase == "open" then
+    self:_guestReceive(text)
+    return
+  end
+  -- Leaving: what the port sent before the verdict is still the device's.
+  guest.leaving = guest.leaving .. text
+  local cut = findGuestExited(guest.leaving)
+  if not cut then
+    return
+  end
+  local before = guest.leaving:sub(1, cut)
+  local replied = commandLineEnd(before, self._prompt)
+  if replied then
+    before = before:sub(replied + 1)
+  end
+  if before ~= "" then
+    self:_guestDeliver(before)
+  end
+  log:debug("Session(%s) left guest mode for %s %s", self._name, guest.kind, Protocol.formatId(guest.id))
+  self:_guestEnded()
+end
+
+--- Hands what the port sent to the exchange's receiver, and notes that the device answered.
+--- @private
+--- @param text string What arrived.
+function Session:_guestReceive(text)
+  local guest = self._guest
+  local seen = guest.recent .. text
+  local cut = findGuestExited(seen)
+  if cut then
+    -- Another client's EXITGUEST: guest mode is over, and every connection is told.
+    if cut > #guest.recent then
+      self:_guestDeliver(seen:sub(#guest.recent + 1, cut))
+    end
+    log:info(
+      "Another client of the controller ended guest mode (EXITGUEST) while this driver was using it for %s %s",
+      guest.kind,
+      Protocol.formatId(guest.id)
+    )
+    self:_guestEnded()
+    return
+  end
+  local replied = commandLineEnd(seen, self._prompt)
+  if replied then
+    -- A reply, late, from a controller slower than it had been: passed over.
+    local rest = seen:sub(replied + 1)
+    log:debug("Session(%s) passed over a reply from the command line in guest mode", self._name)
+    if not rest:find("%S") then
+      -- Nothing behind its prompt: the command line is not in guest mode.
+      log:warn(
+        "The controller answered at its prompt during a serial send to %s %s, so it was not in guest mode; "
+          .. "checking its command line",
+        guest.kind,
+        Protocol.formatId(guest.id)
+      )
+      self:_guestEnded()
+      return
+    end
+    text = seen:sub(math.max(replied, #guest.recent) + 1)
+    seen = rest
+  end
+  guest.recent = seen:sub(-GUEST_RECENT_KEEP)
+  guest.answered = true
+  guest.quiet = false
+  local generation = self._generation
+  SetTimer(self:_timerId("GuestQuiet"), GUEST_ANSWER_QUIET_MS, function()
+    if generation == self._generation and self._guest == guest and guest.phase == "open" then
+      guest.quiet = true
+      self:_guestCheckLeave()
+    end
+  end)
+  -- Last: the receiver may send more.
+  self:_guestDeliver(text)
+end
+
+--- @private
+--- @param bytes string What the port sent.
+function Session:_guestDeliver(bytes)
+  local deliver = self._guest and self._guest.deliver
+  if not deliver then
+    return
+  end
+  local ok, err = pcall(deliver, bytes)
+  if not ok then
+    log:error("Session(%s) serial receive handler failed: %s", self._name, err)
+  end
+end
+
+--- Ends the stay early for other work, once the device has answered and gone quiet.
+--- @private
+function Session:_guestCheckLeave()
+  local guest = self._guest
+  if guest and guest.phase == "open" and guest.answered and guest.quiet and #self._queue > 0 then
+    self:_guestLeave()
+  end
+end
+
+--- Writes EXITGUEST, alone, and waits for its verdict.
+--- @private
+function Session:_guestLeave()
+  local guest = self._guest
+  guest.phase = "leave"
+  guest.leaving = ""
+  CancelTimer(self:_timerId("GuestWait"))
+  CancelTimer(self:_timerId("GuestQuiet"))
+  local generation = self._generation
+  SetTimer(self:_timerId("Guest"), EXIT_VERDICT_MS, function()
+    if generation == self._generation and self._guest == guest and guest.phase == "leave" then
+      log:warn(
+        "The controller did not answer EXITGUEST after a serial send to %s %s; checking its command line",
+        guest.kind,
+        Protocol.formatId(guest.id)
+      )
+      self:_guestEnded()
+    end
+  end)
+  -- No CR: guest mode answers the token alone, and the CR that brings the prompt
+  -- back goes out only behind the verdict.
+  log:ultra("Session(%s) guest -> %s", self._name, Protocol.guestExit())
+  local ok, err = pcall(self._write, Protocol.guestExit())
+  if not ok then
+    log:error("Failed to write to the controller: %s", err)
+    self:_lost("Write failed")
+  end
+end
+
+--- Guest mode is over: a bare CR, its prompt and the quiet after it bring the command line back.
+--- @private
+function Session:_guestEnded()
+  self:_guestReset()
+  self._syncAttempts = 0
+  self:_startSync()
+end
+
+--- Forgets the stay in guest mode, and its timers.
+--- @private
+function Session:_guestReset()
+  self._guest = nil
+  CancelTimer(self:_timerId("Guest"))
+  CancelTimer(self:_timerId("GuestWait"))
+  CancelTimer(self:_timerId("GuestQuiet"))
 end
 
 --- Restarts the wait for the controller's greeting to finish arriving.
@@ -905,6 +1414,7 @@ function Session:_noteLatency(sinceMs)
   -- longest wait there is.
   local took = math.max(0, math.min(C4:GetTime() - sinceMs, PROBE_TIMEOUT_MS))
   self._syncLatencyMs = math.max(self._syncLatencyMs, took)
+  self._answerMs = took
 end
 
 --- Asks the controller to leave guest mode. Only _syncExpired calls this, for a

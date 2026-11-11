@@ -344,6 +344,24 @@
         <default>Yes</default>
         <description>Repeat each IR code as the device driver asks. Set No if codes register twice.</description>
       </property>
+      <property>
+        <name>Serial Pass-Through</name>
+        <type>LIST</type>
+        <items>
+          <item>Two-Way</item>
+          <item>Send Only</item>
+        </items>
+        <default>Two-Way</default>
+        <description>Two-Way also returns what a device sends back, pausing other commands briefly.</description>
+      </property>
+      <property>
+        <name>Serial Reply Wait (Milliseconds)</name>
+        <type>RANGED_INTEGER</type>
+        <minimum>200</minimum>
+        <maximum>5000</maximum>
+        <default>1000</default>
+        <description>How long Two-Way listens for a device's reply after each send.</description>
+      </property>
     </properties>
     <actions>
       <!-- #ifndef DRIVERCENTRAL -->

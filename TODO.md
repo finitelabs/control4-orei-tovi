@@ -14,19 +14,19 @@ Known loose ends from field testing. Delete this file before tagging a release.
   takes a decoder's video source from `From` (`src/tovi/system.lua`), so it may
   show a decoder with no source when it has one. Find out what `From` means and
   read the source from the right place.
-- [ ] **CR right after the exit verdict.** Fast guest-mode recovery sends its CR
-  the moment `[SUCCESS]Exit guest.` arrives; the captures only show a CR a
-  second or more after it. Capture it once.
+- [ ] **CR right after the exit verdict.** Fast guest-mode recovery, and the end
+  of every two-way serial send, sends its CR the moment `[SUCCESS]Exit guest.`
+  arrives; the captures only show a CR a second or more after it. Capture it
+  once.
 - [ ] **128x128 first discovery** on a controller. 64x64 took about 2 s.
-- [ ] **Two-way serial.** With TX wired to RX on a decoder, guest mode returned
-  nothing (controller 1.10.03, endpoints 1.10.01). Retest after an endpoint
-  firmware update, and test the endpoint's own serial port (TCP 6752) directly.
-  Until then pass-through is send-only, and device drivers that wait for replies
-  (a TV driver in serial mode, for example) run slowly. Once received bytes come
-  back, two designs are open: a guest exchange on the driver's one connection
-  (enter, write, collect the reply, leave with a bare `EXITGUEST`, using the
-  timings in section 5 of `docs/hardware-validation.md`), or a connection to the
-  endpoint's own port 6752 where Control4 can reach the endpoint network.
+- [ ] **Two-way serial.** The driver now passes serial through guest mode by
+  default (`Serial Pass-Through` = `Two-Way`), but with TX wired to RX on a
+  decoder guest mode returned nothing (controller 1.10.03, endpoints 1.10.01),
+  and no byte written in guest mode has been seen leaving a port. On the field
+  test system, with endpoints on current firmware: bind a serial TV driver and
+  run the two-way rows of section 5 of `docs/hardware-validation.md`. If guest
+  mode cannot carry it, set the default back to `Send Only` before the release.
+  The endpoint's own serial port (TCP 6752) stays untested.
 
 ## Decide
 

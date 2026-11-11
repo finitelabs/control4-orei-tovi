@@ -78,7 +78,8 @@ when it has been offline for five minutes.
   source, or leave it connected
 - IR and RS-232 connections for every encoder and decoder, so IR and serial
   device drivers control equipment through the endpoints, including IR hold
-  (volume ramping) and alternate toggle codes. RS-232 pass-through is send-only.
+  (volume ramping) and alternate toggle codes. RS-232 pass-through is two-way:
+  what a device sends back reaches its driver.
 - Endpoint health monitoring with one fixed set of events and conditionals for
   any number of endpoints: Endpoint Offline, Endpoint Online, and Endpoint
   Offline Alert events with a configurable alert delay and repeat, input signal
@@ -196,7 +197,9 @@ the Lua output window.
 > client connected to it. While this driver is in use, close every other Telnet
 > or SSH session to the controller and make sure nothing else sends it commands,
 > including on its rear RS-232 port. A second client garbles the driver's
-> commands and replies.
+> commands and replies, and while the driver is passing a serial command through
+> (see [IR and RS-232 Pass-Through](#ir-and-rs-232-pass-through)) the controller
+> executes nothing another client sends.
 
 If [`Driver Status`](#driver-status-read-only) says
 `The controller is not answering commands`, the driver is getting no reply to
@@ -265,9 +268,23 @@ code until it is released, for up to 15 seconds.
 
 For serial, the driver applies the device driver's serial settings (baud rate,
 data bits, parity, and stop bits) to the endpoint's RS-232 port when you bind
-it. Serial pass-through is send-only: the device driver's commands go out of the
-port, and anything the device sends back is not returned. Serial device drivers
-therefore work without feedback, such as power state read from the device.
+it.
+
+With [`Serial Pass-Through`](#serial-pass-through--two-way--send-only-) set to
+`Two-Way`, the default, each command the device driver sends goes out of the
+port through the controller's serial guest mode, and what the device sends back
+within
+[`Serial Reply Wait (Milliseconds)`](#serial-reply-wait-milliseconds--200---5000-default-1000-)
+reaches the device driver, so it can read the device's power state and other
+feedback. Commands sent close together share one turn in guest mode. While a
+turn lasts, up to about two seconds, the controller executes no other command:
+routes and status polls wait, and a route waits only until the device has
+answered. Replies come back only after a command: a report the device sends on
+its own, such as a TV turned on with its own remote, is not returned.
+
+If the controller refuses guest mode for an endpoint, its commands go out with
+no reply, and the Lua output says so once. With `Send Only` every command goes
+out that way, and the controller never leaves its command line.
 
 ## Driver Setup
 
@@ -390,6 +407,21 @@ the endpoint stays offline. `0` fires it once per outage.
 
 Sends each IR code as many times as the device driver's repeat count asks, up to
 10\. Set to `No` if codes register twice. Default is `Yes`.
+
+##### Serial Pass-Through \[ **_Two-Way_** | Send Only \]
+
+Selects how serial device drivers' commands reach their endpoints. `Two-Way`
+sends them through the controller's serial guest mode and returns the device's
+replies; `Send Only` sends them as a controller command and returns nothing, and
+never pauses other control of the matrix. See
+[IR and RS-232 Pass-Through](#ir-and-rs-232-pass-through). Default is `Two-Way`.
+
+##### Serial Reply Wait (Milliseconds) \[ 200 - 5000, default: **_1000_** \]
+
+Sets how long `Two-Way` listens for a device's reply after each command. A
+longer wait catches slower replies, and holds other commands up for longer.
+Shown only if [`Serial Pass-Through`](#serial-pass-through--two-way--send-only-)
+is set to `Two-Way`.
 
 ### Driver Actions
 
@@ -689,8 +721,9 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
   choice of what room off does
 - Added settings to have audio, USB, IR, RS-232 and CEC follow video
 - Added seven driver sizes from 4x4 to 128x128
-- Added IR and send-only RS-232 connections for every encoder and decoder, so
-  Control4 IR and serial drivers control equipment through them
+- Added IR and two-way RS-232 connections for every encoder and decoder, so
+  Control4 IR and serial drivers control equipment through them and serial
+  drivers get the device's replies
 - Added endpoint health monitoring, with Endpoint Offline, Endpoint Online and
   Endpoint Offline Alert events, signal and display events, and conditionals
   that name the endpoint

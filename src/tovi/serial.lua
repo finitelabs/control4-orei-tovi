@@ -2,15 +2,15 @@
 -- binding that ordinary Control4 serial device drivers bind to.
 --
 -- Director hands the provider each write as ReceivedFromProxy(binding, "SEND",
--- { data = <base64> }), and the bytes go out of the port with SENDGUEST HEX: one
--- command on the driver's command session, binary safe. The port's baud and
--- framing come from the bound driver's own <serialsettings>, pushed to the
--- endpoint with GUEST ON BR/BIT.
+-- { data = <base64> }). The port's baud and framing come from the bound driver's
+-- own <serialsettings>, pushed to the endpoint with GUEST ON BR/BIT.
 --
--- Pass-through is transmit only. The controller returns what a port receives
--- only in guest mode, which turns its one command line into a pipe to that port
--- and stops it executing commands for every client until EXITGUEST. The driver
--- never enters guest mode.
+-- Two-way, the bytes go out in guest mode, which turns the controller's one
+-- command line into a pipe to this port for a moment (Session:exchange), and
+-- what the port sends back meanwhile goes to the bound driver as SERIAL_DATA.
+-- Send only, or where guest mode is refused or the bytes hold EXITGUEST, they go
+-- out with SENDGUEST HEX: one command on the command line, binary safe, and
+-- nothing comes back.
 
 local log = require("lib.logging")
 local Protocol = require("tovi.protocol")
@@ -21,12 +21,21 @@ local Session = require("tovi.session")
 --- @field kind EndpointKind Endpoint kind.
 --- @field id integer Endpoint id.
 --- @field request fun(command: string, opts: table): Deferred Queues a command on the command session.
+--- @field exchange fun(bytes: string, opts: table): Deferred Queues bytes for the port in guest mode.
+--- @field deliver fun(bytes: string) Hands what the port sends back to the bound device driver.
+--- @field twoWay fun(): boolean Whether sends go out in guest mode, so replies come back.
+--- @field replyWaitMs fun(): integer How long to listen for a reply after each send.
 
 --- @class SerialPort
 --- @field _name string Port name.
 --- @field _kind EndpointKind Endpoint kind.
 --- @field _id integer Endpoint id.
 --- @field _request fun(command: string, opts: table): Deferred Command queue.
+--- @field _exchange fun(bytes: string, opts: table): Deferred Guest-mode queue.
+--- @field _deliver fun(bytes: string) Receive callback.
+--- @field _twoWay fun(): boolean Two-way setting.
+--- @field _replyWaitMs fun(): integer Reply wait setting.
+--- @field _refusalNoted boolean Whether a refused guest mode has been logged since one was entered.
 local SerialPort = {}
 SerialPort.__index = SerialPort
 
@@ -39,6 +48,11 @@ function SerialPort:new(opts)
   instance._kind = opts.kind
   instance._id = opts.id
   instance._request = opts.request
+  instance._exchange = opts.exchange
+  instance._deliver = opts.deliver
+  instance._twoWay = opts.twoWay
+  instance._replyWaitMs = opts.replyWaitMs
+  instance._refusalNoted = false
   return instance
 end
 
@@ -79,6 +93,45 @@ function SerialPort:send(bytes)
   if bytes == nil or bytes == "" then
     return
   end
+  if not self._twoWay() then
+    self:_sendHex(bytes)
+    return
+  end
+  log:debug("%s -> %s", self._name, Protocol.toHexBytes(bytes))
+  self
+    ._exchange(bytes, {
+      deliver = function(received)
+        self:_receive(received)
+      end,
+      waitMs = self._replyWaitMs(),
+      priority = Session.Priority.HIGH,
+    })
+    :next(function()
+      self._refusalNoted = false
+    end, function(err)
+      if type(err) == "table" and err.refused then
+        if not self._refusalNoted then
+          self._refusalNoted = true
+          log:warn("%s: not sent in guest mode (%s); sending it with no reply", self._name, err.message)
+        end
+        self:_sendHex(bytes)
+      else
+        log:warn("%s: serial send failed: %s", self._name, err)
+      end
+    end)
+end
+
+--- @private
+--- @param bytes string What the port sent back.
+function SerialPort:_receive(bytes)
+  log:debug("%s <- %s", self._name, Protocol.toHexBytes(bytes))
+  self._deliver(bytes)
+end
+
+--- Writes bytes with SENDGUEST HEX, which returns nothing from the port.
+--- @private
+--- @param bytes string The bytes.
+function SerialPort:_sendHex(bytes)
   for _, command in ipairs(Protocol.sendGuestHex(self._kind, self._id, bytes)) do
     self._request(command, { priority = Session.Priority.HIGH }):next(nil, function(err)
       log:warn("%s: serial send failed: %s", self._name, err)

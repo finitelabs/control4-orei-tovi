@@ -10,7 +10,9 @@
 -- with EXITGUEST answered and the connection ended every way. Then the whole
 -- connection (Controller, Telnet transport and session) against the emulator
 -- with its options drawn at random, and a second client that types commands,
--- enters guest mode and leaves it.
+-- enters guest mode and leaves it. Last, the session's own exchanges in guest
+-- mode on such controllers, with a device on the port that echoes what it is
+-- sent.
 --
 -- What must hold:
 --   * EXITGUEST is written at most once on a connection, and as that token alone;
@@ -37,7 +39,12 @@
 --     reply exactly its command's own, which only such output can be; for the
 --     whole connection, one for which the first thing the controller said after
 --     the command was written was the command;
---   * every request is settled exactly once;
+--   * every request is settled exactly once, and so is every exchange;
+--   * an exchange's EXITGUEST is that token alone;
+--   * on a connection that echoes, what an exchange hands its receiver is
+--     never a reply to one of this session's own commands, nor the command
+--     line's prompt behind one. Where nothing is echoed the session cannot pair
+--     replies with commands at all once another client is typing;
 --   * a run ends ready or closed, with nothing left waiting.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_session_fuzz.lua)
@@ -803,6 +810,160 @@ do
   T.check("greetings arrived behind the CR", stats.late > 0, stats.late)
   T.check("requests were made and settled", stats.settled > 3 * SEEDS, stats.settled)
   T.check("many of them answered on connections that had been seen to echo", stats.echoing > SEEDS, stats.echoing)
+end
+
+T.section("Exchanges in guest mode, on a controller with random habits")
+do
+  local OURS = {
+    "TOV GET GPIO 1 LEVEL",
+    "TOV SET DEC 001 SWITCH 002 VIDEO",
+    "TOV SET DEC 001 SWITCH 999 VIDEO",
+    "TOV SET DEC 001 OUTPUT OFF",
+    "TOV GET STATUS",
+  }
+  -- Replies only this session's commands, and its own entries, draw.
+  local OWN_REPLIES = {
+    "Get GPIO 01 real input level",
+    "decoder 001 video from encoder",
+    "Encoder 999 does not exist",
+    "decoder 001 output off",
+    "Enable decoder 001 serial guest mode first",
+  }
+  local THEIRS = { "TOV GET STATUS\r", "TOV FOO\r", "\r", "TOV SET DEC 002 SWITCH 001 AUDIO\r", "TOV GE" }
+  local SERIAL = { "PWR?\r", "VOL 22\r", "\0\255x", "ab EXIT", "GUEST\r", "say exitguest\r", "INPUT HDMI1\r" }
+  local SEEDS = 100
+  local found = collector()
+  local stats = { exchanges = 0, written = 0, refused = 0, stays = 0, delivered = 0, requests = 0 }
+
+  for seed = 1, SEEDS do
+    local random = generator(5000 + seed)
+    local function pick(list)
+      return list[random(#list)]
+    end
+    local emu = Fixtures.emulator({
+      echo = pick({ true, true, true, "fragments", false }),
+      answerDelayMs = pick({ 0, 30, 100, 600, 3500 }),
+      promptDelayMs = pick({ 0, 0, 300 }),
+      exitInGuest = pick({ "success", "success", "success", "close" }),
+      promptAfterExit = pick({ false, false, true }),
+      exitMatch = pick({ "anywhere", "anywhere", "write", "line" }),
+      decoders = { [1] = { device = pick({ "echo", "echo", false }) }, [2] = {} },
+    })
+    if random(100) <= 70 then
+      emu.decoders[1].guest = { enabled = true, baudIndex = 5, bits = "8n1" }
+    end
+    if random(100) <= 15 then
+      emu.decoders[1].guestPortDown = true
+    end
+    local net = Fixtures.network(emu, { latencyMs = pick({ 1, 5, 20, 80 }), separateReads = pick({ true, false }) })
+    local controller = Controller:new({ onReady = function() end, onState = function() end })
+    controller:configure({ method = "Network", host = "emulator", port = 23, serialBinding = 1 })
+    local session = controller._session
+    local write = session._write
+    session._write = function(data)
+      if session._guest and data:find("EXITGUEST", 1, true) then
+        stats.stays = stats.stays + 1
+        if data ~= "EXITGUEST" then
+          found.add(seed, "an exchange's EXITGUEST written with something else")
+        end
+      end
+      return write(data)
+    end
+    controller:start()
+
+    local other, records, requests = nil, {}, {}
+    for _ = 1, 4 + random(40) do
+      Local.advance(pick({ 1, 10, 60, 300, 1500, 4000 }))
+      local dice = random(100)
+      if dice <= 45 and session:isOpen() then
+        local record = { settled = 0, received = {} }
+        records[#records + 1] = record
+        controller
+          :exchange("DEC", 1, pick(SERIAL), {
+            deliver = function(bytes)
+              record.received[#record.received + 1] = bytes
+            end,
+            waitMs = pick({ 200, 1000, 3000 }),
+          })
+          :next(function()
+            record.settled = record.settled + 1
+            stats.written = stats.written + 1
+          end, function(err)
+            record.settled = record.settled + 1
+            if type(err) == "table" and err.refused then
+              stats.refused = stats.refused + 1
+            end
+          end)
+      elseif dice <= 75 and session:isOpen() then
+        local record = { settled = 0 }
+        requests[#requests + 1] = record
+        controller:request(pick(OURS), { timeoutMs = pick({ 1000, 5000 }) }):next(function()
+          record.settled = record.settled + 1
+        end, function()
+          record.settled = record.settled + 1
+        end)
+      elseif dice <= 92 then
+        if not other or not other.open or other.hungUp then
+          other = net.connect()
+          Local.advance(30)
+        end
+        if other.open and not other.hungUp then
+          other:Write(pick(THEIRS))
+        end
+      elseif other and other.open and not other.hungUp then
+        other:Write("EXITGUEST")
+      end
+    end
+    Local.advance(200 * 1000)
+
+    for _, record in ipairs(requests) do
+      stats.requests = stats.requests + 1
+      if record.settled ~= 1 then
+        found.add(seed, "a request settled " .. record.settled .. " times")
+      end
+    end
+    for _, record in ipairs(records) do
+      stats.exchanges = stats.exchanges + 1
+      if record.settled ~= 1 then
+        found.add(seed, "an exchange settled " .. record.settled .. " times")
+      end
+      local received = table.concat(record.received)
+      stats.delivered = stats.delivered + #received
+      if emu.echo == false then
+        received = ""
+      end
+      for _, reply in ipairs(OWN_REPLIES) do
+        if received:find(reply, 1, true) then
+          found.add(seed, "a reply to this session's own command handed to an exchange's receiver")
+        end
+      end
+      if received:find("X4UH-CB>", 1, true) and not received:find("TOV", 1, true) then
+        found.add(seed, "the command line's prompt handed to an exchange's receiver")
+      end
+    end
+    local state = controller:getState()
+    if state ~= "connected" and state ~= "connecting" and state ~= "disconnected" then
+      found.add(seed, "ended in state " .. tostring(state))
+    end
+    if state == "connected" and controller:pendingCount() ~= 0 then
+      found.add(seed, "connected with work still waiting")
+    end
+    if state == "connected" and session._guest then
+      found.add(seed, "connected and still in a stay")
+    end
+    controller:stop()
+    net.restore()
+    session:forgetRefusal()
+    Local.advance(1000)
+  end
+
+  T.eq(SEEDS .. " controllers: everything held", found.list, {})
+  T.check("exchanges were made and settled", stats.exchanges > SEEDS, stats.exchanges)
+  T.check("many went out in guest mode", stats.written > SEEDS, stats.written)
+  T.check("and left it with EXITGUEST", stats.stays > SEEDS / 2, stats.stays)
+  T.check("some were refused, to go another way", stats.refused > 0, stats.refused)
+  T.check("devices answered", stats.delivered > 0, stats.delivered)
+  T.check("and commands were made between them", stats.requests > SEEDS, stats.requests)
 end
 
 T.finish()

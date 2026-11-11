@@ -263,12 +263,35 @@ function Protocol.guestConfig(kind, id, baudIndex, bits)
   return string.format("TOV SET %s %s GUEST ON BR %d BIT %s", kind, Protocol.formatId(id), baudIndex, bits)
 end
 
---- Leaves transparent serial guest mode, in which the controller's command line
---- passes everything to one endpoint's RS-232 port instead of executing it. The
---- driver never enters it; another client of the controller can.
+--- Enters transparent serial guest mode for one endpoint's RS-232 port. The
+--- controller's one command line then executes nothing: what any client sends
+--- goes out of that port, and what the port receives goes to every client,
+--- until EXITGUEST. An entry prints only the echo of the command; a refusal
+--- prints an [ERROR] line and a prompt.
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+--- @return string command
+function Protocol.guestEnter(kind, id)
+  return string.format("TOV SET %s %s GUEST", kind, Protocol.formatId(id))
+end
+
+--- Leaves transparent serial guest mode. In guest mode the controller finds it
+--- anywhere in what it is sent, in any letter case, and answers it alone.
 --- @return string command
 function Protocol.guestExit()
   return "EXITGUEST"
+end
+
+--- What a controller in guest mode sends every client when EXITGUEST ends it,
+--- between a CR LF in front and one behind, with no prompt.
+Protocol.GUEST_EXITED = "[SUCCESS]Exit guest."
+
+--- Whether bytes would end guest mode if they were sent to a port: they hold
+--- EXITGUEST in any letter case.
+--- @param bytes string The bytes.
+--- @return boolean exits True if they do.
+function Protocol.hasGuestExit(bytes)
+  return bytes:upper():find(Protocol.guestExit(), 1, true) ~= nil
 end
 
 --- Builds the SENDGUEST HEX commands that write bytes out of an endpoint's RS-232

@@ -1,0 +1,412 @@
+-- Pins the session's guest-mode exchange, fed the bytes an X4UH-CB on firmware
+-- 1.10.03 sends. An exchange is queued like a command. The entry, TOV SET DEC
+-- ddd GUEST, is taken once its echo is followed by 300 ms of quiet with no
+-- prompt; an [ERROR] line and a prompt is a refusal, and a prompt alone too.
+-- Then the bytes go out as they are, with no CR, what arrives goes to the
+-- receiver as it arrives, and sends for the same port go out in the same stay
+-- while nothing else waits. The stay ends the reply wait after the last write,
+-- or 200 ms after the device has answered when other work waits. EXITGUEST goes
+-- out alone, bytes ahead of its verdict still go to the receiver, and only
+-- behind the verdict does a bare CR bring the prompt back. With no verdict in a
+-- second, the CR goes out anyway and the session synchronizes as after a
+-- timeout. Bytes that hold EXITGUEST, in any letter case, alone or joined to the
+-- end of the last write, are refused before anything is written. Another
+-- client's EXITGUEST ends the stay with no token from this session.
+--
+-- Run from the driver root: make test (or ./test/run_test.sh test_session_guest.lua)
+
+local T = require("testlib")
+local Local = require("c4_local")
+local Session = require("tovi.session")
+local log = require("lib.logging")
+
+local RULE = string.rep("=", 64)
+local BANNER = "\r\n"
+  .. RULE
+  .. "\r\nWelcome To X4UH-CB Terminal Control System\r\nFW Version: 1.10.03\r\n"
+  .. 'Type "HELP" For More Information\r\n'
+  .. RULE
+  .. "\r\nX4UH-CB> "
+local PROMPT = "X4UH-CB> "
+local ENTRY = "TOV SET DEC 003 GUEST"
+--- What a controller in guest mode answers EXITGUEST with.
+local EXITED = "\r\n[SUCCESS]Exit guest.\r\n"
+
+local sessions = 0
+
+--- A session on a controller that echoes, synchronized and seen to echo.
+local function ready()
+  sessions = sessions + 1
+  local h = { writes = {}, received = {} }
+  h.session = Session:new({
+    name = "Guest" .. sessions,
+    write = function(data)
+      h.writes[#h.writes + 1] = data
+    end,
+  })
+  h.session:open()
+  h.session:feed(BANNER)
+  Local.advance(300)
+  h.session:feed("\r\n" .. PROMPT)
+  Local.advance(400)
+  h.session:request("TOV GET GPIO 1 LEVEL")
+  h.session:feed("TOV GET GPIO 1 LEVEL\r\n[SUCCESS]Get GPIO 01 real input level 1.\r\n\r\n" .. PROMPT)
+  h.writes = {}
+  --- Queues bytes for decoder 3's port.
+  function h.send(bytes, opts)
+    opts = opts or {}
+    local result = {}
+    h.session
+      :exchange("DEC", opts.id or 3, bytes, {
+        deliver = function(received)
+          h.received[#h.received + 1] = received
+        end,
+        waitMs = opts.waitMs,
+      })
+      :next(function()
+        result.ok = true
+      end, function(err)
+        result.err = err
+      end)
+    return result
+  end
+  --- What has been written since the last call.
+  function h.wrote()
+    local writes = h.writes
+    h.writes = {}
+    return writes
+  end
+  return h
+end
+
+--- Runs fn with logging on and returns what it printed.
+local function logged(fn)
+  log:setLogMode("Print")
+  local ok, err, output = T.capture(fn)
+  log:setLogMode("")
+  if not ok then
+    error(err, 0)
+  end
+  return output
+end
+
+--- Enters guest mode for an exchange: the entry's echo, then quiet.
+local function enter(h, bytes, opts)
+  local result = h.send(bytes, opts)
+  h.session:feed(ENTRY .. "\r\n")
+  Local.advance(300)
+  return result
+end
+
+--- Leaves: the verdict on EXITGUEST, then the prompt for the CR behind it, then the quiet after it.
+local function leave(h)
+  h.session:feed(EXITED)
+  h.session:feed("\r\n" .. PROMPT)
+  Local.advance(400)
+end
+
+T.section("An exchange: entry, bytes, reply, EXITGUEST alone, then a CR")
+do
+  local h = ready()
+  local result = h.send("ka 01 ff\r")
+  T.eq("the entry goes out like a command", h.wrote(), { ENTRY .. "\r" })
+  h.session:feed(ENTRY .. "\r\n")
+  Local.advance(299)
+  T.eq("its echo is not enough", h.wrote(), {})
+  Local.advance(1)
+  T.eq("300 ms of quiet behind it is guest mode, and the bytes go out as they are", h.wrote(), { "ka 01 ff\r" })
+  T.eq("and the exchange is done", result.ok, true)
+  T.falsy("the session takes no commands meanwhile", h.session:isReady())
+  h.session:feed("a 01 OK")
+  h.session:feed("\0\r01x")
+  T.eq("what arrives goes to the receiver as it arrives, NUL and all", h.received, { "a 01 OK", "\0\r01x" })
+  Local.advance(999)
+  T.eq("for a second after the write", h.wrote(), {})
+  Local.advance(1)
+  T.eq("then EXITGUEST, alone", h.wrote(), { "EXITGUEST" })
+  h.session:feed("x\r\n[SUCCESS]Exit gu")
+  T.eq("bytes ahead of the verdict wait for it", #h.received, 2)
+  h.session:feed("est.\r\n")
+  T.eq("and are the device's", h.received[3], "x")
+  T.eq("behind the verdict, a bare CR", h.wrote(), { "\r" })
+  h.session:feed("\r\n" .. PROMPT)
+  Local.advance(400)
+  T.eq("the prompt and the quiet after it bring the command line back", h.session:isReady(), true)
+  local reply = {}
+  h.session:request("TOV GET GPIO 1 LEVEL"):next(function(lines)
+    reply = lines
+  end)
+  h.session:feed("TOV GET GPIO 1 LEVEL\r\n[SUCCESS]Get GPIO 01 real input level 1.\r\n\r\n" .. PROMPT)
+  T.eq("commands go on", reply[1], "[SUCCESS]Get GPIO 01 real input level 1.")
+end
+
+T.section("A refused entry")
+do
+  local h = ready()
+  local result = h.send("PWR\r")
+  h.session:feed(ENTRY .. "\r\n[ERROR]Connect to decoder 003 guest port 6752 failed.\r\n\r\n" .. PROMPT)
+  Local.advance(1000)
+  T.eq("is a refusal, in the controller's words", result.err, {
+    refused = true,
+    message = "Connect to decoder 003 guest port 6752 failed.",
+  })
+  T.eq("nothing else is written", h.wrote(), { ENTRY .. "\r" })
+  T.eq("and the session stays ready", h.session:isReady(), true)
+  result = h.send("PWR\r")
+  h.session:feed(ENTRY .. "\r\n\r\n" .. PROMPT)
+  Local.advance(1000)
+  T.eq("a prompt with no error is one too", result.err, {
+    refused = true,
+    message = "The controller did not enter guest mode",
+  })
+end
+
+T.section("Bytes that hold EXITGUEST")
+do
+  local h = ready()
+  local result = h.send("say ExitGuest\r")
+  T.eq("are refused in any letter case", result.err, { refused = true, message = "The bytes hold EXITGUEST" })
+  T.eq("before anything is written", h.wrote(), {})
+  enter(h, "ab EXIT")
+  h.wrote()
+  result = h.send("GUEST cd")
+  T.eq("and joined to the end of the last write in the stay", result.err.message, "The bytes hold EXITGUEST")
+  T.eq("which is not written either", h.wrote(), {})
+  result = h.send("GUESS")
+  T.eq("bytes that do not complete it go out", { result.ok, h.wrote() }, { true, { "GUESS" } })
+end
+
+T.section("Sends for the same port share the stay")
+do
+  local h = ready()
+  local first = h.send("A\r")
+  local second = h.send("B\r")
+  h.session:feed(ENTRY .. "\r\n")
+  Local.advance(300)
+  T.eq("those queued while entering go out with the first", h.wrote(), { ENTRY .. "\r", "A\r", "B\r" })
+  T.eq("both done", { first.ok, second.ok }, { true, true })
+  Local.advance(500)
+  h.send("C\r")
+  T.eq("one sent meanwhile goes out at once", h.wrote(), { "C\r" })
+  Local.advance(999)
+  T.eq("and the wait starts again from it", h.wrote(), {})
+  Local.advance(1)
+  T.eq("then EXITGUEST", h.wrote(), { "EXITGUEST" })
+  local fourth = h.send("D\r")
+  leave(h)
+  T.eq("one sent while leaving waits, and enters again", h.wrote(), { "\r", ENTRY .. "\r" })
+  h.session:feed(ENTRY .. "\r\n")
+  Local.advance(300)
+  T.eq("its bytes go out then", { fourth.ok, h.wrote() }, { true, { "D\r" } })
+end
+
+T.section("Other work ends the stay once the device has answered")
+do
+  local h = ready()
+  enter(h, "PWR?\r")
+  h.wrote()
+  local route = {}
+  h.session:request("TOV SET DEC 003 SWITCH 002 VIDEO"):next(function(lines)
+    route = lines
+  end)
+  Local.advance(400)
+  T.eq("no answer yet: the stay goes on", h.wrote(), {})
+  h.session:feed("PWR=ON\r")
+  Local.advance(199)
+  T.eq("the device answered, and has not been quiet for 200 ms", h.wrote(), {})
+  local other = h.send("VOL?\r")
+  T.eq("a send for the port while work waits is queued, not written", h.wrote(), {})
+  Local.advance(1)
+  T.eq("then EXITGUEST", h.wrote(), { "EXITGUEST" })
+  leave(h)
+  T.eq("the waiting command goes first, by its priority", h.wrote()[2], "TOV SET DEC 003 SWITCH 002 VIDEO\r")
+  h.session:feed(
+    "TOV SET DEC 003 SWITCH 002 VIDEO\r\n[SUCCESS]Set decoder 003 video from encoder 002.\r\n\r\n" .. PROMPT
+  )
+  T.eq("and is answered", route[1], "[SUCCESS]Set decoder 003 video from encoder 002.")
+  T.eq("then the queued send enters again", h.wrote(), { ENTRY .. "\r" })
+  h.session:feed(ENTRY .. "\r\n")
+  Local.advance(300)
+  T.eq("and goes out", { other.ok, h.wrote() }, { true, { "VOL?\r" } })
+end
+
+T.section("The answer that ends a stay early is to the last write")
+do
+  local h = ready()
+  enter(h, "PWR?\r")
+  h.session:feed("PWR=ON\r")
+  Local.advance(100)
+  h.send("VOL?\r")
+  T.eq("a second write goes out before the first answer has gone quiet", h.wrote(), {
+    ENTRY .. "\r",
+    "PWR?\r",
+    "VOL?\r",
+  })
+  h.session:request("TOV GET GPIO 1 LEVEL")
+  Local.advance(300)
+  T.eq("work waits, but the device has not answered the second write", h.wrote(), {})
+  h.session:feed("VOL=22\r")
+  Local.advance(200)
+  T.eq("once it has, and gone quiet, the stay ends", h.wrote(), { "EXITGUEST" })
+end
+
+T.section("Output still arriving behind the entry holds the wait")
+do
+  local h = ready()
+  local result = h.send("PWR\r")
+  h.session:feed(ENTRY .. "\r\n")
+  Local.advance(250)
+  h.session:feed("TOV GET STATUS\r\n")
+  Local.advance(250)
+  T.eq("another client's output restarts the quiet", h.wrote(), { ENTRY .. "\r" })
+  h.session:feed("[ERROR]Connect to decoder 003 guest port 6752 failed.\r\n\r\n" .. PROMPT)
+  Local.advance(1000)
+  T.eq(
+    "so a refusal behind it is still a refusal",
+    result.err.message,
+    "Connect to decoder 003 guest port 6752 failed."
+  )
+end
+
+T.section("Another client's EXITGUEST ends the stay")
+do
+  local h = ready()
+  enter(h, "PWR?\r")
+  h.wrote()
+  local output = logged(function()
+    h.session:feed("PWR=ON\r" .. EXITED)
+  end)
+  T.eq("what the port sent before it is delivered, the verdict is not", h.received, { "PWR=ON\r" })
+  T.eq("no EXITGUEST from this session, only a CR", h.wrote(), { "\r" })
+  T.contains("and the log says so", output, "Another client of the controller ended guest mode")
+  h.session:feed("\r\n" .. PROMPT)
+  Local.advance(400)
+  T.eq("ready again", h.session:isReady(), true)
+  Local.advance(5000)
+  T.eq("and nothing more is written", h.wrote(), {})
+end
+
+T.section("No verdict on EXITGUEST")
+do
+  local h = ready()
+  enter(h, "PWR?\r", { waitMs = 500 })
+  Local.advance(500)
+  T.eq("EXITGUEST at the end of the wait", h.wrote(), { ENTRY .. "\r", "PWR?\r", "EXITGUEST" })
+  local output = logged(function()
+    Local.advance(1000)
+  end)
+  T.contains("a second with no verdict is reported", output, "did not answer EXITGUEST")
+  T.eq("and the session synchronizes again, with a CR", h.wrote(), { "\r" })
+  h.session:feed("\r\n" .. PROMPT)
+  Local.advance(400)
+  T.eq("ready on its prompt", h.session:isReady(), true)
+end
+
+T.section("The connection lost in guest mode")
+do
+  local h = ready()
+  enter(h, "PWR?\r")
+  local queued = h.send("PWR?\r", { id = 4 })
+  h.session:close("Connection closed by the controller")
+  T.eq("fails what was waiting", queued.err, "Connection closed by the controller")
+  Local.advance(5000)
+  T.eq("and leaves no timer behind", h.wrote(), { ENTRY .. "\r", "PWR?\r" })
+  h.session:releaseGuest()
+  T.eq("a closed session writes no EXITGUEST", h.wrote(), {})
+  h.session:open()
+  h.session:feed(BANNER)
+  Local.advance(300)
+  h.session:feed("\r\n" .. PROMPT)
+  Local.advance(400)
+  h.wrote()
+  h.send("PWR?\r")
+  T.eq("on the next connection a send enters guest mode again", h.wrote(), { ENTRY .. "\r" })
+
+  h = ready()
+  enter(h, "PWR?\r")
+  h.wrote()
+  h.session:releaseGuest()
+  T.eq("an open stay is left with EXITGUEST on a stop", h.wrote(), { "EXITGUEST" })
+
+  h = ready()
+  h.send("PWR?\r")
+  h.session:feed(ENTRY .. "\r\n")
+  Local.advance(100)
+  h.wrote()
+  h.session:releaseGuest()
+  T.eq("so is an entry still waiting for its quiet, which may have been taken", h.wrote(), { "EXITGUEST" })
+  h = ready()
+  h.session:releaseGuest()
+  T.eq("with no stay, nothing is written", h.wrote(), {})
+  h = ready()
+  enter(h, "PWR?\r", { waitMs = 200 })
+  Local.advance(200)
+  T.eq("leaving", h.wrote(), { ENTRY .. "\r", "PWR?\r", "EXITGUEST" })
+  h.session:releaseGuest()
+  T.eq("a stop before the verdict writes no second EXITGUEST", h.wrote(), {})
+end
+
+T.section("A controller that answers slowly is given longer to refuse")
+do
+  local h = ready()
+  h.session:request("TOV GET GPIO 1 LEVEL")
+  Local.advance(600)
+  h.session:feed("TOV GET GPIO 1 LEVEL\r\n[SUCCESS]Get GPIO 01 real input level 1.\r\n\r\n" .. PROMPT)
+  h.wrote()
+  local result = h.send("PWR\r")
+  h.session:feed(ENTRY .. "\r\n")
+  Local.advance(650)
+  T.eq("its last answer took 600 ms, so 650 ms of quiet is not yet guest mode", h.wrote(), { ENTRY .. "\r" })
+  h.session:feed("[ERROR]Connect to decoder 003 guest port 6752 failed.\r\n\r\n" .. PROMPT)
+  Local.advance(1000)
+  T.eq("and its refusal is taken", result.err.message, "Connect to decoder 003 guest port 6752 failed.")
+  T.eq("with nothing written", h.wrote(), {})
+end
+
+T.section("The command line's own output in a stay")
+do
+  local h = ready()
+  enter(h, "PWR?\r")
+  h.wrote()
+  h.session:feed("[SUCCESS]Set decoder 002 audio from encoder 001.\r\n\r\n" .. PROMPT .. "PWR=ON\r")
+  T.eq("a late reply and its prompt are passed over, and what follows is the port's", h.received, { "PWR=ON\r" })
+  T.eq("the stay goes on", h.wrote(), {})
+  h.session:feed("\r\n" .. PROMPT .. "[ERROR]Command not found.\r\n\r\n" .. PROMPT)
+  T.eq("a reply with nothing behind its prompt is not delivered", h.received, { "PWR=ON\r" })
+  T.eq("and shows the command line was not in guest mode: a CR, no EXITGUEST", h.wrote(), { "\r" })
+
+  h = ready()
+  enter(h, "PWR?\r")
+  h.wrote()
+  h.session:feed("\r\n" .. PROMPT)
+  T.eq("the controller's own prompt alone on a line ends the stay too", h.wrote(), { "\r" })
+  T.eq("and is not delivered", h.received, {})
+
+  h = ready()
+  enter(h, "PWR?\r")
+  h.wrote()
+  h.session:feed("ab[SUCCESS]Exit guest.\r\n\r\n" .. PROMPT)
+  T.eq("another client's verdict behind the device's bytes on one line", h.received, { "ab" })
+  T.eq("ends the stay with no EXITGUEST of this session's", h.wrote(), { "\r" })
+
+  h = ready()
+  enter(h, "PWR?\r", { waitMs = 200 })
+  Local.advance(200)
+  h.wrote()
+  h.session:feed("\r\n" .. PROMPT .. "[SUCCESS]Set decoder 002 audio from encoder 001.\r\n\r\n" .. PROMPT .. "ok\r")
+  h.session:feed(EXITED)
+  T.eq("while leaving, what comes before the last reply's prompt is passed over", h.received, { "ok\r" })
+end
+
+T.section("An entry with no echo on a connection that echoes")
+do
+  local h = ready()
+  local result = h.send("PWR?\r")
+  Local.advance(1000)
+  T.eq("is not taken for guest mode", h.wrote(), { ENTRY .. "\r" })
+  Local.advance(4000)
+  T.eq("and times out as a command does", result.err, "Timed out waiting for the controller")
+  T.eq("into a resync", h.wrote(), { "\r" })
+end
+
+T.finish()
