@@ -157,6 +157,44 @@ local registrationQueue = {}
 --- endpoint key -> true while the endpoint is in registrationQueue.
 --- @type table<string, boolean>
 local registrationQueued = {}
+--#ifdef DRIVERCENTRAL
+--- Errors raised before late init turned Cloud Monitoring on, held for its first report.
+--- @type { source: string, message: string, traceback: string }[]|nil
+local heldErrors = {}
+--#endif
+
+--------------------------------------------------------------------------------
+-- Errors
+--------------------------------------------------------------------------------
+
+--- Runs `fn`. An error it raises is logged and, in the DriverCentral build, reported, and goes no further, so the
+--- start-up step or callback after it still runs.
+--- @param source string What failed, as Cloud Monitoring groups it.
+--- @param fn function The work.
+--- @param subject string|nil What it was working on, for the log.
+local function guarded(source, fn, subject)
+  xpcall(fn, function(err)
+    local traceback = debug.traceback("", 2)
+    log:error("%s failed%s: %s%s", source, subject and (" for " .. subject) or "", tostring(err), traceback)
+    --#ifdef DRIVERCENTRAL
+    if heldErrors then
+      heldErrors[#heldErrors + 1] = { source = source, message = tostring(err), traceback = traceback }
+    else
+      diagnostics:captureError(tostring(err), traceback, source)
+    end
+    --#endif
+  end)
+end
+
+--- Reports the errors held since init, once Cloud Monitoring is on, and reports later ones as they happen.
+local function reportHeldErrors()
+  --#ifdef DRIVERCENTRAL
+  for _, held in ipairs(heldErrors or {}) do
+    diagnostics:captureError(held.message, held.traceback, held.source)
+  end
+  heldErrors = nil
+  --#endif
+end
 
 --------------------------------------------------------------------------------
 -- Endpoint naming
@@ -755,10 +793,9 @@ local function registerNextEndpoint()
     local kind, id = nextEndpoint.kind, nextEndpoint.id
     registrationQueued[System.key(kind, id)] = nil
     if system:get(kind, id) then
-      local ok, err = pcall(attachEndpointBindings, kind, id)
-      if not ok then
-        log:error("Could not register %s: %s", endpointLabel(kind, id), err)
-      end
+      guarded("registerEndpoint", function()
+        attachEndpointBindings(kind, id)
+      end, endpointLabel(kind, id))
     end
   end
   if #registrationQueue > 0 then
@@ -1413,17 +1450,30 @@ function OnDriverInit()
 
   -- Director resolves stored connections before OnDriverLateInit, so dynamic
   -- bindings and variables must exist by the end of OnDriverInit.
-  values:restoreValues()
-  bindings:restoreBindings()
+  guarded("OnDriverInit.restoreValues", function()
+    values:restoreValues()
+  end)
+  guarded("OnDriverInit.restoreBindings", function()
+    bindings:restoreBindings()
+  end)
 
   system = System:new()
+  -- The session and the controller only log what their handlers raise.
   controller = Controller:new({
-    onReady = onControllerReady,
-    onState = onControllerState,
+    onReady = function()
+      guarded("onControllerReady", onControllerReady)
+    end,
+    onState = function(state, detail)
+      guarded("onControllerState", function()
+        onControllerState(state, detail)
+      end)
+    end,
   })
   for _, kind in ipairs({ ENC, DEC }) do
     for _, endpoint in ipairs(system:list(kind)) do
-      attachEndpointBindings(kind, endpoint.id)
+      guarded("OnDriverInit.attachEndpointBindings", function()
+        attachEndpointBindings(kind, endpoint.id)
+      end, endpointLabel(kind, endpoint.id))
     end
   end
 end
@@ -1439,13 +1489,17 @@ function OnDriverLateInit()
     OnPropertyChanged(p)
   end
 
-  refreshConditionals()
-  values:update("Controller Online", false, "BOOL")
-  values:update("Offline Endpoints", (system:offlineCount()), "NUMBER")
+  -- Each step runs on its own, so polling, the connection and the license gate below still start.
+  guarded("OnDriverLateInit.refreshConditionals", refreshConditionals)
+  guarded("OnDriverLateInit.values", function()
+    values:update("Controller Online", false, "BOOL")
+    values:update("Offline Endpoints", (system:offlineCount()), "NUMBER")
+  end)
   -- Seeded silently from restored health, so an outage that spans a reload still
   -- ends with All Endpoints Online.
   anyOffline = system:offlineCount() > 0
-  restoreAnnouncements()
+  guarded("OnDriverLateInit.restoreAnnouncements", restoreAnnouncements)
+  reportHeldErrors()
 
   --#ifndef DRIVERCENTRAL
   SetTimer("UpdateCheck", 30 * ONE_MINUTE, function()
