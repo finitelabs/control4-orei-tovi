@@ -327,6 +327,17 @@ do
   h.wrote()
   h.session:releaseGuest()
   T.eq("an open stay is left with EXITGUEST on a stop", h.wrote(), { "EXITGUEST" })
+
+  h = ready()
+  h.send("PWR?\r")
+  h.session:feed(ENTRY .. "\r\n")
+  Local.advance(100)
+  h.wrote()
+  h.session:releaseGuest()
+  T.eq("so is an entry still waiting for its quiet, which may have been taken", h.wrote(), { "EXITGUEST" })
+  h = ready()
+  h.session:releaseGuest()
+  T.eq("with no stay, nothing is written", h.wrote(), {})
 end
 
 T.section("A controller that answers slowly is given longer to refuse")

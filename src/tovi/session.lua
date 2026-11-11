@@ -608,10 +608,12 @@ function Session.refusal(message)
   return { refused = true, message = message }
 end
 
---- Writes EXITGUEST if this session has the command line in guest mode, so that
---- a stop or a reconnect does not leave it there. Nothing waits for the verdict.
+--- Writes EXITGUEST if this session may have the command line in guest mode, from
+--- the entry on, so that a stop or a reconnect does not leave it there. Nothing
+--- waits for the verdict, and the connection closes behind it: at a normal prompt
+--- the token is only typed, and never ended with a CR.
 function Session:releaseGuest()
-  if self._state == "guest" and self._guest and self._guest.phase == "open" then
+  if self._state ~= "closed" and self._guest then
     log:ultra("Session(%s) guest -> %s", self._name, Protocol.guestExit())
     pcall(self._write, Protocol.guestExit())
   end
