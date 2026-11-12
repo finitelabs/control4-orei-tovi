@@ -1270,25 +1270,30 @@ function Fixtures.network(emu, opts)
       if entry.close then
         client:drop()
       elseif client.onRead then
+        client.greetingEnd = entry.greetingEnd
         client.onRead(client, entry.text)
+        client.greetingEnd = nil
       end
     end)
   end
 
   -- Like a real socket, everything sent within one latency window arrives as one
   -- read, so a reply and the prompt after the next one can share a line.
-  local function deliver(client, text, alone)
+  local function deliver(client, text, alone, greeting)
     -- Each thing the controller prints can arrive as a read of its own.
     alone = alone or net.separateReads
     local last = client.reads[#client.reads]
     if last and last.joins and not alone then
       last.text = last.text .. text
+      if greeting then
+        last.greetingEnd = #last.text
+      end
       return
     end
     if last then
       last.joins = false
     end
-    queue(client, { text = text, joins = not alone })
+    queue(client, { text = text, joins = not alone, greetingEnd = greeting and #text or nil })
   end
 
   --- Reads client bytes as a Telnet server does: a doubled 0xFF is one data byte,
@@ -1319,7 +1324,8 @@ function Fixtures.network(emu, opts)
 
   C4.CreateTCPClient = function()
     -- `written` holds what the client sent the command line, and `negotiation`
-    -- the writes that carried Telnet commands and nothing else.
+    -- the writes that carried Telnet commands and nothing else. While a read is
+    -- handed over, `greetingEnd` is where in it the greeting ends, if it carries it.
     local client = { open = false, written = {}, negotiation = {}, reads = {} }
     table.insert(net.clients, client)
     table.insert(emu.listeners, function(text, alone)
@@ -1369,14 +1375,14 @@ function Fixtures.network(emu, opts)
             local held = self.held
             self.held = nil
             if self.open and not self.hungUp then
-              deliver(self, greeting)
+              deliver(self, greeting, nil, true)
               for _, text in ipairs(held) do
                 self:_feed(text)
               end
             end
           end)
         elseif greeting then
-          deliver(self, greeting)
+          deliver(self, greeting, nil, true)
         end
         if self.onConnect then
           self.onConnect(self)
