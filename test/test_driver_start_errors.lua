@@ -4,6 +4,8 @@
 -- Cloud Monitoring on, as are errors in the controller's ready and state handlers and in registering an endpoint
 -- found while connected.
 --
+-- What is reported is what Cloud Monitoring stores: the error as its message, and the traceback without its header.
+--
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_start_errors.lua)
 
 local T = require("testlib")
@@ -30,8 +32,11 @@ local raiseWhen = {}
 
 --- Points the modules the driver is about to load at the test's switches.
 local function instrument()
+  -- Cloud Monitoring on, and what it would store kept here: the build has no server to send it to.
   local diagnostics = require("lib.diagnostics")
-  function diagnostics:captureError(message, traceback, source)
+  diagnostics._enabled = true
+  function diagnostics:setEnabled() end
+  function diagnostics:_writeErrorLog(message, traceback, source)
     reported[#reported + 1] = { source = source, message = message, traceback = traceback }
   end
   local bindings = require("lib.bindings")
@@ -196,6 +201,12 @@ do
   Local.advance(2 * POLL_MS)
   T.eq("an endpoint that cannot be registered is reported", sources(), { "registerEndpoint" })
   T.contains("naming the binding", reported[1] and reported[1].message or "", "Decoder 4 IR")
+  local traceback = reported[1] and reported[1].traceback or ""
+  T.check(
+    "with its traceback stored as at init, with no header",
+    traceback ~= "" and not traceback:find("stack traceback", 1, true),
+    traceback:sub(1, 60)
+  )
   brokenBindings = {}
 end
 

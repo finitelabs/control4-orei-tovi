@@ -162,7 +162,7 @@ local registrationQueued = {}
 local guestRouteNoted = {}
 --#ifdef DRIVERCENTRAL
 --- Errors raised before late init turned Cloud Monitoring on, held for its first report.
---- @type { source: string, message: string, traceback: string }[]|nil
+--- @type { source: string, error: string }[]|nil
 local heldErrors = {}
 --#endif
 
@@ -180,17 +180,11 @@ local function guarded(source, fn, subject)
     local full = debug.traceback(tostring(err), 2)
     log:error("%s failed%s: %s", source, subject and (" for " .. subject) or "", full)
     --#ifdef DRIVERCENTRAL
-    -- Split as lib.diagnostics splits the errors it catches itself.
-    local marker = "\nstack traceback:\n"
-    local message, traceback = full, ""
-    local at = full:find(marker, 1, true)
-    if at then
-      message, traceback = full:sub(1, at - 1), full:sub(at + #marker)
-    end
+    -- Given no traceback, lib.diagnostics splits the whole one into its message and traceback.
     if heldErrors then
-      heldErrors[#heldErrors + 1] = { source = source, message = message, traceback = traceback }
+      heldErrors[#heldErrors + 1] = { source = source, error = full }
     else
-      diagnostics:captureError(message, traceback, source)
+      diagnostics:captureError(full, nil, source)
     end
     --#endif
   end)
@@ -200,7 +194,7 @@ end
 local function reportHeldErrors()
   --#ifdef DRIVERCENTRAL
   for _, held in ipairs(heldErrors or {}) do
-    diagnostics:captureError(held.message, held.traceback, held.source)
+    diagnostics:captureError(held.error, nil, held.source)
   end
   heldErrors = nil
   --#endif
