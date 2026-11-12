@@ -605,6 +605,28 @@ do
   T.check("some of them within 5 s of the CR that ended EXITGUEST's line", blames > 30, blames)
 end
 
+--- What of a read the session was fed can show the controller at a normal prompt: all of it, or what follows a
+--- late greeting in it, whose own prompt answers nothing. A greeting holds the title, or, from an emulator that
+--- greets with the prompt alone, ends where the read says. That one has no Telnet options in front of it, so the
+--- read reaches the session as it was sent.
+--- @param text string What the session was fed.
+--- @param client table|nil The emulator's client the session reads from.
+--- @param banner any The emulator's greeting option.
+--- @return string rest What can show a prompt.
+--- @return boolean late Whether the read carried the greeting.
+local function behindGreeting(text, client, banner)
+  local _, title = text:find(TITLE, 1, true)
+  if title then
+    local _, prompt = text:find(PROMPT, title, true)
+    return prompt and text:sub(prompt + 1) or "", true
+  end
+  local greetingEnd = client and client.greetingEnd
+  if greetingEnd and banner == "prompt" then
+    return text:sub(greetingEnd + 1), true
+  end
+  return text, false
+end
+
 T.section("The whole connection, on a controller with random habits")
 do
   local OURS = {
@@ -685,12 +707,8 @@ do
     session.feed = function(self, text, ...)
       conn.since = conn.since .. (text or "")
       if conn.wrote and text then
-        local rest = text
-        local _, title = rest:find(TITLE, 1, true)
-        if title then
-          -- The greeting, late: its own prompt answers nothing.
-          local _, prompt = rest:find(PROMPT, title, true)
-          rest = prompt and rest:sub(prompt + 1) or ""
+        local rest, late = behindGreeting(text, controller._tcp._client, emu.banner)
+        if late then
           stats.late = stats.late + 1
         end
         if rest:find("X4UH-CB>", 1, true) then
@@ -810,6 +828,54 @@ do
   T.check("greetings arrived behind the CR", stats.late > 0, stats.late)
   T.check("requests were made and settled", stats.settled > 3 * SEEDS, stats.settled)
   T.check("many of them answered on connections that had been seen to echo", stats.echoing > SEEDS, stats.echoing)
+end
+
+T.section("A late greeting that is the prompt alone answers nothing")
+do
+  -- Run 58 of this file's draws on 11-10: the controller greets with the prompt
+  -- alone, after the session's first CR, behind another client's half-typed
+  -- line. Then a client puts the command line in guest mode, and the session
+  -- leaves it with EXITGUEST after two silent rounds, as it should.
+  local emu = Fixtures.emulator({ banner = "prompt", bannerDelayMs = 1200, answerBlank = false })
+  local net = Fixtures.network(emu, { latencyMs = 20 })
+  local other = net.connect()
+  Local.advance(1300)
+  local controller = Controller:new({ onReady = function() end, onState = function() end })
+  controller:configure({ method = "Network", host = "emulator", port = 23, serialBinding = 1 })
+  local session = controller._session
+  local wrote, prompted, greetings, exits, inGuest, promptedAtExit = false, false, 0, 0, 0, nil
+  local feed, write = session.feed, session._write
+  session.feed = function(self, text, ...)
+    if wrote and text then
+      local rest, late = behindGreeting(text, controller._tcp._client, emu.banner)
+      greetings = greetings + (late and 1 or 0)
+      prompted = prompted or rest:find("X4UH-CB>", 1, true) ~= nil
+    end
+    return feed(self, text, ...)
+  end
+  session._write = function(data)
+    if data:find("EXITGUEST", 1, true) then
+      exits = exits + 1
+      inGuest = inGuest + (emu.console.guest and 1 or 0)
+      promptedAtExit = prompted
+    end
+    wrote = true
+    return write(data)
+  end
+  controller:start()
+  Local.advance(1000)
+  other:Write("TOV GE")
+  Local.advance(2000)
+  emu.console.guest = { kind = "DEC", id = 1 }
+  Local.advance(120 * 1000)
+  T.eq("the greeting arrives behind the session's first CR", greetings, 1)
+  T.eq("and its prompt is the only one behind it before EXITGUEST", promptedAtExit, false)
+  T.eq("EXITGUEST goes out once, in guest mode", { exits, inGuest }, { 1, 1 })
+  T.eq("and the session is ready", controller:getState(), "connected")
+  controller:stop()
+  net.restore()
+  session:forgetRefusal()
+  Local.advance(1000)
 end
 
 T.section("Exchanges in guest mode, on a controller with random habits")
