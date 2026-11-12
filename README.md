@@ -370,7 +370,8 @@ video source, so a remote pointed at the display reaches the source. Default is
 Extends RS-232 between the decoder and the selected encoder when a room selects
 a video source. A decoder whose **RS-232** connection has a serial driver bound
 is skipped: the controller refuses RS-232 routes to a port set up for serial
-pass-through. Default is `No`.
+pass-through. The port stays set up that way after the serial driver is unbound,
+so the decoder is still skipped. Default is `No`.
 
 ##### CEC Follows Video \[ **_No_** | Yes \]
 
