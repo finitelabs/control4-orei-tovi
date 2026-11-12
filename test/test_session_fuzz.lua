@@ -832,10 +832,10 @@ end
 
 T.section("A late greeting that is the prompt alone answers nothing")
 do
-  -- Run 58 of this file's draws on 11-10: the controller greets with the prompt
-  -- alone, after the session's first CR, behind another client's half-typed
-  -- line. Then a client puts the command line in guest mode, and the session
-  -- leaves it with EXITGUEST after two silent rounds, as it should.
+  -- The controller greets with the prompt alone, after the session's first CR,
+  -- behind another client's half-typed line. Then a client puts the command line
+  -- in guest mode, and the session leaves it with EXITGUEST after two silent
+  -- rounds, as it should.
   local emu = Fixtures.emulator({ banner = "prompt", bannerDelayMs = 1200, answerBlank = false })
   local net = Fixtures.network(emu, { latencyMs = 20 })
   local other = net.connect()
