@@ -4,6 +4,8 @@
 -- Cloud Monitoring on, as are errors in the controller's ready and state handlers and in registering an endpoint
 -- found while connected.
 --
+-- What is reported is what Cloud Monitoring stores: the error as its message, and the traceback without its header.
+--
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_start_errors.lua)
 
 local T = require("testlib")
@@ -30,8 +32,11 @@ local raiseWhen = {}
 
 --- Points the modules the driver is about to load at the test's switches.
 local function instrument()
+  -- Cloud Monitoring on, and what it would store kept here: the build has no server to send it to.
   local diagnostics = require("lib.diagnostics")
-  function diagnostics:captureError(message, traceback, source)
+  diagnostics._enabled = true
+  function diagnostics:setEnabled() end
+  function diagnostics:_writeErrorLog(message, traceback, source)
     reported[#reported + 1] = { source = source, message = message, traceback = traceback }
   end
   local bindings = require("lib.bindings")
