@@ -201,6 +201,12 @@ do
   Local.advance(2 * POLL_MS)
   T.eq("an endpoint that cannot be registered is reported", sources(), { "registerEndpoint" })
   T.contains("naming the binding", reported[1] and reported[1].message or "", "Decoder 4 IR")
+  local traceback = reported[1] and reported[1].traceback or ""
+  T.check(
+    "with its traceback stored as at init, with no header",
+    traceback ~= "" and not traceback:find("stack traceback", 1, true),
+    traceback:sub(1, 60)
+  )
   brokenBindings = {}
 end
 
