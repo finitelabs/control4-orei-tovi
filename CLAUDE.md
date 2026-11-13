@@ -46,18 +46,3 @@ Start here:
   pushing again. Never merge or enable auto-merge without Derek's OK.
 - **Live testing** uses only the `development` controller in the c4 MCP
   configuration, never `production`.
-
-## Field testing
-
-- One integrator tests the driver on a real system. Ask before sending a build;
-  a build that changes the programming surface means removing and re-adding the
-  driver there.
-- The tester can grant VPN access to the controller. The controller answers
-  nothing from outside its own subnets, so a VPN client needs a masquerade
-  (source NAT) rule on the tester's router. Clear the driver's **IP Address** on
-  that system while probing, since the driver shares the command line.
-- Not in the repository, and never to be committed: the vendor's API reference
-  (X4UH-CB API Commands Reference, firmware 1.10.03), OREI's own Control4 and
-  RTI drivers, and the raw hardware captures, which carry site details. Where
-  they exist, they sit under `docs/` and are excluded locally in
-  `.git/info/exclude`.
