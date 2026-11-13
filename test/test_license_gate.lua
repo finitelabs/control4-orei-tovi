@@ -91,4 +91,15 @@ do
   T.eq("and a route reaches the controller again", heard(route) > 0, true)
 end
 
+T.section("Once it has reconnected, a Reconnect fires connection events again")
+do
+  Local.resetRecords()
+  ExecuteCommand("Reconnect", {})
+  T.eq("Controller Online reads false while it reconnects", Variables["Controller Online"], "0")
+  T.eq("Controller Disconnected fires", Local.fired("Controller Disconnected"), true)
+  Local.advance(2000)
+  T.eq("connected again", Properties["Driver Status"], "Connected")
+  T.eq("and Controller Connected fires", Local.fired("Controller Connected"), true)
+end
+
 T.finish()

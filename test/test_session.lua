@@ -319,6 +319,17 @@ do
   T.eq("and no longer", h.writes, { "\r" })
 end
 
+T.section("An empty read is no output")
+do
+  local h = newSession()
+  h.session:open()
+  h.session:feed(BANNER)
+  Local.advance(200)
+  h.session:feed("")
+  Local.advance(100)
+  T.eq("it does not hold the greeting's quiet open", h.writes, { "\r" })
+end
+
 T.section("No greeting at all")
 do
   -- The controller's rear RS-232 port, or firmware that waits to be spoken to.
