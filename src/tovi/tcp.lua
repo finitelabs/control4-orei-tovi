@@ -87,13 +87,16 @@ function TcpTransport:connect(host, port)
     end
     if text ~= "" then
       -- An error here must not skip the re-arm below, or the socket stops reading.
-      xpcall(self._onData, function(err)
+      -- A closure, not xpcall's extra arguments: plain Lua 5.1 drops those.
+      xpcall(function()
+        self._onData(text)
+      end, function(err)
         local full = debug.traceback(tostring(err), 2)
         log:error("TcpTransport(%s) data handler failed: %s", self._name, full)
         --#ifdef DRIVERCENTRAL
         diagnostics:captureError(full, nil, "ToviTcp.OnData")
         --#endif
-      end, text)
+      end)
     end
     -- The callback above may have closed or replaced the socket.
     if socket == self._client then
