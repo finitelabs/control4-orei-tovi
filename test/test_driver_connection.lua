@@ -13,14 +13,13 @@
 -- in those ten minutes does not bring it back. Guest mode entered while the
 -- driver is connected costs it that connection first, for EXITGUEST never goes
 -- to a connection whose CR has been answered. Then what a controller might do
--- differently: no echo and no
--- greeting, a greeting that is only a prompt, a reply with no empty line before
--- the prompt, no prompt for a bare CR (with a slow status, and with another
--- client on its command line), slow answers, guest mode that looks for
--- EXITGUEST elsewhere or cannot be left at all, guest mode that stays with the
--- client that asked for it, and a command line that prompts but executes
--- nothing. And serial control through the controller's rear RS-232 port, and
--- the operator actions.
+-- differently: no echo and no greeting, a greeting that is only a prompt, a
+-- reply with no empty line before the prompt, no prompt for a bare CR (with a
+-- slow status, and with another client on its command line), slow answers,
+-- guest mode that looks for EXITGUEST elsewhere or cannot be left at all,
+-- guest mode that stays with the client that asked for it, and a command line
+-- that prompts but executes nothing. And serial control through the
+-- controller's rear RS-232 port, and the operator actions.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_connection.lua)
 
@@ -543,8 +542,7 @@ do
   T.eq("and keep being", Local.source(1), "2")
   T.falsy("on the same connection", Local.fired("Controller Disconnected"))
 
-  -- And takes seven seconds over its status, as a large system might. An
-  -- earlier build connected to this on the greeting's prompt.
+  -- And takes seven seconds over its status, as a large system might.
   h.emu.statusDelayMs = 7000
   h.emu.decoders[1].routes.video = 1
   reconnect()
@@ -1012,9 +1010,25 @@ do
   ExecuteCommand("LUA_ACTION", { ACTION = "Reset_Driver", ["Are You Sure?"] = "No" })
   T.truthy("needs confirmation", Fixtures.bindingId("Decoder 1 IR"))
   Properties["Cloud Monitoring"] = "Disabled"
+  Properties["Room Off Action"] = "Leave Connected"
+  Properties["Serial Pass-Through"] = "Send Only"
+  Properties["Poll Interval (Seconds)"] = "30"
+  Properties["Log Mode"] = "Print"
+  Properties["Automatic Updates"] = "Off"
+  local address = Properties["IP Address"]
   ExecuteCommand("LUA_ACTION", { ACTION = "Reset_Driver", ["Are You Sure?"] = "Yes" })
   T.falsy("bindings removed", Fixtures.bindingId("Decoder 1 IR"))
   T.eq("Cloud Monitoring is back on, as at install", Properties["Cloud Monitoring"], "Enabled")
+  T.eq("the settings are back to their defaults", {
+    Properties["Room Off Action"],
+    Properties["Serial Pass-Through"],
+    Properties["Poll Interval (Seconds)"],
+    Properties["Log Mode"],
+  }, { "Turn Off Decoder Output", "Two-Way", "10", "Off" })
+  T.eq("the controller's firmware is forgotten", Properties["Controller Firmware"], "--")
+  T.eq("the address stays", Properties["IP Address"], address)
+  T.eq("and so does the update setting every item shares", Properties["Automatic Updates"], "Off")
+  Properties["Automatic Updates"] = "On"
   T.eq("the programming lists emptied", Fixtures.listItems("Endpoint is online"), {})
   T.eq("so the endpoint answers nothing", Fixtures.test("Endpoint is online", "Decoder 1 - RX1"), false)
   local variables = {}

@@ -305,6 +305,26 @@ do
   T.truthy("present endpoints kept", Fixtures.bindingId("Encoder 1 IR"))
 end
 
+T.section("A refused Decoder Mode or Reboot Endpoint is not an unhandled rejection")
+do
+  local unhandled = {}
+  local hook = ON_UNHANDLED_REJECTION
+  ON_UNHANDLED_REJECTION = function(err)
+    unhandled[#unhandled + 1] = tostring(err)
+  end
+  -- Gone from the controller before the driver's next poll, so it refuses both.
+  local removed = emu.decoders[3]
+  emu:remove("DEC", 3)
+  ExecuteCommand("Decoder Mode", { Decoder = "Decoder 3 - RX3", Mode = "Video Wall" })
+  ExecuteCommand("Reboot Endpoint", { Endpoint = "Decoder 3 - RX3" })
+  Local.advance(2000)
+  ON_UNHANDLED_REJECTION = hook
+  T.contains("both were sent", table.concat(emu.log, "\n"), "TOV SET DEC 003 REBOOT")
+  T.eq("neither reaches the rejection hook", unhandled, {})
+  emu.decoders[3] = removed
+  Local.advance(2 * POLL_MS)
+end
+
 T.section("An outage that spans a reload still ends with All Endpoints Online")
 do
   emu:setOnline("DEC", 2, false)

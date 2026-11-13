@@ -99,13 +99,16 @@ documented Telnet and RS-232 command set (firmware 1.10.03):
 
 <div style="font-size: small">
 
-| Model        | Type                        |
-| ------------ | --------------------------- |
-| X4UH-CB      | ToVi controller             |
-| X4UH-UC-ETX  | ToVi encoder (transmitter)  |
-| X4UH-KVM-ERX | ToVi decoder (receiver/KVM) |
+| Model        | Type                           |
+| ------------ | ------------------------------ |
+| X4UH-CB      | ToVi controller                |
+| X4UH-KVM-ETX | ToVi encoder (transmitter/KVM) |
+| X4UH-KVM-ERX | ToVi decoder (receiver/KVM)    |
 
 </div>
+
+The X4UH-UC-ETX encoder in OREI's command reference uses the same commands but
+has not been tried with the driver yet.
 
 If you have a ToVi model that works and is not listed, please
 [open an issue](https://github.com/finitelabs/control4-orei-tovi/issues/new) so
@@ -207,14 +210,9 @@ what it sends.
 
 - Over the network, the controller accepted the connection but is not executing
   anything. Another client may have left it in OREI's serial guest
-  (pass-through) mode. The driver takes the controller out of that mode a few
-  seconds after it connects. If the controller closes the connection on that
-  attempt, or does not confirm it, the driver takes about a minute instead for
-  the next ten minutes, counted from its latest attempt. If another client
-  starts guest mode while the driver is connected, the driver first gives that
-  connection up, after about a minute and a half of unanswered commands, and
-  leaves guest mode from the next one. If the status does not clear within three
-  minutes, power-cycle the X4UH-CB.
+  (pass-through) mode. The driver takes the controller out of that mode by
+  itself, which can take up to about three minutes. If the status has not
+  cleared by then, power-cycle the X4UH-CB.
 - Over RS-232, nothing is coming back on the serial line. Check the cable, that
   the **Controller RS-232** connection is bound to the Control4 serial port the
   cable is on, and that the controller's rear port is still at 57600 baud, 8
@@ -294,12 +292,14 @@ out that way, and the controller never leaves its command line.
 
 ##### Automatic Updates \[ Off | **_On_** \]
 
-Enables or disables automatic driver updates from GitHub releases.
+Enables or disables automatic driver updates from GitHub releases. Changing it
+on any OREI ToVi Matrix driver, of any size, changes it on all of them.
 
 ##### Update Channel \[ **_Production_** | Prerelease \]
 
 Sets the update channel considered during automatic updates from GitHub
-releases.
+releases. Changing it on any OREI ToVi Matrix driver, of any size, changes it on
+all of them.
 
 #### Driver Settings
 
@@ -318,7 +318,7 @@ Sets the logging level. Default is `3 - Info`.
 
 ##### Log Mode \[ **_Off_** | Print | Log | Print and Log \]
 
-Sets the logging mode. Default is `Off`.
+Sets the logging mode. Default is `Off`. It goes back to `Off` after 3 hours.
 
 #### Controller Settings
 
@@ -421,10 +421,10 @@ never pauses other control of the matrix. See
 
 ##### Serial Reply Wait (Milliseconds) \[ 200 - 5000, default: **_1000_** \]
 
-Sets how long `Two-Way` listens for a device's reply after each command. A
-longer wait catches slower replies, and holds other commands up for longer.
 Shown only if [`Serial Pass-Through`](#serial-pass-through--two-way--send-only-)
-is set to `Two-Way`.
+is set to `Two-Way`. Sets how long `Two-Way` listens for a device's reply after
+each command. A longer wait catches slower replies, and holds other commands up
+for longer.
 
 ### Driver Actions
 
@@ -470,9 +470,12 @@ offline is still reported and is kept.
 > ⚠️ This will remove every endpoint's IR and RS-232 connections and delete any
 > bindings to them.
 
-Forgets the whole system and the saved routing presets, then reconnects and
-discovers the endpoints from scratch. The [conditionals'](#conditionals)
-endpoint lists are empty until the endpoints are discovered again.
+Forgets the whole system and the saved routing presets, returns the settings to
+their defaults, then reconnects and discovers the endpoints from scratch. The
+controller's address and Control Method stay, and so do the update settings,
+which every OREI ToVi Matrix driver in the project shares. The
+[conditionals'](#conditionals) endpoint lists are empty until the endpoints are
+discovered again.
 
 **Parameters:**
 

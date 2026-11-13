@@ -703,8 +703,8 @@ end
 
 T.section("A controller that answers, but not as expected")
 do
-  -- An earlier build took any prompt after its CR. Nothing it could connect to
-  -- may be refused, so prompts that are not the two answers still count in the end.
+  -- Prompts that are not the two answers still count in the end: no controller
+  -- that prompts after the CR is refused.
   local h = newSession()
   h.session:open()
   Local.advance(300)
@@ -3237,6 +3237,22 @@ do
   })
   T.eq("low priority waited", low.lines, nil)
   T.eq("then runs", h.writes[#h.writes], "TOV GET DEC 001 STATUS\r")
+end
+
+T.section("A coalesced request runs after what was queued before it")
+do
+  -- Keys can overlap: a route for every decoder must not overwrite a newer one for decoder 1.
+  local h = newSession()
+  openReady(h)
+  capture(h.session:request("TOV GET STATUS"))
+  local high = Session.Priority.HIGH
+  capture(h.session:request("TOV SET DEC 001 SWITCH 001 VIDEO", { priority = high, key = "Route:1:VIDEO" }))
+  capture(h.session:request("TOV SET DEC 000 SWITCH 002 VIDEO", { priority = high, key = "Route:0:VIDEO" }))
+  capture(h.session:request("TOV SET DEC 001 SWITCH 003 VIDEO", { priority = high, key = "Route:1:VIDEO" }))
+  h.session:feed("status\r\nX4UH-CB> ")
+  T.eq("the route for every decoder goes first", h.writes[#h.writes], "TOV SET DEC 000 SWITCH 002 VIDEO\r")
+  h.session:feed("[SUCCESS]Set decoder 000 video from encoder 002.\r\nX4UH-CB> ")
+  T.eq("then decoder 1's newest route", h.writes[#h.writes], "TOV SET DEC 001 SWITCH 003 VIDEO\r")
 end
 
 T.section("Close fails everything pending")

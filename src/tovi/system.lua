@@ -46,15 +46,12 @@ local ENDPOINTS_PERSIST_KEY = "Endpoints"
 --- @field ip string|nil IP address.
 --- @field name string|nil Name from the endpoint's own status.
 --- @field version string|nil Endpoint firmware.
---- @field mac string|nil MAC address.
 --- @field signal boolean|nil Encoder: input signal present.
 --- @field hdmi boolean|nil Decoder: display connected.
 --- @field source integer|nil Decoder: encoder id the video comes from (0 = none).
 --- @field audioSource integer|nil Decoder: encoder id the audio comes from.
 --- @field mode string|nil Decoder: "MX" or "VW".
---- @field resolution integer|nil Decoder: output resolution code.
 --- @field videoOutput boolean|nil Decoder: HDMI output enabled.
---- @field muted boolean|nil Decoder: output muted.
 --- @field guestEnabled boolean|nil Whether the RS-232 port is set GUEST ON, as for a bound serial driver.
 --- @field fresh boolean|nil Restored from storage and not yet polled.
 
@@ -76,7 +73,6 @@ local PERSISTED_FIELDS = {
   "type",
   "name",
   "version",
-  "mac",
 }
 
 --- @class System
@@ -84,7 +80,6 @@ local PERSISTED_FIELDS = {
 --- @field _saved table<string, table> The persisted fields as last written or restored.
 --- @field firmware string|nil Controller firmware.
 --- @field hostname string|nil Controller host name.
---- @field polled boolean Whether a status block has been applied since load.
 local System = {}
 System.__index = System
 
@@ -101,7 +96,6 @@ end
 function System:new()
   local instance = setmetatable({}, self)
   instance._endpoints = {}
-  instance.polled = false
   for key, saved in pairs(persist:get(ENDPOINTS_PERSIST_KEY, {}) or {}) do
     if type(saved) == "table" and saved.kind and tonumber(saved.id) then
       local endpoint = TableDeepCopy(saved)
@@ -195,16 +189,14 @@ end
 
 --- Counts endpoints that are known but currently reported offline.
 --- @return integer offline The count.
---- @return integer total All known endpoints.
 function System:offlineCount()
-  local offline, total = 0, 0
+  local offline = 0
   for _, endpoint in pairs(self._endpoints) do
-    total = total + 1
     if not endpoint.online then
       offline = offline + 1
     end
   end
-  return offline, total
+  return offline
 end
 
 --- Forgets an endpoint. The caller saves.
@@ -217,7 +209,6 @@ end
 --- Forgets everything.
 function System:reset()
   self._endpoints = {}
-  self.polled = false
   self:save()
 end
 
@@ -237,14 +228,14 @@ end
 --- @param endpoint Endpoint The endpoint.
 --- @param field string The field to update.
 --- @param value any The new value.
---- @param changeType string|nil Change type to report when the value changes.
+--- @param changeType string Change type to report when the value changes.
 --- @param quiet boolean True when the reading is not a transition (first sighting, or restored).
 local function track(changes, endpoint, field, value, changeType, quiet)
   if value == nil or endpoint[field] == value then
     return
   end
   endpoint[field] = value
-  if changeType and not quiet then
+  if not quiet then
     changes[#changes + 1] = { type = changeType, kind = endpoint.kind, id = endpoint.id, value = value }
   end
 end
@@ -332,10 +323,11 @@ function System:applyStatus(status, now)
         track(changes, endpoint, "signal", row.signal, "signal", quiet)
       else
         track(changes, endpoint, "hdmi", row.hdmi, "display", quiet)
-        -- Routes are always reported, even on first sighting: the proxy needs them.
+        -- Routes are always reported, after a reload too. The AV switch proxy keeps each output's input and
+        -- fires its route event only on a change, so an unchanged report is silent; if a controller boot clears
+        -- the proxy, this is how it learns the routes again.
         track(changes, endpoint, "source", row.source, "source", false)
         track(changes, endpoint, "mode", row.mode, "mode", quiet)
-        track(changes, endpoint, "resolution", row.resolution, nil, quiet)
       end
     end
   end
@@ -353,7 +345,6 @@ function System:applyStatus(status, now)
     endpoint.present = false
     self:_reach(endpoint, false, now, changes)
   end
-  self.polled = true
   return changes
 end
 
@@ -368,7 +359,6 @@ function System:applyDetail(kind, details)
     if endpoint then
       track(changes, endpoint, "name", detail.name, "name", false)
       endpoint.version = detail.version or endpoint.version
-      endpoint.mac = detail.mac or endpoint.mac
       if detail.guestEnabled ~= nil then
         endpoint.guestEnabled = detail.guestEnabled
       end
@@ -377,7 +367,6 @@ function System:applyDetail(kind, details)
           track(changes, endpoint, "audioSource", detail.selected.audio, "audio", false)
         end
         endpoint.videoOutput = detail.videoOutput
-        endpoint.muted = detail.muted
       end
     else
       log:debug("Detail for unknown endpoint %s %s", kind, id)
