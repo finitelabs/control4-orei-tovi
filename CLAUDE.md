@@ -40,7 +40,8 @@ Start here:
   `control4-driver-template`.
 - **Repository content** never describes other drivers' implementations, and
   never names the field-test site, its people or its network. Test fixtures made
-  from hardware captures are sanitized.
+  from hardware captures are sanitized. The raw captures, the vendor's API
+  reference and other drivers' files are never committed.
 - **Pull requests.** Conventional commit subjects, no attribution lines. The
   `svc-finitelabs` bot reviews every push: read and address its findings before
   pushing again. Never merge or enable auto-merge without Derek's OK.
