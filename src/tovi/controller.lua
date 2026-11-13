@@ -20,6 +20,10 @@ local TcpTransport = require("tovi.tcp")
 require("lib.utils")
 require("drivers-common-public.global.timer")
 
+--#ifdef DRIVERCENTRAL
+local diagnostics = require("lib.diagnostics")
+--#endif
+
 --- First reconnect delay.
 local RECONNECT_MIN_MS = 2 * ONE_SECOND
 
@@ -276,6 +280,9 @@ function Controller:_setState(state, detail)
   local ok, err = pcall(self._onState, state, detail)
   if not ok then
     log:error("Controller state handler failed: %s", err)
+    --#ifdef DRIVERCENTRAL
+    diagnostics:captureError(tostring(err), nil, "ToviController.OnState")
+    --#endif
   end
 end
 

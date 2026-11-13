@@ -74,11 +74,11 @@ local HEALTH_CHECK_INTERVAL_MS = 30 * ONE_SECOND
 
 --- A room-off DISCONNECT_OUTPUT waits this long, so a source change that briefly
 --- disconnects and reconnects the output does not blank the screen.
-local ROOM_OFF_DELAY_MS = 1500
+local ROOM_OFF_DELAY_MS = 1.5 * ONE_SECOND
 
 --- A DISCONNECT_OUTPUT this soon after a selection on the same output is the
 --- proxy's known spurious disconnect (Watch to Listen, before OS 3.4) and is ignored.
-local SELECTION_GUARD_MS = 1500
+local SELECTION_GUARD_MS = 1.5 * ONE_SECOND
 
 --- After the driver reboots an endpoint, its outage is expected: offline and
 --- alert events for it are held back for this long.
@@ -112,6 +112,18 @@ local CONDITIONAL_LIST_DELAY_MS = 2 * ONE_SECOND
 --- often while that lasts.
 local CONDITIONAL_LIST_MAX_DELAY_MS = 10 * ONE_SECOND
 
+--- Programming "Signal" choices -> SWITCH keywords.
+local SIGNAL_CHOICES = {
+  ["Video and Audio"] = { Protocol.Signal.VIDEO, Protocol.Signal.AUDIO },
+  ["Video"] = { Protocol.Signal.VIDEO },
+  ["Audio"] = { Protocol.Signal.AUDIO },
+  ["All Signals"] = { Protocol.Signal.ALL },
+  ["USB"] = { Protocol.Signal.USB },
+  ["IR"] = { Protocol.Signal.IR },
+  ["RS-232"] = { Protocol.Signal.RS232 },
+  ["CEC"] = { Protocol.Signal.CEC },
+}
+
 --- @type Controller
 local controller
 --- @type System
@@ -126,6 +138,11 @@ local serialPorts = {}
 local pollInFlight = false
 --- Whether the controller was connected at the last state change (edge detection).
 local wasConnected = false
+--#ifdef DRIVERCENTRAL
+--- Set while a restored license restarts the connection the license gate stopped. The gate froze the connection
+--- state, so the restart's CONNECTING is no edge; what it ends in is.
+local resuming = false
+--#endif
 --- "output:leg" -> input connection last reported to the proxy.
 --- @type table<string, integer>
 local reportedRoutes = {}
@@ -297,7 +314,7 @@ local function announceNext()
   local item, taken
   while #announceQueue > 0 do
     taken = table.remove(announceQueue, 1)
-    if taken.event ~= "All Endpoints Online" or (system:offlineCount()) == 0 then
+    if taken.event ~= "All Endpoints Online" or system:offlineCount() == 0 then
       item = taken
       break
     end
@@ -669,7 +686,7 @@ end
 -- Per-endpoint IR and serial bindings
 --------------------------------------------------------------------------------
 
---- The device bound to one of our provider bindings.
+--- The device bound to one of the driver's provider bindings.
 --- @param bindingId integer The binding id.
 --- @param hint integer|nil The device id OnBindingChanged supplied.
 --- @return integer|nil deviceId The bound device, if any.
@@ -1170,13 +1187,13 @@ local function setDecoderOutput(decoder, on)
     end)
 end
 
---- Turns a decoder's output on unless it is known to be on. After a reload it is
---- unknown until the decoder's detail has been read, and room off may have turned
---- it off before.
+--- Turns a decoder's output on unless it is known to be on. After a reload, a Reset
+--- Driver or before discovery it is unknown until the decoder's detail has been
+--- read, and room off may have turned it off before.
 --- @param decoder integer The decoder id.
 local function restoreOutput(decoder)
   local endpoint = system:get(DEC, decoder)
-  if not outputTurnedOff[decoder] and not (endpoint and endpoint.videoOutput ~= true) then
+  if not outputTurnedOff[decoder] and endpoint and endpoint.videoOutput == true then
     return
   end
   setDecoderOutput(decoder, true)
@@ -1370,6 +1387,11 @@ local function onControllerState(state, detail)
     setStatus(drivercentral.UNLICENSED_STATUS)
     return
   end
+  if state == Controller.State.CONNECTING and resuming then
+    setStatus(detail and ("Reconnecting (" .. detail .. ")") or "Connecting...")
+    return
+  end
+  resuming = false
   --#endif
   local connected = state == Controller.State.CONNECTED
   if state == Controller.State.NOT_CONFIGURED then
@@ -1408,6 +1430,10 @@ function ReceivedFromSerial(idBinding, strData)
     controller:feedSerial(strData)
   end
 end
+--#ifdef DRIVERCENTRAL
+-- Director calls this directly, outside the handler dispatchers.
+ReceivedFromSerial = diagnostics:wrap(ReceivedFromSerial, "ReceivedFromSerial")
+--#endif
 
 OBC[constants.CONTROLLER_SERIAL_BINDING] = function(_idBinding, _strClass, bIsBound)
   if controller then
@@ -1524,7 +1550,7 @@ function OnDriverLateInit()
   guarded("OnDriverLateInit.refreshConditionals", refreshConditionals)
   guarded("OnDriverLateInit.values", function()
     values:update("Controller Online", false, "BOOL")
-    values:update("Offline Endpoints", (system:offlineCount()), "NUMBER")
+    values:update("Offline Endpoints", system:offlineCount(), "NUMBER")
   end)
   -- Seeded silently from restored health, so an outage that spans a reload still
   -- ends with All Endpoints Online.
@@ -1552,6 +1578,7 @@ function OnDriverLateInit()
     if licensed then
       log:info("License active; connecting to the controller")
       restartPolling()
+      resuming = true
       restartController()
     else
       log:warn("No active license; disconnecting from the controller")
@@ -1585,6 +1612,14 @@ function OnDriverDestroyed()
   --#ifndef DRIVERCENTRAL
   CancelTimer("UpdateCheck")
   --#endif
+  CancelTimer("LogMode")
+  for decoder in pairs(pendingRoomOff) do
+    cancelRoomOff(decoder)
+  end
+  for decoder in pairs(recentSelection) do
+    CancelTimer("Selection:" .. decoder)
+    recentSelection[decoder] = nil
+  end
   if controller then
     controller:stop()
   end
@@ -1792,18 +1827,6 @@ end
 -- Command handlers (EC)
 --------------------------------------------------------------------------------
 
---- Programming "Signal" choices -> SWITCH keywords.
-local SIGNAL_CHOICES = {
-  ["Video and Audio"] = { Protocol.Signal.VIDEO, Protocol.Signal.AUDIO },
-  ["Video"] = { Protocol.Signal.VIDEO },
-  ["Audio"] = { Protocol.Signal.AUDIO },
-  ["All Signals"] = { Protocol.Signal.ALL },
-  ["USB"] = { Protocol.Signal.USB },
-  ["IR"] = { Protocol.Signal.IR },
-  ["RS-232"] = { Protocol.Signal.RS232 },
-  ["CEC"] = { Protocol.Signal.CEC },
-}
-
 function EC.Route(tParams)
   local decoderChoice = Select(tParams, "Decoder")
   local decoder
@@ -1861,6 +1884,8 @@ function EC.Decoder_Mode(tParams)
     sendCommand(Protocol.decoderMode(id, videoWall)):next(function()
       -- Room selections leave video-wall decoders alone; that must hold before the next poll.
       system:noteMode(id, videoWall and "VW" or "MX")
+    end, function()
+      -- sendCommand logged it; the decoder keeps its mode.
     end)
   end
 end
@@ -1971,6 +1996,8 @@ function EC.Reboot_Endpoint(tParams)
       REBOOT_GRACE_S / 60
     )
     quietUntil[System.key(kind, id)] = os.time() + REBOOT_GRACE_S
+  end, function()
+    -- sendCommand logged it; with no reboot there is no grace to hold.
   end)
 end
 
@@ -2121,6 +2148,28 @@ function EC.Remove_Missing_Endpoints(tParams)
   saveState()
 end
 
+--- Settings a reset returns to their driver.xml defaults. The connection (Control Method, IP Address, Port) and the
+--- update settings, which every item of the driver shares, stay as they are.
+local RESET_PROPERTY_VALUES = {
+  ["Log Level"] = "3 - Info",
+  ["Log Mode"] = "Off",
+  --#ifdef DRIVERCENTRAL
+  ["Cloud Monitoring"] = "Enabled",
+  --#endif
+  ["Audio Follows Video"] = "Yes",
+  ["USB Follows Video"] = "No",
+  ["IR Follows Video"] = "No",
+  ["RS-232 Follows Video"] = "No",
+  ["CEC Follows Video"] = "No",
+  ["Room Off Action"] = "Turn Off Decoder Output",
+  ["Poll Interval (Seconds)"] = "10",
+  ["Offline Alert (Minutes)"] = "5",
+  ["Offline Alert Repeat (Minutes)"] = "0",
+  ["Honor IR Repeat Count"] = "Yes",
+  ["Serial Pass-Through"] = "Two-Way",
+  ["Serial Reply Wait (Milliseconds)"] = "1000",
+}
+
 function EC.Reset_Driver(tParams)
   if Select(tParams, "Are You Sure?") ~= "Yes" then
     return
@@ -2149,10 +2198,11 @@ function EC.Reset_Driver(tParams)
   values:update("Controller Online", false, "BOOL")
   values:update("Offline Endpoints", 0, "NUMBER")
   refreshConditionals()
+  for name, value in pairs(RESET_PROPERTY_VALUES) do
+    UpdateProperty(name, value, true)
+  end
+  UpdateProperty("Controller Firmware", "--")
   UpdateProperty("Endpoints", "--")
-  --#ifdef DRIVERCENTRAL
-  UpdateProperty("Cloud Monitoring", "Enabled", true)
-  --#endif
   restartController()
 end
 

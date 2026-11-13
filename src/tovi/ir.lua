@@ -223,18 +223,6 @@ function IrEmitter:_next()
   end
 
   local advance
-  local function wait(ms, fn)
-    if ms <= 0 then
-      fn()
-    else
-      SetTimer(self:_timerId(), ms, function()
-        if generation == self._generation then
-          fn()
-        end
-      end)
-    end
-  end
-
   advance = function()
     if generation ~= self._generation then
       return
@@ -245,7 +233,8 @@ function IrEmitter:_next()
     end
     if not step.pattern then
       stepIndex, sent = stepIndex + 1, 0
-      return wait(step.delayAfterMs, advance)
+      delay(step.delayAfterMs):next(advance)
+      return
     end
     local times = self._honorRepeat() and step.repeatCount or 1
     if job.hold and sent >= 1 then
@@ -259,18 +248,23 @@ function IrEmitter:_next()
         end
         return finish()
       end
-      return wait(HOLD_INTERVAL_MS, function()
+      SetTimer(self:_timerId(), HOLD_INTERVAL_MS, function()
+        if generation ~= self._generation then
+          return
+        end
         if not self._holding then
           return finish()
         end
         sent = sent + 1
         self._send(self:_codeFor(step)):next(advance, advance)
       end)
+      return
     end
     if not job.hold and sent >= times then
       self._useAlt = not self._useAlt
       stepIndex, sent = stepIndex + 1, 0
-      return wait(step.delayAfterMs, advance)
+      delay(step.delayAfterMs):next(advance)
+      return
     end
     sent = sent + 1
     self._send(self:_codeFor(step)):next(advance, function(err)
