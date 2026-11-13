@@ -12,6 +12,10 @@ local TelnetFilter = require("tovi.telnet")
 require("lib.utils")
 require("drivers-common-public.global.timer")
 
+--#ifdef DRIVERCENTRAL
+local diagnostics = require("lib.diagnostics")
+--#endif
+
 --- How long a connect may take before the attempt is abandoned.
 local CONNECT_TIMEOUT_MS = 10 * ONE_SECOND
 
@@ -50,12 +54,6 @@ function TcpTransport:new(opts)
   return instance
 end
 
---- Whether the socket is connected.
---- @return boolean connected True if connected.
-function TcpTransport:isConnected()
-  return self._connected
-end
-
 --- Opens the socket, replacing any existing one.
 --- @param host string The controller's IP address or host name.
 --- @param port integer The Telnet port.
@@ -70,44 +68,60 @@ function TcpTransport:connect(host, port)
       self:_closed("Connection timed out")
     end
   end)
-  client
-    :OnConnect(function(socket)
-      if socket ~= self._client then
-        return
-      end
-      CancelTimer("ToviTcpConnect:" .. self._name)
-      self._connected = true
-      socket:ReadUpTo(READ_SIZE)
-      self._onConnect()
-    end)
-    :OnRead(function(socket, data)
-      if socket ~= self._client then
-        return
-      end
-      local text, replies = self._telnet:filter(data)
-      if replies ~= "" then
-        socket:Write(replies)
-      end
-      if text ~= "" then
+  local function onConnect(socket)
+    if socket ~= self._client then
+      return
+    end
+    CancelTimer("ToviTcpConnect:" .. self._name)
+    self._connected = true
+    socket:ReadUpTo(READ_SIZE)
+    self._onConnect()
+  end
+  local function onRead(socket, data)
+    if socket ~= self._client then
+      return
+    end
+    local text, replies = self._telnet:filter(data)
+    if replies ~= "" then
+      socket:Write(replies)
+    end
+    if text ~= "" then
+      -- An error here must not skip the re-arm below, or the socket stops reading.
+      -- A closure, not xpcall's extra arguments: plain Lua 5.1 drops those.
+      xpcall(function()
         self._onData(text)
-      end
-      -- The callback above may have closed or replaced the socket.
-      if socket == self._client then
-        socket:ReadUpTo(READ_SIZE)
-      end
-    end)
-    :OnDisconnect(function(socket)
-      if socket ~= self._client then
-        return
-      end
-      self:_closed("Connection closed by the controller")
-    end)
-    :OnError(function(socket, _code, message)
-      if socket ~= self._client then
-        return
-      end
-      self:_closed(message or "Connection error")
-    end)
+      end, function(err)
+        local full = debug.traceback(tostring(err), 2)
+        log:error("TcpTransport(%s) data handler failed: %s", self._name, full)
+        --#ifdef DRIVERCENTRAL
+        diagnostics:captureError(full, nil, "ToviTcp.OnData")
+        --#endif
+      end)
+    end
+    -- The callback above may have closed or replaced the socket.
+    if socket == self._client then
+      socket:ReadUpTo(READ_SIZE)
+    end
+  end
+  local function onDisconnect(socket)
+    if socket ~= self._client then
+      return
+    end
+    self:_closed("Connection closed by the controller")
+  end
+  local function onError(socket, _code, message)
+    if socket ~= self._client then
+      return
+    end
+    self:_closed(message or "Connection error")
+  end
+  --#ifdef DRIVERCENTRAL
+  onConnect = diagnostics:wrap(onConnect, "ToviTcp.OnConnect")
+  onRead = diagnostics:wrap(onRead, "ToviTcp.OnRead")
+  onDisconnect = diagnostics:wrap(onDisconnect, "ToviTcp.OnDisconnect")
+  onError = diagnostics:wrap(onError, "ToviTcp.OnError")
+  --#endif
+  client:OnConnect(onConnect):OnRead(onRead):OnDisconnect(onDisconnect):OnError(onError)
   if client:Connect(host, port) == nil and self._client == client then
     self:_closed("Connection failed")
   end

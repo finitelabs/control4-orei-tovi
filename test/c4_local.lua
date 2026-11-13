@@ -31,7 +31,9 @@ end
 
 --- The driver's clock is the virtual one, so elapsed times it measures follow
 --- Local.advance.
-function C4:GetTime()
+local shimGetTime = C4.GetTime
+function C4:GetTime(...)
+  shimGetTime(self, ...) -- the controller's receiver and argument checks; its wall-clock answer is not used
   return nowMs
 end
 
@@ -110,7 +112,10 @@ Local.attribs = {}
 --- @type table<integer, table<string, integer>>
 Local.routes = {}
 
-function C4:SendToProxy(idBinding, strCommand, tParams, strMessage)
+local shimSendToProxy = C4.SendToProxy
+function C4:SendToProxy(...)
+  shimSendToProxy(self, ...) -- the controller's argument checks, on the arguments as given
+  local idBinding, strCommand, tParams, strMessage = ...
   table.insert(Local.proxy, { binding = idBinding, command = strCommand, params = tParams, message = strMessage })
   if strCommand == "INPUT_OUTPUT_CHANGED" and type(tParams) == "table" then
     local output = tonumber(tParams.OUTPUT)

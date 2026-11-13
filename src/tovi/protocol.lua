@@ -26,10 +26,6 @@ Protocol.MAX_IR_WORDS = 390
 --- @type integer
 Protocol.MAX_SERIAL_CHUNK = 512
 
---- Highest endpoint ID the controller accepts.
---- @type integer
-Protocol.MAX_ENDPOINT_ID = 762
-
 --- Endpoint kinds as the API spells them.
 --- @enum EndpointKind
 Protocol.Kind = {

@@ -462,4 +462,20 @@ do
   T.eq("and the screen is not left dark", emu.decoders[2].output, true)
 end
 
+T.section("A selection after Reset Driver turns the output back on")
+do
+  Properties["Room Off Action"] = "Turn Off Decoder Output"
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2001", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("room off turned the output off", emu.decoders[2].output, false)
+  ExecuteCommand("Reset Driver", { ["Are You Sure?"] = "Yes" })
+  Local.advance(300)
+  -- The room selects before the reset driver has rediscovered that decoder.
+  setInput({ INPUT = "1001", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(2000)
+  T.eq("the selection is made", emu.decoders[2].routes.video, 2)
+  T.eq("and the screen is not left dark", emu.decoders[2].output, true)
+end
+
 T.finish()

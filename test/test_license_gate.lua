@@ -81,10 +81,25 @@ T.section("A license reconnects it at once")
 do
   Properties["IP Address"] = "192.168.6.100"
   cloud.answer = { AC = 1, AS = "License Activated" }
+  Local.resetRecords()
   cloud.say({ AC = 1, AS = "License Activated" })
   Local.advance(2000)
   T.eq("connected without waiting for a read", Properties["Driver Status"], "Connected")
+  T.eq("no disconnect event for a controller that never went anywhere", Local.fired("Controller Disconnected"), false)
+  T.eq("nor a connect event", Local.fired("Controller Connected"), false)
+  T.eq("Controller Online reads true", Variables["Controller Online"], "1")
   T.eq("and a route reaches the controller again", heard(route) > 0, true)
+end
+
+T.section("Once it has reconnected, a Reconnect fires connection events again")
+do
+  Local.resetRecords()
+  ExecuteCommand("Reconnect", {})
+  T.eq("Controller Online reads false while it reconnects", Variables["Controller Online"], "0")
+  T.eq("Controller Disconnected fires", Local.fired("Controller Disconnected"), true)
+  Local.advance(2000)
+  T.eq("connected again", Properties["Driver Status"], "Connected")
+  T.eq("and Controller Connected fires", Local.fired("Controller Connected"), true)
 end
 
 T.finish()

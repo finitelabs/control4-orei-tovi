@@ -89,6 +89,10 @@ local Protocol = require("tovi.protocol")
 require("lib.utils")
 require("drivers-common-public.global.timer")
 
+--#ifdef DRIVERCENTRAL
+local diagnostics = require("lib.diagnostics")
+--#endif
+
 --- How long the line must stay quiet after the transport connects before the
 --- session writes anything, so the controller's greeting is not taken for an answer.
 local GREETING_QUIET_MS = 300
@@ -501,6 +505,10 @@ function Session:close(reason)
   end
 end
 
+--------------------------------------------------------------------------------
+-- Requests and replies: the queue, framing what arrives, and timeouts
+--------------------------------------------------------------------------------
+
 --- Queues a command.
 --- @param command string The command, without the CR terminator.
 --- @param opts { priority: SessionPriority|nil, key: string|nil, timeoutMs: integer|nil }|nil Options.
@@ -514,12 +522,15 @@ function Session:request(command, opts)
   end
   local key = opts.key
   if key then
-    for _, queued in ipairs(self._queue) do
+    for i, queued in ipairs(self._queue) do
       if queued.key == key then
-        -- Newest intent wins; everyone waiting on the old one gets the new reply.
+        -- Newest intent wins, and runs where the newest request would have, after everything queued before it:
+        -- keys can overlap (decoder 0, signal ALL). Everyone waiting on the old one gets the new reply.
         log:trace("Session(%s): coalescing '%s' into queued '%s'", self._name, command, queued.command)
         queued.command = command
         queued.waiters[#queued.waiters + 1] = d
+        table.remove(self._queue, i)
+        self._queue[#self._queue + 1] = queued
         return d
       end
     end
@@ -623,7 +634,7 @@ end
 --- Feeds received text (already stripped of transport framing such as Telnet).
 --- @param text string The received text.
 function Session:feed(text)
-  if self._state == "closed" or text == nil or text == "" then
+  if self._state == "closed" or IsEmpty(text) then
     return
   end
   if self._state == "guest" then
@@ -909,9 +920,12 @@ function Session:_reply(request, lines)
       self._exitEarlyBarred = false
     end
     if self._onAnswered then
-      local ok, handlerErr = pcall(self._onAnswered)
+      local ok, err = pcall(self._onAnswered)
       if not ok then
-        log:error("Session answered handler failed: %s", handlerErr)
+        log:error("Session answered handler failed: %s", err)
+        --#ifdef DRIVERCENTRAL
+        diagnostics:captureError(tostring(err), nil, "ToviSession.OnAnswered")
+        --#endif
       end
     end
   end
@@ -1300,6 +1314,9 @@ function Session:_guestDeliver(bytes)
   local ok, err = pcall(deliver, bytes)
   if not ok then
     log:error("Session(%s) serial receive handler failed: %s", self._name, err)
+    --#ifdef DRIVERCENTRAL
+    diagnostics:captureError(tostring(err), nil, "ToviSession.Deliver")
+    --#endif
   end
 end
 
@@ -1357,6 +1374,10 @@ function Session:_guestReset()
   CancelTimer(self:_timerId("GuestWait"))
   CancelTimer(self:_timerId("GuestQuiet"))
 end
+
+--------------------------------------------------------------------------------
+-- Synchronizing: the greeting, EXITGUEST, the bare CR and the status probe
+--------------------------------------------------------------------------------
 
 --- Restarts the wait for the controller's greeting to finish arriving.
 --- @private
@@ -1643,7 +1664,7 @@ function Session:_syncExpired()
   if self._syncHeard then
     -- It is printing prompts in answer to something, just not the two answers
     -- that were asked for. Late output can be taken for a reply from here, but
-    -- refusing a controller that an earlier build would have accepted is worse.
+    -- refusing a controller that answers at all is worse.
     log:info(
       "The controller answered neither a carriage return nor %s as expected; continuing on what it did send",
       Protocol.getStatus()
@@ -1720,6 +1741,9 @@ function Session:_ready()
     local ok, err = pcall(self._onReady)
     if not ok then
       log:error("Session ready handler failed: %s", err)
+      --#ifdef DRIVERCENTRAL
+      diagnostics:captureError(tostring(err), nil, "ToviSession.OnReady")
+      --#endif
     end
   end
   self:_pump()
@@ -1734,6 +1758,9 @@ function Session:_lost(reason)
     local ok, err = pcall(self._onLost, reason)
     if not ok then
       log:error("Session lost handler failed: %s", err)
+      --#ifdef DRIVERCENTRAL
+      diagnostics:captureError(tostring(err), nil, "ToviSession.OnLost")
+      --#endif
     end
   end
 end
