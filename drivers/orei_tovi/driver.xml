@@ -36,6 +36,7 @@
       <description>NAME controller is STRING</description>
       <true_text>Connected</true_text>
       <false_text>Disconnected</false_text>
+      <sort_order>1</sort_order>
     </conditional>
     <conditional>
       <id>2</id>
@@ -45,6 +46,7 @@
       <description>NAME event endpoint's input signal is STRING</description>
       <true_text>Present</true_text>
       <false_text>Absent</false_text>
+      <sort_order>2</sort_order>
     </conditional>
     <conditional>
       <id>3</id>
@@ -54,6 +56,7 @@
       <description>NAME event endpoint's display is STRING</description>
       <true_text>Connected</true_text>
       <false_text>Disconnected</false_text>
+      <sort_order>3</sort_order>
     </conditional>
   </conditionals>
   <events>
