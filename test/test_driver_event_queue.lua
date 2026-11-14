@@ -179,6 +179,7 @@ do
   setAll(false)
   T.truthy("the outages go out", advanceUntil("Endpoint Offline", 1))
   T.eq("the queued events, with the outages they report", { writes["Announcements"], writes["Endpoints"] }, { 1, 1 })
+  ShimPersistLand()
   local stored = Deserialize(C4:PersistGetValue("Announcements")) or {}
   T.eq("all of them", #stored, 2 * SIZE)
   T.truthy("the burst is over", advanceUntil("Endpoint Offline", 2 * SIZE))

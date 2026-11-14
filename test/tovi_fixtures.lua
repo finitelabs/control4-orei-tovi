@@ -1508,6 +1508,33 @@ function Fixtures.boot(opts)
   return { emu = emu, net = net, Local = Local }
 end
 
+--- Loads the DriverCentral build of the driver, with the fake Cloud driver (test/dc_cloud.lua) answering `answer`
+--- and `pid` as its product, and lets it connect.
+--- @param answer table
+--- @param pid integer
+--- @return table emu The emulator, whose log holds every line the controller heard.
+--- @return table net The network, whose clients are every connection the driver opened.
+function Fixtures.bootDriverCentral(answer, pid)
+  require("dc_cloud").answer = answer
+  Local.avSize = { encoders = 64, decoders = 64 }
+  local configInfo = C4.GetDriverConfigInfo
+  function C4:GetDriverConfigInfo(section)
+    return section == "version" and "20261104" or configInfo(self, section)
+  end
+  Fixtures.loadProperties({ ["IP Address"] = "192.168.6.100", ["Cloud Status"] = "", ["Automatic Updates"] = "Off" })
+  local emu = Fixtures.emulator({
+    encoders = { [1] = { name = "Apple TV" }, [2] = { name = "Cable" } },
+    decoders = { [1] = { source = 1, name = "Living Room" }, [2] = { name = "Kitchen" } },
+  })
+  local net = Fixtures.network(emu)
+  require("lib.drivercentral").PRODUCT_ID = pid
+  require("c4_fixtures").dofileBuild(Fixtures.DRIVER, "drivercentral")
+  OnDriverInit()
+  ShimLateInit()
+  Local.advance(3000)
+  return emu, net
+end
+
 --- Removes the driver as deleting it from the project does, so the next boot is
 --- a newly added driver: its storage, variables, bindings, timers, and modules
 --- are gone. The emulator is kept.

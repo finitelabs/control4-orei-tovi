@@ -13,7 +13,9 @@ Known loose ends from field testing. Delete this file before tagging a release.
   while its own detail block showed video selected from encoder 3. The driver
   takes a decoder's video source from `From` (`src/tovi/system.lua`), so it may
   show a decoder with no source when it has one. Find out what `From` means and
-  read the source from the right place.
+  read the source from the right place, and whether `From`, or `>>Sel`, shows a
+  new route at once (the "Route shows at once" row of
+  `docs/hardware-validation.md`).
 - [ ] **CR right after the exit verdict.** Fast guest-mode recovery, and the end
   of every two-way serial send, sends its CR the moment `[SUCCESS]Exit guest.`
   arrives; the captures only show a CR a second or more after it. Capture it
