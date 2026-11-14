@@ -13,9 +13,8 @@ local T = require("testlib")
 local Fixtures = require("tovi_fixtures")
 local Local = Fixtures.Local
 local cloud = require("dc_cloud")
-local common = dofile((debug.getinfo(1, "S").source:match("@(.*[/\\])") or "./") .. "license_gate_common.lua")
 
-local emu, net = common.boot({ AC = 1, AS = "License Activated" }, 999)
+local emu, net = Fixtures.bootDriverCentral({ AC = 1, AS = "License Activated" }, 999)
 
 --- `n` rounds of 10 s: one ping, then 10 s of clock (the gate's read, polls and the session's timers).
 local function round(n)

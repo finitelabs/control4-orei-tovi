@@ -37,7 +37,7 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
 - Added programming commands for routing, decoder output, resolution and mode,
   CEC, IR and serial, relays and IO, identify, reboot, EDID copy, and video wall
   and routing presets
-- Added automatic driver updates from GitHub or DriverCentral
+- Added automatic driver updates
   <!-- #ifdef DRIVERCENTRAL -->
 - Added a Support Code property, Cloud Monitoring and a Diagnostics Snapshot
   action

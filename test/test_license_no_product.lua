@@ -11,9 +11,8 @@ local T = require("testlib")
 local Fixtures = require("tovi_fixtures")
 local Local = Fixtures.Local
 require("dc_cloud")
-local common = dofile((debug.getinfo(1, "S").source:match("@(.*[/\\])") or "./") .. "license_gate_common.lua")
 
-local emu, net = common.boot({ AC = 1, AS = "License Activated" }, 0)
+local emu, net = Fixtures.bootDriverCentral({ AC = 1, AS = "License Activated" }, 0)
 
 T.section("With no product, the driver is stopped from its load")
 do

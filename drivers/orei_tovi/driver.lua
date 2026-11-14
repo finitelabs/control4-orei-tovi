@@ -531,8 +531,8 @@ local listsStale = false
 --- tests live only in memory, so this runs on every start; after that, only a
 --- changed list is written.
 local function refreshConditionals()
-  CancelTimer("ConditionalLists")
-  CancelTimer("ConditionalListsLatest")
+  CancelTimer("RefreshConditionals")
+  CancelTimer("RefreshConditionalsLatest")
   listsStale = false
   local items = {}
   for _, choice in ipairs(endpointChoices(nil)) do
@@ -553,10 +553,10 @@ end
 --- Rebuilds the conditionals' lists once a run of discoveries or renames is
 --- over, or CONDITIONAL_LIST_MAX_DELAY_MS after the first of them while it lasts.
 local function refreshConditionalsSoon()
-  SetTimer("ConditionalLists", CONDITIONAL_LIST_DELAY_MS, refreshConditionals)
+  SetTimer("RefreshConditionals", CONDITIONAL_LIST_DELAY_MS, refreshConditionals)
   if not listsStale then
     listsStale = true
-    SetTimer("ConditionalListsLatest", CONDITIONAL_LIST_MAX_DELAY_MS, refreshConditionals)
+    SetTimer("RefreshConditionalsLatest", CONDITIONAL_LIST_MAX_DELAY_MS, refreshConditionals)
   end
 end
 
@@ -1605,8 +1605,8 @@ function OnDriverDestroyed()
   gInitialized = false
   CancelTimer("Registration")
   CancelTimer("Announce")
-  CancelTimer("ConditionalLists")
-  CancelTimer("ConditionalListsLatest")
+  CancelTimer("RefreshConditionals")
+  CancelTimer("RefreshConditionalsLatest")
   CancelTimer("StatusPoll")
   CancelTimer("HealthCheck")
   --#ifndef DRIVERCENTRAL

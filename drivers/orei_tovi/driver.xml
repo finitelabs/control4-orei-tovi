@@ -345,7 +345,7 @@
           <item>No</item>
         </items>
         <default>Yes</default>
-        <description>Repeat each IR code as the device driver asks. Set No if codes register twice.</description>
+        <description>Repeat each IR code as many times as the device driver asks.</description>
       </property>
       <property>
         <name>Serial Pass-Through</name>
@@ -859,6 +859,7 @@
           <classname>AVSWITCH</classname>
         </class>
       </classes>
+      <hidden>True</hidden>
     </connection>
     <connection>
       <id>1</id>
