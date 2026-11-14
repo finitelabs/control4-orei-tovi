@@ -9,7 +9,7 @@ Marketing images for the OREI ToVi listing (DriverCentral product 962). Each ban
 | `banners/facts-strip-2400x136` | 2400x136 | The first image in the listing's description: four facts in a row, three-quarters of the width, on a transparent background. Put it in a plain paragraph in the description, not a heading, which adds its own spacing |
 | `product-card-300x300.png` | 300x300 | The listing's product card, written by `make icons` from `resources/Driver Icons.sketch` |
 
-`assets/` holds what the pages share: the Finite Labs logo, `scene.js`, which draws the banners' art, and the ToVi logo as `brand-mark.png`, exported from this repo's `resources/Driver Icons.sketch` (the art its icons use, the logo images on https://www.orei.com/pages/tovi-by-orei-av-over-ip). OREI publishes no brand kit; its terms of service (https://www.orei.com/policies/terms-of-service) reserve its marks.
+`assets/` holds what the pages share: the Finite Labs logo, `scene.js`, which draws the banners' art, and the ToVi logo as `brand-mark.png`: OREI's own TOVI_Logo_Red.png (https://www.orei.com/cdn/shop/files/TOVI_Logo_Red.png, the logo on https://www.orei.com/pages/tovi-by-orei-av-over-ip), used unchanged. The icons in `resources/Driver Icons.sketch` use the same file, made square with transparent rows. OREI publishes no brand kit and no white ToVi mark, so the icons and cards put the red mark on a light tile. Its terms of service (https://www.orei.com/policies/terms-of-service) reserve its marks.
 
 The banners' art is `matrix`: sources routed through the logo to screens, set on each banner's `<svg class="scene">`. The template's DriverCentral README lists the styles, and the headline, chips and subtitle shrink until they end clear of the art.
 
