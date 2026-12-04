@@ -1,4 +1,4 @@
-<!-- Copyright 2026 Finite Labs, LLC. All rights reserved. -->
+<!-- Copyright 2026 Finite Labs, LLC. Licensed under the GNU AGPL-3.0. -->
 
 <img alt="OREI ToVi Matrix" src="./images/header.png" width="500"/>
 
@@ -737,3 +737,10 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
   CEC, IR and serial, relays and IO, identify, reboot, EDID copy, and video wall
   and routing presets
 - Added automatic driver updates
+
+### Fixed
+
+- Fixed the Prerelease Update Channel installing an older release when a newer
+  beta was out.
+- Fixed Update Drivers going back to an older release after Update Channel was
+  set to Production.
