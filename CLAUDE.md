@@ -6,8 +6,6 @@ decoders. It ships in fixed sizes from 4x4 to 128x128.
 
 Start here:
 
-- `TODO.md`: the open items from field testing. It is deleted before the first
-  release.
 - `docs/hardware-validation.md`: what a real X4UH-CB does, where it differs from
   the vendor's API reference, and what is still unchecked on hardware.
 - `CONTRIBUTING.md`: the template layout, the files the template manages, the
