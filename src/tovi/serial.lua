@@ -38,6 +38,7 @@ local Session = require("tovi.session")
 --- @field _replyWaitMs fun(): integer Reply wait setting.
 --- @field _configured fun()|nil Settings callback.
 --- @field _refusalNoted boolean Whether a refused guest mode has been logged since one was entered.
+--- @field _hexFailure string|nil The SENDGUEST HEX failure last logged as a warning, until a write goes out.
 local SerialPort = {}
 SerialPort.__index = SerialPort
 
@@ -134,13 +135,22 @@ function SerialPort:_receive(bytes)
   self._deliver(bytes)
 end
 
---- Writes bytes with SENDGUEST HEX, which returns nothing from the port.
+--- Writes bytes with SENDGUEST HEX, which returns nothing from the port. Firmware
+--- that does not know the command rejects every write the same way, so a failure
+--- is a warning once and a debug line while it repeats.
 --- @private
 --- @param bytes string The bytes.
 function SerialPort:_sendHex(bytes)
   for _, command in ipairs(Protocol.sendGuestHex(self._kind, self._id, bytes)) do
-    self._request(command, { priority = Session.Priority.HIGH }):next(nil, function(err)
-      log:warn("%s: serial send failed: %s", self._name, err)
+    self._request(command, { priority = Session.Priority.HIGH }):next(function()
+      self._hexFailure = nil
+    end, function(err)
+      if err == self._hexFailure then
+        log:debug("%s: serial send failed again: %s", self._name, err)
+      else
+        self._hexFailure = err
+        log:warn("%s: serial send failed: %s", self._name, err)
+      end
     end)
   end
 end
