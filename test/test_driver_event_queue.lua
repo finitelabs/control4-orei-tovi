@@ -113,14 +113,14 @@ do
   Properties["Offline Alert (Minutes)"] = "1"
   Fixtures.clearFires()
   T.truthy("the alerts go out", advanceUntil("Endpoint Offline Alert", 1))
-  -- Alerts go out by key, so Encoder 9's is the last of 47.
-  emu:setOnline("ENC", 9, true)
+  -- Alerts go out encoders first, each by number, so Decoder 23's is the last of 47.
+  emu:setOnline("DEC", SIZE - 1, true)
   Local.advance(20 * 1000)
   local alerts = Fixtures.firesOf("Endpoint Offline Alert")
   T.eq("one alert for each endpoint still offline", #alerts, 2 * SIZE - 2)
-  T.excludes("none for Encoder 9", "|" .. table.concat(alerts, "|") .. "|", "|Encoder 9|")
+  T.excludes("none for Decoder 23", "|" .. table.concat(alerts, "|") .. "|", "|Decoder 23|")
   T.eq("each fired while its endpoint was offline", readAs("Endpoint Offline Alert", false), {})
-  T.eq("Encoder 9's return is announced", Fixtures.firesOf("Endpoint Online"), { "Encoder 9" })
+  T.eq("Decoder 23's return is announced", Fixtures.firesOf("Endpoint Online"), { "Decoder 23" })
   T.eq("while it is online", readAs("Endpoint Online", true), {})
 end
 

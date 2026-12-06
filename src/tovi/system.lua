@@ -91,6 +91,20 @@ function System.key(kind, id)
   return kind .. ":" .. tostring(id)
 end
 
+--- Kinds in the order a status block lists them.
+local KIND_ORDER = { [Protocol.Kind.ENCODER] = 1, [Protocol.Kind.DECODER] = 2 }
+
+--- Orders endpoints as a status block lists them: encoders, then decoders, each by number.
+--- @param a Endpoint
+--- @param b Endpoint
+--- @return boolean before Whether a comes first.
+local function inStatusOrder(a, b)
+  if a.kind ~= b.kind then
+    return KIND_ORDER[a.kind] < KIND_ORDER[b.kind]
+  end
+  return a.id < b.id
+end
+
 --- Creates the system model and restores persisted endpoints.
 --- @return System system A new system model.
 function System:new()
@@ -338,9 +352,7 @@ function System:applyStatus(status, now)
       missing[#missing + 1] = endpoint
     end
   end
-  table.sort(missing, function(a, b)
-    return System.key(a.kind, a.id) < System.key(b.kind, b.id)
-  end)
+  table.sort(missing, inStatusOrder)
   for _, endpoint in ipairs(missing) do
     endpoint.present = false
     self:_reach(endpoint, false, now, changes)
@@ -442,7 +454,7 @@ end
 --- @param repeatS integer Interval between repeat alerts; 0 disables repeats.
 --- @param held (fun(endpoint: Endpoint): boolean)|nil Returns true for an endpoint whose
 --- alert is being held back; it is left out, and its alert stays due.
---- @return Endpoint[] due Endpoints to alert, ordered by key.
+--- @return Endpoint[] due Endpoints to alert, encoders then decoders, each by number.
 function System:dueAlerts(now, thresholdS, repeatS, held)
   local due = {}
   for _, endpoint in pairs(self._endpoints) do
@@ -457,9 +469,7 @@ function System:dueAlerts(now, thresholdS, repeatS, held)
       end
     end
   end
-  table.sort(due, function(a, b)
-    return System.key(a.kind, a.id) < System.key(b.kind, b.id)
-  end)
+  table.sort(due, inStatusOrder)
   for _, endpoint in ipairs(due) do
     endpoint.alerts = endpoint.alerts + 1
     endpoint.lastAlert = now
