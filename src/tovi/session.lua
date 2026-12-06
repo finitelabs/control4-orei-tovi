@@ -152,6 +152,9 @@ local NOT_ANSWERING = "The controller is not answering commands"
 --- Default reply timeout for a command.
 local DEFAULT_TIMEOUT_MS = 5 * ONE_SECOND
 
+--- A command that waits in the queue or for its reply this long is logged at Debug.
+local SLOW_MS = 2 * ONE_SECOND
+
 --- How many typed lines whose echo has not come back are remembered. Each reply
 --- taken for another client's output before a connection was seen to echo puts
 --- the replies one more line behind what was typed.
@@ -205,6 +208,7 @@ local Priority = {
 --- @field key string|nil Coalescing key; a newer request with the same key replaces a queued one.
 --- @field timeoutMs integer Reply timeout.
 --- @field waiters Deferred[] Deferreds settled with the reply.
+--- @field queuedMs number|nil When it was queued.
 --- @field sentMs number|nil When it was written.
 --- @field exchange SessionExchange|nil For bytes sent in guest mode: the command is the entry.
 
@@ -550,6 +554,7 @@ end
 --- @return Deferred result That waiter.
 function Session:_enqueue(request)
   local d = request.waiters[1]
+  request.queuedMs = C4:GetTime()
   if #self._queue >= MAX_QUEUE then
     local dropIndex = nil
     for i, queued in ipairs(self._queue) do
@@ -945,6 +950,18 @@ end
 --- @param lines string[]|nil The reply lines on success.
 --- @param err string|nil The error on failure.
 function Session:_settle(request, lines, err)
+  if request.sentMs then
+    local waited = request.sentMs - (request.queuedMs or request.sentMs)
+    local took = C4:GetTime() - request.sentMs
+    if waited >= SLOW_MS or took >= SLOW_MS then
+      log:debug(
+        "Slow controller command '%s': %.1f s in the queue, %.1f s in flight",
+        request.command,
+        waited / ONE_SECOND,
+        took / ONE_SECOND
+      )
+    end
+  end
   for _, waiter in ipairs(request.waiters) do
     if err then
       waiter:reject(err)

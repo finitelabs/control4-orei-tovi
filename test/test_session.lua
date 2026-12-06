@@ -35,6 +35,8 @@
 -- trails its block, another client's blocks in the stream, and the answers to
 -- EXITGUEST in guest mode and at a normal prompt are also fed in the bytes an
 -- X4UH-CB on firmware 1.10.03 sent.
+-- A command that waits in the queue or for its reply 2 s or more is logged at
+-- Debug.
 -- Also pins the Telnet filter that sits underneath it.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_session.lua)
@@ -2147,6 +2149,53 @@ do
   h.session:request("TOV GET DEC 999 STATUS")
   h.session:feed("[ERROR]Decoder 999 does not exist.\r\nX4UH-CB> ")
   T.eq("and again on the next connection, an error being an answer too", h.answered, 2)
+end
+
+T.section("A slow command is logged at Debug")
+do
+  local h = newSession()
+  openReady(h)
+  local level = log:getLogLevel()
+  log:setLogLevel("4 - Debug")
+  local output = logged(function()
+    h.session:request("TOV GET GPIO 1 LEVEL")
+    Local.advance(1900)
+    h.session:feed("[SUCCESS]Get GPIO 01 real input level 1.\r\nX4UH-CB> ")
+    h.session:request("TOV GET STATUS")
+    h.session:request("TOV GET GPIO 2 LEVEL")
+    Local.advance(2500)
+    h.session:feed("status\r\nX4UH-CB> ")
+    h.session:feed("[SUCCESS]Get GPIO 02 real input level 0.\r\nX4UH-CB> ")
+  end)
+  log:setLogLevel(level)
+  T.excludes("a command answered inside 2 s is not", output, "'TOV GET GPIO 1 LEVEL'")
+  T.contains(
+    "one answered after 2.5 s is",
+    output,
+    "Slow controller command 'TOV GET STATUS': 0.0 s in the queue, 2.5 s in flight"
+  )
+  T.contains(
+    "and so is one that waited behind it",
+    output,
+    "Slow controller command 'TOV GET GPIO 2 LEVEL': 2.5 s in the queue, 0.0 s in flight"
+  )
+  local quiet = logged(function()
+    h.session:request("TOV GET STATUS")
+    Local.advance(2500)
+    h.session:feed("status\r\nX4UH-CB> ")
+  end)
+  T.excludes("below Debug, nothing", quiet, "Slow controller command")
+  log:setLogLevel("4 - Debug")
+  local timedOut = logged(function()
+    h.session:request("TOV GET GPIO 3 LEVEL", { timeoutMs = 3000 })
+    Local.advance(3000)
+  end)
+  log:setLogLevel(level)
+  T.contains(
+    "one that times out is too, for as long as it was in flight",
+    timedOut,
+    "Slow controller command 'TOV GET GPIO 3 LEVEL': 0.0 s in the queue, 3.0 s in flight"
+  )
 end
 
 T.section("Split prompt and split CRLF")
