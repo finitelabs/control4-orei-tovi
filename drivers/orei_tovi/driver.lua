@@ -2057,7 +2057,7 @@ function EC.Recall_Routing_Preset(tParams)
 end
 
 function EC.Send_Raw_Command(tParams)
-  local command = tostring(Select(tParams, "Command") or ""):gsub("[\r\n]", "")
+  local command = tostring(Select(tParams, "Command") or ""):gsub("[\r\n]", ""):match("^%s*(.-)%s*$")
   if command == "" then
     return
   end

@@ -16,7 +16,7 @@
 --   * RS-232 Follows Video skips a decoder whose port is set up for a bound
 --     driver, which the controller would refuse, and says so once;
 --   * what a controller refuses is logged and costs nothing else: SENDGUEST on
---     firmware that does not know it;
+--     firmware that does not know it, warned of once while it keeps failing;
 --   * Send Serial sends nothing when its hex is not hex.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_passthrough.lua)
@@ -589,8 +589,13 @@ do
     ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR ON\r") })
     ExecuteCommand("Send Serial", { Endpoint = "Decoder 1 - RX1", Format = "Text", Data = "PWR\\r" })
     Local.advance(1000)
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("VOL UP\r") })
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("VOL UP\r") })
+    Local.advance(1000)
   end)
   emu.sendGuest = "accept"
+  local _, warnings = output:gsub("RS%-232: serial send failed: ", "")
+  T.eq("a bound driver's sends that keep failing are warned of once", warnings, 1)
   T.contains(
     "a bound driver's send fails in the controller's words",
     output,
@@ -606,6 +611,13 @@ do
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR ON\r") })
   Local.advance(200)
   T.eq("a send the controller accepts still goes out", emu.serialSends[#emu.serialSends].data, "PWR ON\r")
+  emu.sendGuest = "reject"
+  local after = logged(function()
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR ON\r") })
+    Local.advance(1000)
+  end)
+  emu.sendGuest = "accept"
+  T.contains("and after it, a failure is warned of again", after, "RS-232: serial send failed: DEC unknow param.")
 end
 
 T.section("Unbinding")
