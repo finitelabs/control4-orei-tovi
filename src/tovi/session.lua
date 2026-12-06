@@ -955,7 +955,7 @@ function Session:_settle(request, lines, err)
     local took = C4:GetTime() - request.sentMs
     if waited >= SLOW_MS or took >= SLOW_MS then
       log:debug(
-        "Slow controller command '%s': %.1f s in the queue, %.1f s to answer",
+        "Slow controller command '%s': %.1f s in the queue, %.1f s in flight",
         request.command,
         waited / ONE_SECOND,
         took / ONE_SECOND

@@ -2172,12 +2172,12 @@ do
   T.contains(
     "one answered after 2.5 s is",
     output,
-    "Slow controller command 'TOV GET STATUS': 0.0 s in the queue, 2.5 s to answer"
+    "Slow controller command 'TOV GET STATUS': 0.0 s in the queue, 2.5 s in flight"
   )
   T.contains(
     "and so is one that waited behind it",
     output,
-    "Slow controller command 'TOV GET GPIO 2 LEVEL': 2.5 s in the queue, 0.0 s to answer"
+    "Slow controller command 'TOV GET GPIO 2 LEVEL': 2.5 s in the queue, 0.0 s in flight"
   )
   local quiet = logged(function()
     h.session:request("TOV GET STATUS")
@@ -2185,6 +2185,17 @@ do
     h.session:feed("status\r\nX4UH-CB> ")
   end)
   T.excludes("below Debug, nothing", quiet, "Slow controller command")
+  log:setLogLevel("4 - Debug")
+  local timedOut = logged(function()
+    h.session:request("TOV GET GPIO 3 LEVEL", { timeoutMs = 3000 })
+    Local.advance(3000)
+  end)
+  log:setLogLevel(level)
+  T.contains(
+    "one that times out is too, for as long as it was in flight",
+    timedOut,
+    "Slow controller command 'TOV GET GPIO 3 LEVEL': 0.0 s in the queue, 3.0 s in flight"
+  )
 end
 
 T.section("Split prompt and split CRLF")
