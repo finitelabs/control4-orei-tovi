@@ -31,7 +31,6 @@ do
     T.eq("no connection opens", #net.clients, 0)
     T.eq("and the controller hears nothing", #emu.log, 0)
   end
-  -- The next part loads a new driver.
   Fixtures.remove({ net = net })
 end
 

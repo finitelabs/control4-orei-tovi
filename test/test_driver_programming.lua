@@ -1,7 +1,7 @@
 -- The programming surface and the endpoint events behind it: one fixed set of variables, events and conditionals
 -- for any driver size, when Endpoint Offline, Endpoint Online, Endpoint Offline Alert and All Endpoints Online fire,
 -- and how their queue behaves on a large system. Each part boots its own driver against the ToVi emulator and
--- removes it before the next.
+-- removes it before the next, and clears the fires recorded before it, which Fixtures.remove keeps.
 --
 -- Run from the driver root:
 --   make test
@@ -399,7 +399,6 @@ do
     T.eq("and no alert after", Fixtures.firesOf("Endpoint Offline Alert"), {})
     Properties["Offline Alert Repeat (Minutes)"] = "0"
   end
-  -- The next part boots a new driver.
   Fixtures.remove(h)
 end
 
@@ -421,7 +420,6 @@ end
 --     can be cleaned up.
 do
   local Fixtures = require("tovi_fixtures")
-  -- Fires recorded by the part before are not this part's.
   Fixtures.clearFires()
   local Local = Fixtures.Local
 
@@ -752,7 +750,6 @@ do
     T.eq("announced, then all endpoints online", Fixtures.firesOf("Endpoint Online"), { "Decoder 2" })
     T.truthy("all endpoints online", Local.fired("All Endpoints Online"))
   end
-  -- The next part boots a new driver.
   Fixtures.remove(h)
 end
 
@@ -764,7 +761,6 @@ end
 -- endpoints.
 do
   local Fixtures = require("tovi_fixtures")
-  -- Fires recorded by the part before are not this part's.
   Fixtures.clearFires()
   local Local = Fixtures.Local
   local JSON = require("JSON")
@@ -926,9 +922,9 @@ end
 --     in order, and none that had, All Endpoints Online included.
 do
   local Fixtures = require("tovi_fixtures")
-  -- Fires recorded by the part before are not this part's.
   Fixtures.clearFires()
   local Local = Fixtures.Local
+  local recordedFireEvent = C4.FireEvent
 
   local POLL_MS = 10 * 1000
   local MINUTE_MS = 60 * 1000
@@ -1306,6 +1302,7 @@ do
       { ["Endpoint Online"] = 256, ["All Endpoints Online"] = 1 }
     )
   end
+  C4.FireEvent = recordedFireEvent
 end
 
 T.finish()
