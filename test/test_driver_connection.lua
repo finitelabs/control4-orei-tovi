@@ -1021,7 +1021,7 @@ do
   T.truthy("needs confirmation", Fixtures.bindingId("Decoder 1 IR"))
   Properties["Cloud Monitoring"] = "Disabled"
   Properties["Room Off Action"] = "Leave Connected"
-  Properties["Serial Pass-Through"] = "Send Only"
+  Properties["Serial Pass-Through"] = "Two-Way"
   Properties["Poll Interval (Seconds)"] = "30"
   Properties["Log Mode"] = "Print"
   Properties["Automatic Updates"] = "Off"
@@ -1034,7 +1034,7 @@ do
     Properties["Serial Pass-Through"],
     Properties["Poll Interval (Seconds)"],
     Properties["Log Mode"],
-  }, { "Turn Off Decoder Output", "Two-Way", "10", "Off" })
+  }, { "Turn Off Decoder Output", "Send Only", "10", "Off" })
   T.eq("the controller's firmware is forgotten", Properties["Controller Firmware"], "--")
   T.eq("the address stays", Properties["IP Address"], address)
   T.eq("and so does the update setting every item shares", Properties["Automatic Updates"], "Off")

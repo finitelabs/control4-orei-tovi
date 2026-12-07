@@ -354,7 +354,7 @@
           <item>Two-Way</item>
           <item>Send Only</item>
         </items>
-        <default>Two-Way</default>
+        <default>Send Only</default>
         <description>Two-Way also returns what a device sends back, pausing other commands briefly.</description>
       </property>
       <property>
