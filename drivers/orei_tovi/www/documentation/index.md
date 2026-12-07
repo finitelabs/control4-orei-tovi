@@ -332,20 +332,26 @@ data bits, parity, and stop bits) to the endpoint's RS-232 port when you bind
 it.
 
 With [`Serial Pass-Through`](#serial-pass-through--two-way--send-only-) set to
-`Two-Way`, the default, each command the device driver sends goes out of the
-port through the controller's serial guest mode, and what the device sends back
-within
+`Send Only`, the default, each command the device driver sends goes out of the
+port as a controller command, and the controller never leaves its command line.
+Nothing the device sends back reaches the device driver, so a driver that waits
+for a reply may send its command again.
+
+Set to `Two-Way`, each command goes out through the controller's serial guest
+mode, and what the device sends back within
 [`Serial Reply Wait (Milliseconds)`](#serial-reply-wait-milliseconds--200---5000-default-1000-)
 reaches the device driver, so it can read the device's power state and other
 feedback. Commands sent close together share one turn in guest mode. While a
 turn lasts, up to about two seconds, the controller executes no other command:
 routes and status polls wait, and a route waits only until the device has
 answered. Replies come back only after a command: a report the device sends on
-its own, such as a TV turned on with its own remote, is not returned.
+its own, such as a TV turned on with its own remote, is not returned. If the
+controller refuses guest mode for an endpoint, its commands go out with no
+reply, and the Lua output says so once.
 
-If the controller refuses guest mode for an endpoint, its commands go out with
-no reply, and the Lua output says so once. With `Send Only` every command goes
-out that way, and the controller never leaves its command line.
+On controller firmware 1.10.03, no reply has been seen to come back in guest
+mode, and source changes have stopped working while `Two-Way` was in use. Leave
+it at `Send Only` unless your system is known to return replies.
 
 ## Driver Setup
 
@@ -523,13 +529,14 @@ the endpoint stays offline. `0` fires it once per outage.
 Sends each IR code as many times as the device driver's repeat count asks, up to
 10\. Set to `No` if codes register twice. Default is `Yes`.
 
-##### Serial Pass-Through \[ **_Two-Way_** | Send Only \]
+##### Serial Pass-Through \[ Two-Way | **_Send Only_** \]
 
-Selects how serial device drivers' commands reach their endpoints. `Two-Way`
-sends them through the controller's serial guest mode and returns the device's
-replies; `Send Only` sends them as a controller command and returns nothing, and
-never pauses other control of the matrix. See
-[IR and RS-232 Pass-Through](#ir-and-rs-232-pass-through). Default is `Two-Way`.
+Selects how serial device drivers' commands reach their endpoints. `Send Only`
+sends them as a controller command and returns nothing, and never pauses other
+control of the matrix; `Two-Way` sends them through the controller's serial
+guest mode and returns the device's replies. See
+[IR and RS-232 Pass-Through](#ir-and-rs-232-pass-through). Default is
+`Send Only`.
 
 ##### Serial Reply Wait (Milliseconds) \[ 200 - 5000, default: **_1000_** \]
 

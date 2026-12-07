@@ -2166,7 +2166,7 @@ local RESET_PROPERTY_VALUES = {
   ["Offline Alert (Minutes)"] = "5",
   ["Offline Alert Repeat (Minutes)"] = "0",
   ["Honor IR Repeat Count"] = "Yes",
-  ["Serial Pass-Through"] = "Two-Way",
+  ["Serial Pass-Through"] = "Send Only",
   ["Serial Reply Wait (Milliseconds)"] = "1000",
 }
 

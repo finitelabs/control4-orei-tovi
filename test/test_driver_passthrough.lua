@@ -9,10 +9,10 @@
 --     the bound driver as SERIAL_DATA; sends queued meanwhile share the stay, a
 --     route waits only until the device has answered, and the command line is
 --     given back. Where guest mode is refused, or the bytes hold EXITGUEST, they
---     go out as SENDGUEST HEX. Send Only, they always do, and the controller is
---     never put in guest mode; the driver takes it back out if another client
---     does, from a new connection. The bound driver's <serialsettings> configure
---     the port either way;
+--     go out as SENDGUEST HEX. Send Only, the default, they always do, and the
+--     controller is never put in guest mode; the driver takes it back out if
+--     another client does, from a new connection. The bound driver's
+--     <serialsettings> configure the port either way;
 --   * RS-232 Follows Video skips a decoder whose port is set up for a bound
 --     driver, which the controller would refuse, and says so once;
 --   * what a controller refuses is logged and costs nothing else: SENDGUEST on
@@ -26,7 +26,15 @@ local Fixtures = require("tovi_fixtures")
 local Local = Fixtures.Local
 local log = require("lib.logging")
 
+T.section("Serial Pass-Through defaults to Send Only")
+do
+  Fixtures.loadProperties()
+  T.eq("driver.xml default", Properties["Serial Pass-Through"], "Send Only")
+end
+
+-- Most serial sections here are about Two-Way, which is not the default.
 local h = Fixtures.boot({
+  properties = { ["IP Address"] = "192.168.6.100", ["Serial Pass-Through"] = "Two-Way" },
   emulator = {
     encoders = { [1] = {}, [2] = {}, [3] = {} },
     decoders = { [1] = { source = 1 }, [2] = { online = false } },
