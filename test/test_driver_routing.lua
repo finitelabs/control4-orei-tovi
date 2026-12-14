@@ -30,7 +30,11 @@ local log = require("lib.logging")
 local h = Fixtures.boot({
   emulator = {
     encoders = { [1] = { name = "Apple TV" }, [2] = { name = "Cable" }, [3] = { signal = false } },
-    decoders = { [1] = { source = 1, name = "Living Room" }, [2] = { name = "Kitchen" }, [4] = { mode = "VW" } },
+    decoders = {
+      [1] = { source = 1, name = "Living Room", wall = 1 },
+      [2] = { name = "Kitchen" },
+      [4] = { mode = "VW" },
+    },
   },
 })
 local emu = h.emu

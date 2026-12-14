@@ -567,6 +567,30 @@ do
     T.eq("nor an alert", Fixtures.firesOf("Endpoint Offline Alert"), {})
   end
 
+  T.section("An endpoint the driver rebooted raises no alarms when it reboots as a controller's did")
+  do
+    -- Offline from 12 s after the command to 44 s, as a decoder on firmware 1.10.01 was.
+    emu.rebootMs = Fixtures.REBOOT_MS
+    Fixtures.clearFires()
+    ExecuteCommand("Reboot Endpoint", { Endpoint = "Decoder 3 - RX3" })
+    Local.advance(42 * 1000)
+    T.eq(
+      "the conditional reads offline while it is down",
+      Fixtures.test("Endpoint is offline", "Decoder 3 - RX3"),
+      true
+    )
+    Local.advance(2000 + POLL_MS)
+    T.eq("and online once it is back", Fixtures.test("Endpoint is online", "Decoder 3 - RX3"), true)
+    Local.advance(4 * MINUTE_MS)
+    T.eq(
+      "with no offline or online event",
+      { count("Endpoint Offline", "Decoder 3"), count("Endpoint Online", "Decoder 3") },
+      { 0, 0 }
+    )
+    T.eq("nor an alert", Fixtures.firesOf("Endpoint Offline Alert"), {})
+    emu.rebootMs = nil
+  end
+
   T.section("An endpoint that does not come back from its reboot")
   do
     -- An alert time shorter than the three-minute grace, and no repeat.
