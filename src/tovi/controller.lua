@@ -110,6 +110,9 @@ function Controller:new(opts)
     onData = function(text)
       instance._session:feed(text)
     end,
+    raw = function()
+      return instance._session:inGuestMode()
+    end,
     onClose = function(reason)
       if instance._session:transportLost() then
         -- Hung up on for EXITGUEST: the command line is reading, so do not wait long.

@@ -16,6 +16,12 @@ local log = require("lib.logging")
 local Protocol = require("tovi.protocol")
 local Session = require("tovi.session")
 
+require("drivers-common-public.global.timer")
+
+--- How long an endpoint takes to accept guest mode again after GUEST ON: it
+--- restarts its guest listener, and refuses an entry meanwhile (about a second).
+local LISTENER_RESTART_MS = 1500
+
 --- @class SerialPortOptions
 --- @field name string Name used for logs.
 --- @field kind EndpointKind Endpoint kind.
@@ -39,6 +45,9 @@ local Session = require("tovi.session")
 --- @field _configured fun()|nil Settings callback.
 --- @field _refusalNoted boolean Whether a refused guest mode has been logged since one was entered.
 --- @field _hexFailure string|nil The SENDGUEST HEX failure last logged as a warning, until a write goes out.
+--- @field _settling table|nil The newest settings on their way to the endpoint, if any.
+--- @field _heldUntil integer When the endpoint accepts guest mode again after new settings (C4:GetTime ms).
+--- @field _held string[] Writes held until then, in order.
 local SerialPort = {}
 SerialPort.__index = SerialPort
 
@@ -56,6 +65,8 @@ function SerialPort:new(opts)
   instance._twoWay = opts.twoWay
   instance._replyWaitMs = opts.replyWaitMs
   instance._configured = opts.configured
+  instance._heldUntil = 0
+  instance._held = {}
   instance._refusalNoted = false
   return instance
 end
@@ -80,24 +91,60 @@ function SerialPort:applySettings(settings)
     )
     return
   end
+  local settling = {}
+  self._settling = settling
   self
     ._request(Protocol.guestConfig(self._kind, self._id, baudIndex, bits), {
       key = "guestConfig:" .. self._name,
     })
     :next(function()
       log:info("%s set to %d baud %s", self._name, settings.baud, bits)
-      if self._configured then
-        self._configured()
+      -- Only the newest settings' answer releases the writes.
+      if self._settling == settling then
+        self._settling = nil
+        self._heldUntil = C4:GetTime() + LISTENER_RESTART_MS
+        self:_release()
+        if self._configured then
+          self._configured()
+        end
       end
     end, function(err)
       log:warn("%s: could not set serial settings: %s", self._name, err)
+      if self._settling == settling then
+        self._settling = nil
+        self:_release()
+      end
     end)
+end
+
+--- Sends the writes held for new settings once the endpoint takes guest mode again.
+--- @private
+function SerialPort:_release()
+  local wait = self._heldUntil - C4:GetTime()
+  if wait > 0 then
+    SetTimer("ToviSerialHeld:" .. self._name, wait, function()
+      self:_release()
+    end)
+    return
+  end
+  local held = self._held
+  self._held = {}
+  for _, bytes in ipairs(held) do
+    self:send(bytes)
+  end
 end
 
 --- Writes bytes out of the endpoint's port.
 --- @param bytes string The bytes.
 function SerialPort:send(bytes)
   if bytes == nil or bytes == "" then
+    return
+  end
+  if self._settling or #self._held > 0 or C4:GetTime() < self._heldUntil then
+    self._held[#self._held + 1] = bytes
+    if not self._settling and #self._held == 1 then
+      self:_release()
+    end
     return
   end
   if not self._twoWay() then

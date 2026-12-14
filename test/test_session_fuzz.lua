@@ -671,7 +671,8 @@ do
     })
     local net = Fixtures.network(emu, { latencyMs = pick({ 1, 5, 20, 80 }), separateReads = pick({ true, false }) })
     if random(100) <= 35 then
-      emu:receive("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1\r")
+      -- Configured long enough ago for the decoder's guest listener to be back.
+      emu.decoders[1].guest = { enabled = true, baudIndex = 5, bits = "8n1" }
       emu:receive("TOV SET DEC 001 GUEST\r")
     end
     local readyCount, lastState = 0, nil
@@ -789,7 +790,11 @@ do
         local client = theirs()
         if client then
           client:Write("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1\r")
-          client:Write("TOV SET DEC 001 GUEST\r")
+          C4:SetTimer(1100, function()
+            if client.open and not client.hungUp then
+              client:Write("TOV SET DEC 001 GUEST\r")
+            end
+          end)
         end
       elseif dice <= 73 and other and other.open and not other.hungUp then
         other:Write("EXITGUEST")

@@ -374,6 +374,12 @@ function Session:isReady()
   return self._state == "ready"
 end
 
+--- Whether this session is entering, in, or leaving guest mode.
+--- @return boolean guest True from the entry to the prompt after EXITGUEST.
+function Session:inGuestMode()
+  return self._guest ~= nil or self._state == "guest"
+end
+
 --- Whether the transport is attached (syncing or ready).
 --- @return boolean open True if open.
 function Session:isOpen()
