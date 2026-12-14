@@ -1181,6 +1181,23 @@ do
   )
   b.close()
 
+  -- Firmware 1.10.01 answered an IR code of 17 burst pairs or more 3 s late, and
+  -- one of 16 or fewer at once.
+  b = bench({ longIrDelayMs = 3000 })
+  local pairs16 = "TOV SET DEC 001 IR SEND 0000 006D 0000 0010" .. string.rep(" 0016 0016", 16)
+  local pairs17 = "TOV SET DEC 001 IR SEND 0000 006D 0000 0011" .. string.rep(" 0016 0016", 17)
+  T.eq(
+    "16 burst pairs are answered at once",
+    b.reads(pairs16 .. "\r"),
+    { line(pairs16, "[SUCCESS]Send IR data to decoder 001 done.") }
+  )
+  T.eq("17 are not", b.ask(pairs17), pairs17 .. "\r\n")
+  Local.advance(2900)
+  T.eq("not for close to 3 s", b.client.received, pairs17 .. "\r\n")
+  Local.advance(200)
+  T.eq("and then are", b.client.received, line(pairs17, "[SUCCESS]Send IR data to decoder 001 done."))
+  b.close()
+
   b = bench({ answerDelayMs = 200 })
   T.eq(
     "an answer that takes its time leaves the echo waiting for it",

@@ -73,6 +73,8 @@ end
 local POWER = "0000 006D 0000 0022 0157 00AC 0015 0016 0015 05EF"
 local VOL_UP = "0000 006D 0000 0022 0157 00AC 0015 0040 0015 05EF"
 local TOGGLE_A = "0000 0073 0000 000B 0040 0020 0020 0020 0020 0CA6"
+-- 34 burst pairs and 2 to repeat, as a TV's NEC code has.
+local LONG = "0000 006D 0022 0002 " .. string.rep("0016 0016 ", 35) .. "0016 0400"
 local TOGGLE_B = "0000 0073 0000 000B 0040 0020 0020 0040 0020 0CA6"
 
 local function ircode(pattern, extra)
@@ -230,6 +232,23 @@ do
   ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER) })
   Local.advance(500)
   T.eq("and the output takes the next code", irSentTo("DEC", 1), { POWER })
+end
+
+T.section("IR SEND answered after three and a half seconds")
+do
+  -- An X4UH-CB answers most codes about three seconds after the command.
+  emu.irSends = {}
+  emu.answerDelayMs = 3500
+  local output = logged(function()
+    ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER) })
+    ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(VOL_UP) })
+    ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER) })
+    Local.advance(12 * 1000)
+  end)
+  emu.answerDelayMs = 0
+  T.eq("every code goes out, in order", irSentTo("DEC", 1), { POWER, VOL_UP, POWER })
+  T.excludes("none is taken for a controller that stopped answering", output, "did not answer")
+  T.eq("on the one connection", connections(), 1)
 end
 
 T.section("IR hold safety cap when the clock is set back")
@@ -405,6 +424,48 @@ do
   T.check("before the reply wait is over", Local.now() - issued < 1000, Local.now() - issued .. " ms")
   ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1000", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
   Local.advance(1000)
+end
+
+T.section("Serial, Two-Way: a send behind an IR send waits only for the IR answer")
+do
+  -- IR SEND's answer comes when the code has gone out, not when the line has
+  -- carried it, so it is no measure of how long guest entry takes to settle.
+  emu.decoders[1].device = "echo"
+  emu.longIrDelayMs = 3500
+  for _, case in ipairs({
+    {
+      "a bound IR driver's code",
+      function()
+        ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(LONG) })
+      end,
+    },
+    {
+      "a Send IR command's code",
+      function()
+        ExecuteCommand("Send IR", { Endpoint = "Decoder 1 - RX1", ["Pronto Code"] = LONG })
+      end,
+    },
+  }) do
+    case[2]()
+    Local.advance(1000)
+    local sends, asked = #emu.serialSends, Local.now()
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+    for _ = 1, 1000 do
+      if #emu.serialSends > sends then
+        break
+      end
+      Local.advance(10)
+    end
+    T.eq(
+      case[1] .. ": the bytes go out in guest mode",
+      emu.serialSends[sends + 1] and emu.serialSends[sends + 1].guest,
+      true
+    )
+    -- The IR answer comes 2.5 s after the send is asked for.
+    T.check(case[1] .. ": within a second of the IR answer", Local.now() - asked < 3500, Local.now() - asked .. " ms")
+    Local.advance(3000)
+  end
+  emu.longIrDelayMs = nil
 end
 
 T.section("Serial, Two-Way: what guest mode cannot carry goes out as SENDGUEST HEX")

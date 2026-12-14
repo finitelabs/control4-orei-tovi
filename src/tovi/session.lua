@@ -207,6 +207,7 @@ local Priority = {
 --- @field priority SessionPriority The queue priority.
 --- @field key string|nil Coalescing key; a newer request with the same key replaces a queued one.
 --- @field timeoutMs integer Reply timeout.
+--- @field slow boolean|nil Answered once the command has run, so the answer's time is not the line's latency.
 --- @field waiters Deferred[] Deferreds settled with the reply.
 --- @field queuedMs number|nil When it was queued.
 --- @field sentMs number|nil When it was written.
@@ -300,7 +301,7 @@ local Priority = {
 --- @field _notedForeign boolean Whether output passed over while a command was in flight has been reported since
 --- open().
 --- @field _everReady boolean Whether onReady has been called since open().
---- @field _answerMs number How long the controller took to answer the last thing it answered on this connection.
+--- @field _answerMs number How long the controller took to answer the last thing it answered on this connection, a slow command aside.
 --- @field _prompt string|nil The controller's prompt, such as "X4UH-CB>", as its command line last printed it.
 --- @field _guest SessionGuest|nil The stay in guest mode this session asked for, while it lasts.
 --- @field _generation integer Bumped on open/close so stale timers can tell they are stale.
@@ -521,7 +522,7 @@ end
 
 --- Queues a command.
 --- @param command string The command, without the CR terminator.
---- @param opts { priority: SessionPriority|nil, key: string|nil, timeoutMs: integer|nil }|nil Options.
+--- @param opts { priority: SessionPriority|nil, key: string|nil, timeoutMs: integer|nil, slow: boolean|nil }|nil Options.
 --- @return Deferred result Resolves with the reply lines; rejects with an error string
 --- (the [ERROR] text, a timeout, or a closed connection).
 function Session:request(command, opts)
@@ -550,6 +551,7 @@ function Session:request(command, opts)
     priority = opts.priority or Priority.NORMAL,
     key = key,
     timeoutMs = opts.timeoutMs or DEFAULT_TIMEOUT_MS,
+    slow = opts.slow,
     waiters = { d },
   })
 end
@@ -916,7 +918,9 @@ function Session:_reply(request, lines)
   CancelTimer(self:_timerId("Timeout"))
   self._inFlight = nil
   self._timeouts = 0
-  self._answerMs = math.max(0, math.min(C4:GetTime() - (request.sentMs or C4:GetTime()), PROBE_TIMEOUT_MS))
+  if not request.slow then
+    self._answerMs = math.max(0, math.min(C4:GetTime() - (request.sentMs or C4:GetTime()), PROBE_TIMEOUT_MS))
+  end
   if request.exchange then
     -- A prompt: the controller is at its command line, not in guest mode.
     self:_guestReset()
