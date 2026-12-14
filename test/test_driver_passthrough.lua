@@ -408,21 +408,40 @@ do
   -- carried it, so it is no measure of how long guest entry takes to settle.
   emu.decoders[1].device = "echo"
   emu.longIrDelayMs = 3500
-  ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(LONG) })
-  Local.advance(1000)
-  local sends, asked = #emu.serialSends, Local.now()
-  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
-  for _ = 1, 1000 do
-    if #emu.serialSends > sends then
-      break
+  for _, case in ipairs({
+    {
+      "a bound IR driver's code",
+      function()
+        ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(LONG) })
+      end,
+    },
+    {
+      "a Send IR command's code",
+      function()
+        ExecuteCommand("Send IR", { Endpoint = "Decoder 1 - RX1", ["Pronto Code"] = LONG })
+      end,
+    },
+  }) do
+    case[2]()
+    Local.advance(1000)
+    local sends, asked = #emu.serialSends, Local.now()
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+    for _ = 1, 1000 do
+      if #emu.serialSends > sends then
+        break
+      end
+      Local.advance(10)
     end
-    Local.advance(10)
+    T.eq(
+      case[1] .. ": the bytes go out in guest mode",
+      emu.serialSends[sends + 1] and emu.serialSends[sends + 1].guest,
+      true
+    )
+    -- The IR answer comes 2.5 s after the send is asked for.
+    T.check(case[1] .. ": within a second of the IR answer", Local.now() - asked < 3500, Local.now() - asked .. " ms")
+    Local.advance(3000)
   end
   emu.longIrDelayMs = nil
-  T.eq("the bytes go out in guest mode", emu.serialSends[sends + 1] and emu.serialSends[sends + 1].guest, true)
-  -- The IR answer comes 2.5 s after the send is asked for.
-  T.check("within a second of the IR answer", Local.now() - asked < 3500, Local.now() - asked .. " ms")
-  Local.advance(3000)
 end
 
 T.section("Serial, Two-Way: what guest mode cannot carry goes out as SENDGUEST HEX")

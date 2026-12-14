@@ -1733,9 +1733,10 @@ end
 --- Sends a command for programming and logs the outcome.
 --- @param command string The command.
 --- @param priority SessionPriority|nil The queue priority.
+--- @param slow boolean|nil Whether the controller answers it once it has run (see Session:request()).
 --- @return Deferred result The reply.
-local function sendCommand(command, priority)
-  return controller:request(command, { priority = priority or NORMAL }):next(function(lines)
+local function sendCommand(command, priority, slow)
+  return controller:request(command, { priority = priority or NORMAL, slow = slow }):next(function(lines)
     log:debug("'%s' -> %s", command, lines)
     return lines
   end, function(err)
@@ -1920,7 +1921,7 @@ function EC.Send_IR(tParams)
     log:warn("Send IR: %s", err)
     return
   end
-  sendCommand(Protocol.irSend(kind, id, words), HIGH)
+  sendCommand(Protocol.irSend(kind, id, words), HIGH, true)
 end
 
 function EC.Send_Serial(tParams)
