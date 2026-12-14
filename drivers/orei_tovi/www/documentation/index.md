@@ -327,6 +327,10 @@ The device driver's IR codes, including hold-to-repeat and alternate toggle
 codes, are sent out of the endpoint's emitter port. A held button repeats the
 code until it is released, for up to 15 seconds.
 
+The controller answers most IR codes about three seconds after it is sent one,
+and runs no other command meanwhile: a held button repeats about every three
+seconds, and a source change or another code asked meanwhile waits its turn.
+
 For serial, the driver applies the device driver's serial settings (baud rate,
 data bits, parity, and stop bits) to the endpoint's RS-232 port when you bind
 it.

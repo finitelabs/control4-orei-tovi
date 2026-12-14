@@ -62,10 +62,6 @@ local LOW = Session.Priority.LOW
 --- Status blocks grow with the endpoint count; give them room.
 local STATUS_TIMEOUT_MS = 15 * ONE_SECOND
 
---- IR sends are short single commands; failing fast keeps a lost send from
---- holding up the rest of that emitter's queue.
-local IR_SEND_TIMEOUT_MS = 3 * ONE_SECOND
-
 --- Shortest status poll interval, matching the property's minimum in driver.xml.
 local MIN_POLL_INTERVAL_S = 5
 
@@ -735,10 +731,7 @@ local function attachEndpointBindings(kind, id)
       or IrEmitter:new({
         name = label .. " IR",
         send = function(words)
-          return controller:request(
-            Protocol.irSend(kind, id, words),
-            { priority = HIGH, timeoutMs = IR_SEND_TIMEOUT_MS }
-          )
+          return controller:request(Protocol.irSend(kind, id, words), { priority = HIGH })
         end,
         honorRepeat = function()
           return Properties["Honor IR Repeat Count"] ~= "No"

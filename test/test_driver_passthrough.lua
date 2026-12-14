@@ -227,6 +227,23 @@ do
   T.eq("and the output takes the next code", irSentTo("DEC", 1), { POWER })
 end
 
+T.section("IR SEND answered after three and a half seconds")
+do
+  -- An X4UH-CB answers most codes about three seconds after the command.
+  emu.irSends = {}
+  emu.answerDelayMs = 3500
+  local output = logged(function()
+    ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER) })
+    ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(VOL_UP) })
+    ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER) })
+    Local.advance(12 * 1000)
+  end)
+  emu.answerDelayMs = 0
+  T.eq("every code goes out, in order", irSentTo("DEC", 1), { POWER, VOL_UP, POWER })
+  T.excludes("none is taken for a controller that stopped answering", output, "did not answer")
+  T.eq("on the one connection", connections(), 1)
+end
+
 T.section("IR hold safety cap when the clock is set back")
 do
   emu.irSends = {}
