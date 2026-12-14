@@ -400,6 +400,29 @@ do
   Local.advance(1000)
 end
 
+T.section("Serial, Two-Way: a send behind an IR send waits only for the IR answer")
+do
+  -- IR SEND's answer comes when the code has gone out, not when the line has
+  -- carried it, so it is no measure of how long guest entry takes to settle.
+  emu.decoders[1].device = "echo"
+  emu.irDelayMs = 3500
+  ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER) })
+  Local.advance(1000)
+  local sends, asked = #emu.serialSends, Local.now()
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+  for _ = 1, 1000 do
+    if #emu.serialSends > sends then
+      break
+    end
+    Local.advance(10)
+  end
+  emu.irDelayMs = nil
+  T.eq("the bytes go out in guest mode", emu.serialSends[sends + 1] and emu.serialSends[sends + 1].guest, true)
+  -- The IR answer comes 2.5 s after the send is asked for.
+  T.check("within a second of the IR answer", Local.now() - asked < 3500, Local.now() - asked .. " ms")
+  Local.advance(3000)
+end
+
 T.section("Serial, Two-Way: what guest mode cannot carry goes out as SENDGUEST HEX")
 do
   emu.decoders[1].device = nil

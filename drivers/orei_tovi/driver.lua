@@ -731,7 +731,8 @@ local function attachEndpointBindings(kind, id)
       or IrEmitter:new({
         name = label .. " IR",
         send = function(words)
-          return controller:request(Protocol.irSend(kind, id, words), { priority = HIGH })
+          -- Answered once the code has gone out, about three seconds later.
+          return controller:request(Protocol.irSend(kind, id, words), { priority = HIGH, slow = true })
         end,
         honorRepeat = function()
           return Properties["Honor IR Repeat Count"] ~= "No"

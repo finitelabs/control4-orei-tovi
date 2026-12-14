@@ -73,7 +73,7 @@
 -- executes anything at all (`executes`), firmware older than 1.10.03 that does
 -- not know SENDGUEST (`sendGuest = "reject"`), how long the greeting takes to
 -- come (`bannerDelayMs`; 75 to 340 ms was seen), how long an answer takes
--- (`answerDelayMs`, `statusDelayMs`), and how long the prompt trails the block
+-- (`answerDelayMs`, `statusDelayMs`, `irDelayMs`), and how long the prompt trails the block
 -- it follows (`promptDelayMs`; 300 ms was seen). Output is never reordered: what
 -- takes longer holds back what was asked after it.
 --
@@ -213,7 +213,8 @@ Emulator.__index = Emulator
 ---   exitMatch = "anywhere" | "write" | "line" | "never",
 ---   exitAtPrompt = "close" | "success" | "error" | "silent", exitInGuest = "success" | "close" | "refuse",
 ---   promptAfterExit = bool, answerBlank = bool, blankPrefix = string, executes = bool,
----   answerDelayMs = integer, statusDelayMs = integer, promptDelayMs = integer, deviceDelayMs = integer }
+---   answerDelayMs = integer, statusDelayMs = integer, irDelayMs = integer, promptDelayMs = integer,
+---   deviceDelayMs = integer }
 ---   Each encoder and decoder can also take `device = "echo" | fun(bytes): string|nil`.
 function Fixtures.emulator(opts)
   opts = opts or {}
@@ -276,6 +277,8 @@ function Fixtures.emulator(opts)
   emu.answerDelayMs = opts.answerDelayMs or 0
   -- How long TOV GET STATUS takes, when that differs from everything else.
   emu.statusDelayMs = opts.statusDelayMs
+  -- How long IR SEND takes, when that differs from everything else.
+  emu.irDelayMs = opts.irDelayMs
   -- How long the prompt trails the block it follows.
   emu.promptDelayMs = opts.promptDelayMs or 0
   -- False for the short text where the command list would be.
@@ -793,6 +796,9 @@ function Emulator:_type(conn, data)
   local delay = self.answerDelayMs
   if self.statusDelayMs and line:upper():match("^%s*TOV GET STATUS") then
     delay = self.statusDelayMs
+  end
+  if self.irDelayMs and line:upper():match("^%s*TOV SET %u+ %d+ IR SEND ") then
+    delay = self.irDelayMs
   end
   if block and self.promptDelayMs > 0 then
     self:_print(body, { delayMs = delay })
