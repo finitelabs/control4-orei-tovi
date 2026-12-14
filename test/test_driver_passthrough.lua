@@ -68,6 +68,8 @@ end
 local POWER = "0000 006D 0000 0022 0157 00AC 0015 0016 0015 05EF"
 local VOL_UP = "0000 006D 0000 0022 0157 00AC 0015 0040 0015 05EF"
 local TOGGLE_A = "0000 0073 0000 000B 0040 0020 0020 0020 0020 0CA6"
+-- 34 burst pairs and 2 to repeat, as a TV's NEC code has.
+local LONG = "0000 006D 0022 0002 " .. string.rep("0016 0016 ", 35) .. "0016 0400"
 local TOGGLE_B = "0000 0073 0000 000B 0040 0020 0020 0040 0020 0CA6"
 
 local function ircode(pattern, extra)
@@ -405,8 +407,8 @@ do
   -- IR SEND's answer comes when the code has gone out, not when the line has
   -- carried it, so it is no measure of how long guest entry takes to settle.
   emu.decoders[1].device = "echo"
-  emu.irDelayMs = 3500
-  ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER) })
+  emu.longIrDelayMs = 3500
+  ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(LONG) })
   Local.advance(1000)
   local sends, asked = #emu.serialSends, Local.now()
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
@@ -416,7 +418,7 @@ do
     end
     Local.advance(10)
   end
-  emu.irDelayMs = nil
+  emu.longIrDelayMs = nil
   T.eq("the bytes go out in guest mode", emu.serialSends[sends + 1] and emu.serialSends[sends + 1].guest, true)
   -- The IR answer comes 2.5 s after the send is asked for.
   T.check("within a second of the IR answer", Local.now() - asked < 3500, Local.now() - asked .. " ms")

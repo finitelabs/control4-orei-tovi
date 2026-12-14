@@ -73,7 +73,8 @@
 -- executes anything at all (`executes`), firmware older than 1.10.03 that does
 -- not know SENDGUEST (`sendGuest = "reject"`), how long the greeting takes to
 -- come (`bannerDelayMs`; 75 to 340 ms was seen), how long an answer takes
--- (`answerDelayMs`, `statusDelayMs`, `irDelayMs`), and how long the prompt trails the block
+-- (`answerDelayMs`, `statusDelayMs`, and `longIrDelayMs` for an IR code of more
+-- than 16 burst pairs, which firmware 1.10.01 took 3 s over), and how long the prompt trails the block
 -- it follows (`promptDelayMs`; 300 ms was seen). Output is never reordered: what
 -- takes longer holds back what was asked after it.
 --
@@ -83,7 +84,8 @@
 -- `promptAfterExit = true`, --no-echo `echo = false`, --echo-fragments
 -- `echo = "fragments"`, --reference-wording `wording = "reference"`,
 -- --no-cr-prompt `answerBlank = false`, --no-blank-line
--- `blankBeforePrompt = false`, --no-sendguest `sendGuest = "reject"`,
+-- `blankBeforePrompt = false`, --no-sendguest `sendGuest = "reject"`, --long-ir-delay 3
+-- `longIrDelayMs = 3000`,
 -- --guest-per-session `guestScope = "session"`, and --banner welcome|prompt|none
 -- `banner = true | "prompt" | false`. Every other option is at its default there.
 -- Three endpoint settings are typed on its stdin while it runs: `from dec 2 0` is
@@ -213,7 +215,7 @@ Emulator.__index = Emulator
 ---   exitMatch = "anywhere" | "write" | "line" | "never",
 ---   exitAtPrompt = "close" | "success" | "error" | "silent", exitInGuest = "success" | "close" | "refuse",
 ---   promptAfterExit = bool, answerBlank = bool, blankPrefix = string, executes = bool,
----   answerDelayMs = integer, statusDelayMs = integer, irDelayMs = integer, promptDelayMs = integer,
+---   answerDelayMs = integer, statusDelayMs = integer, longIrDelayMs = integer, promptDelayMs = integer,
 ---   deviceDelayMs = integer }
 ---   Each encoder and decoder can also take `device = "echo" | fun(bytes): string|nil`.
 function Fixtures.emulator(opts)
@@ -277,8 +279,9 @@ function Fixtures.emulator(opts)
   emu.answerDelayMs = opts.answerDelayMs or 0
   -- How long TOV GET STATUS takes, when that differs from everything else.
   emu.statusDelayMs = opts.statusDelayMs
-  -- How long IR SEND takes, when that differs from everything else.
-  emu.irDelayMs = opts.irDelayMs
+  -- How long IR SEND takes for a code of more than 16 burst pairs, when that
+  -- differs from everything else.
+  emu.longIrDelayMs = opts.longIrDelayMs
   -- How long the prompt trails the block it follows.
   emu.promptDelayMs = opts.promptDelayMs or 0
   -- False for the short text where the command list would be.
@@ -797,8 +800,10 @@ function Emulator:_type(conn, data)
   if self.statusDelayMs and line:upper():match("^%s*TOV GET STATUS") then
     delay = self.statusDelayMs
   end
-  if self.irDelayMs and line:upper():match("^%s*TOV SET %u+ %d+ IR SEND ") then
-    delay = self.irDelayMs
+  local irWords = self.longIrDelayMs and line:upper():match("^%s*TOV SET %u+ %d+ IR SEND (.+)$")
+  -- 16 burst pairs are 32 words, behind the Pronto header's 4.
+  if irWords and select(2, irWords:gsub("%S+", "")) > 36 then
+    delay = self.longIrDelayMs
   end
   if block and self.promptDelayMs > 0 then
     self:_print(body, { delayMs = delay })
