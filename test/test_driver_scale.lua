@@ -18,7 +18,9 @@
 --     after does not bring a removed endpoint back;
 --   * when the controller is slow to answer, the conditionals' lists still list
 --     every endpoint within ten seconds of discovery, and are rebuilt no more
---     than once every ten seconds while the names come in.
+--     than once every ten seconds while the names come in;
+--   * No Source on every decoder is sent one decoder at a time, so the command
+--     queue does not overflow.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_scale.lua)
 
@@ -271,6 +273,37 @@ do
     writes["Conditionals"] <= 3 * (1 + math.ceil(elapsed / 10000)),
     { writes = writes["Conditionals"], elapsedMs = elapsed }
   )
+end
+
+T.section("No Source on every decoder is sent a decoder at a time")
+do
+  -- Each decoder on a whole route takes seven commands: more than the queue
+  -- holds for this many at once.
+  Fixtures.remove(h)
+  local many = {}
+  for i = 1, 64 do
+    many[i] = { source = (i - 1) % SIZE + 1 }
+  end
+  h = Fixtures.boot({ connect = false, emulator = { encoders = encoders, decoders = many } })
+  emu = h.emu
+  T.truthy("first status applied", advanceToDiscovery())
+  Local.advance(MINUTE_MS)
+  local log = require("lib.logging")
+  log:setLogMode("Print")
+  local _, _, output = T.capture(function()
+    ExecuteCommand("Route", { Decoder = "All Decoders", Encoder = "No Source", Signal = "Video" })
+    Local.advance(MINUTE_MS)
+  end)
+  log:setLogMode("")
+  T.excludes("the command queue does not fill", output, "queue is full")
+  local wrong = {}
+  for i = 1, 64 do
+    local r, route = emu.decoders[i].routes, (i - 1) % SIZE + 1
+    if r.video ~= 0 or r.audio ~= route or r.usb ~= route then
+      wrong[#wrong + 1] = i
+    end
+  end
+  T.eq("every decoder's video has no source, and the rest stay", wrong, {})
 end
 
 T.finish()

@@ -19,10 +19,15 @@
 --     encoder but 000. An endpoint made with `guestPortDown = true` refuses it
 --     as a controller did for a decoder whose guest port it could not connect to.
 -- It keeps routing, health and the settings the status blocks print, so what
--- the driver sets shows up in the next status query. A decoder made with
--- `from = n` prints n in the From column of TOV GET STATUS whatever is routed to
--- it: a controller printed 000 there for a decoder whose detail block named a
--- video source in both its >>Fix and its >>Sel row.
+-- the driver sets shows up in the next status query. A decoder routes as an
+-- X4UH-CB on firmware 1.10.01 did. It has a whole route (`source = n`), which the
+-- From column of TOV GET STATUS shows, a pin per signal (`fixed`, its >>Fix row),
+-- and the source in effect per signal (`routes`, its >>Sel row): the signal's
+-- pin, or the whole route where it has none. `SWITCH eee <signal>` pins a signal,
+-- `SWITCH 000 <signal>` unpins it, and `SWITCH eee ALL` sets the whole route and
+-- leaves pins alone. A decoder can be made with a >>Sel row outside that rule: a
+-- controller showed one whose IR, RS-232 and CEC were unpinned and 000 under a
+-- whole route of 002.
 --
 -- It has ONE command line however many clients connect. Every client sees all
 -- of its output. Its input is read per client: a line one client has half typed
@@ -86,8 +91,8 @@
 -- `blankBeforePrompt = false`, --no-sendguest `sendGuest = "reject"`,
 -- --guest-per-session `guestScope = "session"`, and --banner welcome|prompt|none
 -- `banner = true | "prompt" | false`. Every other option is at its default there.
--- Three endpoint settings are typed on its stdin while it runs: `from dec 2 0` is
--- `from = 0`, `guestport dec 2 off` is `guestPortDown = true`, and
+-- Three endpoint settings are typed on its stdin while it runs: `route dec 2 enc 3`
+-- is `emu:switch(2, 3, "ALL")`, `guestport dec 2 off` is `guestPortDown = true`, and
 -- `device dec 2 echo` is `device = "echo"` (--device-echo sets it on every
 -- port). `serial dec 2 ...` there is `emu:fromPort("DEC", 2, ...)`.
 
@@ -114,10 +119,9 @@ local GREETING = table.concat({
   PROMPT,
 }, "\r\n")
 local SIGNAL_FIELDS = { VIDEO = "video", AUDIO = "audio", IR = "ir", RS232 = "serial", USB = "usb", CEC = "cec" }
--- Video, audio and USB are a controller's words. The other three are the
--- reference's: a controller has only been seen to answer them for encoder 000.
-local SIGNAL_WORDS = { VIDEO = "video", AUDIO = "audio", IR = "ir", RS232 = "serial", USB = "USB", CEC = "cec" }
-local UNLOCKED = { IR = true, RS232 = true, CEC = true }
+-- Each signal's word in a controller's routing replies, and the reference's.
+local SIGNAL_WORDS = { VIDEO = "video", AUDIO = "audio", IR = "IR", RS232 = "RS232", USB = "USB", CEC = "CEC" }
+local REFERENCE_WORDS = { VIDEO = "video", AUDIO = "audio", IR = "ir", RS232 = "serial", USB = "usb", CEC = "cec" }
 --- The reply to HELP when the command list is not there to print.
 local HELP = table.concat({
   "/*Help And Status Commands*/",
@@ -324,7 +328,15 @@ function Fixtures.emulator(opts)
     }
   end
   for id, d in pairs(opts.decoders or { [1] = {}, [2] = {} }) do
-    local source = d.source or 0
+    local route = d.source or 0
+    local fixed = d.fixed or { video = 0, audio = 0, ir = 0, serial = 0, usb = 0, cec = 0 }
+    local routes = d.routes
+    if not routes then
+      routes = {}
+      for _, field in pairs(SIGNAL_FIELDS) do
+        routes[field] = fixed[field] ~= 0 and fixed[field] or route
+      end
+    end
     emu.decoders[id] = {
       type = d.type or "X4UH-KVM-ERX",
       online = d.online ~= false,
@@ -341,18 +353,35 @@ function Fixtures.emulator(opts)
       output = d.output ~= false,
       mute = false,
       sac = d.sac or "ARC",
-      -- The >>Fix row. No command here changes it: what does on a controller is not known.
-      fixed = d.fixed or { video = 0, audio = 0, ir = 0, serial = 0, usb = 0, cec = 0 },
-      routes = d.routes or { video = source, audio = source, ir = source, serial = source, usb = source, cec = source },
-      -- What the From column of TOV GET STATUS reads, where that is not the video
-      -- route. Like the >>Fix row, no command here changes it.
-      from = d.from,
+      fixed = fixed,
+      route = route,
+      routes = routes,
       guest = d.guest or { enabled = false, baudIndex = 9, bits = "8n1" },
       guestPortDown = d.guestPortDown == true,
       device = d.device,
     }
   end
   return emu
+end
+
+--- Switches a decoder as SWITCH does, as another client would.
+--- @param id integer The decoder id.
+--- @param encoder integer The encoder id, 0 to unpin a signal or clear the whole route.
+--- @param signal string "ALL" for the whole route, or VIDEO, AUDIO, IR, RS232, USB or CEC.
+function Emulator:switch(id, encoder, signal)
+  local d = self.decoders[id]
+  if signal == "ALL" then
+    d.route = encoder
+    for _, field in pairs(SIGNAL_FIELDS) do
+      if d.fixed[field] == 0 then
+        d.routes[field] = encoder
+      end
+    end
+  else
+    local field = SIGNAL_FIELDS[signal]
+    d.fixed[field] = encoder
+    d.routes[field] = encoder ~= 0 and encoder or d.route
+  end
 end
 
 --- The TOV GET STATUS block.
@@ -379,7 +408,7 @@ function Emulator:statusBlock()
       "%03d     %-16s%03d     %-17s%-10s%02d   %s",
       id,
       d.type,
-      d.from or d.routes.video,
+      d.route,
       padIp(d.ip),
       pair,
       d.resolution,
@@ -1026,8 +1055,8 @@ function Emulator:_setEndpoint(kind, id, args, text)
         return string.format("[ERROR]Encoder %03d does not exist.", encoder)
       end
       if signal == "RS232" and encoder ~= 0 then
-        -- What ALL does to such a decoder is not known, so ALL still switches;
-        -- that id 000 is refused whole is a guess.
+        -- ALL switches such a decoder, its RS-232 too, as a controller did. That
+        -- id 000 is refused whole is a guess.
         for _, targetId in ipairs(targets) do
           if endpoints[targetId].guest.enabled then
             return string.format("[ERROR]Decoder %03d can not change source in guest mode.", targetId)
@@ -1035,23 +1064,22 @@ function Emulator:_setEndpoint(kind, id, args, text)
         end
       end
       for _, targetId in ipairs(targets) do
-        local routes = endpoints[targetId].routes
-        if signal == "ALL" then
-          for _, field in pairs(SIGNAL_FIELDS) do
-            routes[field] = encoder
-          end
-        else
-          routes[SIGNAL_FIELDS[signal]] = encoder
+        self:switch(targetId, encoder, signal)
+      end
+      if self.wording == "reference" then
+        local word = signal == "ALL" and "" or REFERENCE_WORDS[signal] .. " "
+        return string.format("[SUCCESS]Set decoder %03d %sfrom encoder %03d.", id, word, encoder)
+      end
+      if signal == "ALL" then
+        if encoder == 0 then
+          return string.format("[SUCCESS]Set decoder %03d VARSUC unselect encoder.", id)
         end
+        return string.format("[SUCCESS]Set decoder %03d from encoder %03d.", id, encoder)
       end
-      if encoder == 0 and UNLOCKED[signal] then
-        return string.format("[SUCCESS]Set decoder %03d unlocking %s signals.", id, signal)
+      if encoder == 0 then
+        return string.format("[SUCCESS]Set decoder %03d unlocking %s signals.", id, SIGNAL_WORDS[signal])
       end
-      local word = ""
-      if signal ~= "ALL" then
-        word = (signal == "USB" and self.wording == "reference" and "usb" or SIGNAL_WORDS[signal]) .. " "
-      end
-      return string.format("[SUCCESS]Set decoder %03d %sfrom encoder %03d.", id, word, encoder)
+      return string.format("[SUCCESS]Set decoder %03d %s from encoder %03d.", id, SIGNAL_WORDS[signal], encoder)
     end
     local output = args:match("^OUTPUT (%u+)$")
     if output == "ON" or output == "OFF" then
