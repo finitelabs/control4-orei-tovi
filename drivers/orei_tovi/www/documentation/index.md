@@ -353,6 +353,11 @@ On controller firmware 1.10.03, no reply has been seen to come back in guest
 mode, and source changes have stopped working while `Two-Way` was in use. Leave
 it at `Send Only` unless your system is known to return replies.
 
+Controller firmware 1.10.01 has no command for `Send Only`, so nothing goes out
+with it, and the Lua output says so once. Use `Two-Way` there: on a system with
+the controller and its endpoints all on 1.10.01, commands and replies both came
+through.
+
 ## Driver Setup
 
 ### Driver Properties

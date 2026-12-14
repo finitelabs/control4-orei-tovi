@@ -17,7 +17,9 @@
 --   * TOV SET DEC|ENC n GUEST is refused until the port has been set GUEST ON,
 --     and a decoder whose port is set GUEST ON refuses an RS-232 route from any
 --     encoder but 000. An endpoint made with `guestPortDown = true` refuses it
---     as a controller did for a decoder whose guest port it could not connect to.
+--     as a controller did for a decoder whose guest port it could not connect to,
+--     and so does any endpoint for a second after GUEST ON or OFF, while it
+--     restarts its guest listener, as endpoints on firmware 1.10.01 did.
 -- It keeps routing, health and the settings the status blocks print, so what
 -- the driver sets shows up in the next status query. A decoder made with
 -- `from = n` prints n in the From column of TOV GET STATUS whatever is routed to
@@ -40,11 +42,11 @@
 -- a port with TX wired to RX would, and a function of the bytes returns its
 -- answer, or nil for none. `emu:fromPort(kind, id, bytes)` sends bytes from a
 -- port at any time. They reach a client only in guest mode for that port, every
--- client in the command line's and only that client in its own, with a 0xFF
--- doubled over Telnet; anywhere else they are dropped, as nothing a device sent
--- back after SENDGUEST appeared on a controller. `portReplies` records each, and
--- whether a client heard it. Whether a controller passes them on at all is not
--- established: with TX wired to RX on endpoint firmware 1.10.01 it did not.
+-- client in the command line's and only that client in its own, as they are,
+-- 0xFF undoubled, as an X4UH-CB on firmware 1.10.01 sent them; anywhere else
+-- they are dropped, as nothing a device sent back after SENDGUEST appeared on a
+-- controller, and nothing a device sent at a normal prompt appeared on one.
+-- `portReplies` records each, and whether a client heard it.
 --
 -- What the vendor's API reference describes and the controller does differently
 -- is an option:
@@ -1134,6 +1136,7 @@ function Emulator:_setEndpoint(kind, id, args, text)
   if state == "ON" or state == "OFF" then
     for _, targetId in ipairs(targets) do
       endpoints[targetId].guest = { enabled = state == "ON", baudIndex = tonumber(baud), bits = bits:lower() }
+      endpoints[targetId].listenerBackAt = Local.now() + 1000
     end
     return "[SUCCESS]Set serial guest mode config done."
   end
@@ -1149,7 +1152,7 @@ function Emulator:_setEndpoint(kind, id, args, text)
           kind:lower()
         )
       end
-      if endpoints[targetId].guestPortDown then
+      if endpoints[targetId].guestPortDown or Local.now() < (endpoints[targetId].listenerBackAt or 0) then
         return string.format("[ERROR]Connect to %s %03d guest port 6752 failed.", noun, targetId)
       end
     end
@@ -1317,9 +1320,10 @@ function Fixtures.network(emu, opts)
     return table.concat(out)
   end
 
-  --- Frames output as a Telnet server sends it: a 0xFF data byte is doubled.
+  --- Frames output as an X4UH-CB sends it: as it is. Its own output holds no
+  --- 0xFF, and a port's bytes in guest mode went out with 0xFF undoubled.
   local function telnet(text)
-    return (text:gsub("\255", "\255\255"))
+    return text
   end
 
   C4.CreateTCPClient = function()
