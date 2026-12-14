@@ -9,7 +9,10 @@ default what it did, and `test/fixtures/hardware` holds the blocks it printed
 and, read by read, what it sent a Telnet client at its normal prompt. A second
 X4UH-CB, with the controller and its endpoints all on firmware 1.10.01 and a
 serial terminal on a decoder's RS-232 port, has been probed the same way, and
-section 5 has a column for what it did.
+sections 5 and 6 have a column for what it did. Where the 1.10.03 controller
+was not asked, the emulators do what the 1.10.01 one did. Where the two differ,
+the emulators take the firmware as a setting: `firmware = "1.10.01(L)"` in
+`test/tovi_fixtures.lua`, `--firmware 1.10.01` in `tovi_emulator.py`.
 
 These are the behaviors the reference leaves open, in the order they matter.
 Each item names what to do on a real system and what the driver assumes. The
@@ -45,7 +48,7 @@ action cover most of the checks.
 | Check            | How                                                                        | Driver assumes                                                                                                     | On FW 1.10.03                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ---------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Endpoint list    | **Print Endpoint Report**; compare with OREI's web interface.              | `TOV GET STATUS` layout as in the reference, including names with spaces.                                          | **Verified** against the parser, which reads every field of the captured blocks. The layout is the reference's, with these additions: the empty line under the baud row ends in a bare LF; `NET/Sig` reads `On /On ` with a space after it; each LAN row that uses DHCP has a `(static:...)` line under it; and a detail block's `IM` row reads `DHCP` where the reference shows `Static`. `TOV GET DEC 0 STATUS` and `TOV GET ENC 000 STATUS` return every endpoint in one block. |
-| Offline endpoint | Unplug a decoder's network cable for two polls.                            | The row stays listed with `NET Off`; the driver reports it offline after two polls.                                | **Not checked.**                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Offline endpoint | Unplug a decoder's network cable for two polls.                            | The row stays listed with `NET Off`; the driver reports it offline after two polls.                                | **Not checked.** On FW 1.10.01 a rebooting decoder's row stayed listed, reading `Off/Off` with no space after `Off` (section 6). |
 | Removed endpoint | Delete an endpoint in OREI's interface, then **Remove Missing Endpoints**. | The row disappears from `GET STATUS`.                                                                              | **Not checked.** An ID that is not in the system, in range or not, answers `[ERROR]Decoder ddd does not exist.`                                                                                                                                                                                                                                                                                                                                                                    |
 | Large system     | Note how long `TOV GET STATUS` takes (Ultra log timestamps).               | Under 15 seconds; the poll interval default is 10 seconds.                                                         | **Not checked** on a large system. With three encoders and three decoders it took about 330 ms, a detail block 150 to 500 ms, and a one-line reply 55 to 220 ms.                                                                                                                                                                                                                                                                                                                   |
 | No route         | A decoder with nothing routed.                                             | Each signal's source is its `>>Sel` entry. `From` is the decoder's whole route, and `000` there is no whole route. | **Not checked**: no decoder had nothing routed. One decoder read `From 000` in every status block, and `003` for video, audio and USB in both the `>>Fix` and the `>>Sel` row of every detail block, four times within 200 ms of each other. On FW 1.10.01 that is a decoder with no whole route whose video, audio and USB are pinned to `003` (section 3).                                                                                                                       |
@@ -132,12 +135,20 @@ setting the driver's IP address again.
 
 ## 6. Other commands
 
-| Check           | How                                         | Driver assumes                                                                                                            | On FW 1.10.03    |
-| --------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| Display Power   | **Display Power** On/Off on a CEC display.  | CEC frames `40 04` (Image View On) and `40 36` (Standby) from the decoder; the endpoint does not add its own header byte. | **Not checked.** |
-| Reboot Endpoint | Reboot a decoder.                           | It drops offline and returns within three minutes without firing outage events.                                           | **Not checked.** |
-| Identify        | **Identify Endpoint**.                      | `LED ON 90` flashes the LED.                                                                                              | **Not checked.** |
-| Copy EDID       | **Copy EDID** from a decoder to an encoder. | `TOV SET ENC eee EDID COPY ddd`.                                                                                          | **Not checked.** |
+The probe on FW 1.10.01 had no displays or sources attached, so no HDMI display
+was connected to any decoder.
+
+| Check                   | How                                                       | Driver assumes                                                                                                            | On FW 1.10.03    | On FW 1.10.01 |
+| ----------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------- |
+| Display Power           | **Display Power** On/Off on a CEC display.                | CEC frames `40 04` (Image View On) and `40 36` (Standby) from the decoder; the endpoint does not add its own header byte. | **Not checked.** | **Not checked.** `CEC SEND` does not check its hex: `CEC SEND ZZ` succeeds. |
+| Reboot Endpoint         | Reboot a decoder.                                         | It drops offline and returns within three minutes without firing outage events.                                           | **Not checked.** | **Verified** with a Telnet client, once. `[SUCCESS]Set decoder ddd reboot and apply all the new config.` comes back at once. `NET` stays `On` for 12-16 s, reads `Off` until about 41 s, and is `On` again by 44 s; the row stays listed, as `Off/Off` with no space after `Off`. While it is off, `SWITCH` answers `[ERROR]Decoder ddd is offline.`, but `OUTPUT ON` succeeds. Not checked with the driver. |
+| Identify                | **Identify Endpoint**.                                    | `LED ON 90` flashes the LED.                                                                                              | **Not checked.** | Answered `[SUCCESS]Flash power LED on decoder ddd and keep 90 seconds.` (`on all decoders` for `000`). Whether the LED flashed is **not checked**. |
+| Copy EDID               | **Copy EDID** from a decoder to an encoder.               | `TOV SET ENC eee EDID COPY ddd`.                                                                                          | **Not checked.** | With no display on the decoder: `[ERROR]Decoder ddd not connect.` With a display: **not checked**. |
+| Decoder Mode            | **Decoder Mode** `Video Wall` on a decoder.               | `TOV SET DEC ddd MODE VW` puts it in video-wall mode.                                                                     | **Not checked.** | **Differs** for a decoder in no video wall: `[ERROR]Decoder ddd not assign to video wall.` A decoder has to be put in a wall in OREI's web interface first. With a wall: **not checked**. |
+| Apply Video Wall Preset | **Apply Video Wall Preset**.                              | `TOV APPLY WALL ww PRESET pp` applies it.                                                                                 | **Not checked.** | With no wall set up: `[ERROR]Video wall 1 does not exist.` With one: **not checked**. |
+| Decoder Resolution      | **Decoder Resolution** on a decoder.                      | `TOV SET DEC ddd OUTPUT RESOLUTION nn`, `00` to `13`.                                                                     | **Not checked.** | **Verified**: `[SUCCESS]Set decoder ddd resolution to 1080p@50Hz.` for `01`, `1920x1200@60Hz` for `13`, `Bypass` for `00`. `14` and over answer `[ERROR]DEC param out of range. Type "HELP" for more reference.` The detail block shows the new value about 1 s later, not straight after the reply. |
+| Encoder Audio Input     | **Encoder Audio Input** `Analog`, then `HDMI`.            | `TOV SET ENC eee AUDIO INPUT ANA` and `HDMI`.                                                                             | **Not checked.** | **Verified**: `[SUCCESS]Set encoder eee audio select analog.` and `... audio select hdmi.` |
+| Set Controller GPIO     | **Set Controller GPIO** on a port set as an input.        | `TOV SET GPIO nn LEVEL High` or `Low` drives the port.                                                                    | **Not checked.** | **Verified**, and a level also makes an input port an output: `TOV GET GPIO nn STATUS` reads `Out` and the level afterwards. An input port prints `-` in the `Set` column. `DIR IN` makes it an input again. |
 
 ## 7. Where the controller differs from the API reference
 
@@ -155,5 +166,39 @@ Seen on firmware 1.10.03, beyond what the tables above say:
 - `HELP` and `?` print the whole command list as one block of about 17 KB.
 - The prompt after `TOV GET ENC 000 STATUS` had not arrived a second after the
   block's closing rule, and came in front of the echo of the next command.
+
+Seen on firmware 1.10.01, beyond what the tables above say:
+
+- Commands are read in any letter case, with leading and trailing spaces, and
+  an ID as `2`, `002` or `0002`. A tab separates words as a space does and is
+  left out of the echo. Two spaces between words answer
+  `[ERROR]Command not found.`
+- Words after a complete `TOV GET` command are ignored: `GET STATUS EXTRA`,
+  `GET GPIO 1 LEVEL EXTRA`, `GET DEC 002 STATUS EXTRA`.
+- A line is cut at 1999 bytes: the rest is neither echoed nor run, and no error
+  is printed.
+- `TOV GET` or `TOV SET` alone, or with a word they do not know, answers
+  `[ERROR]Unknown parameter. Type "HELP" for more reference.` `TOV` alone,
+  `TOV FOO` and `FOO` answer `[ERROR]Command not found.`
+- A bad GPIO level answers `[ERROR]SET GPIO unknow param. Type "HELP" for more
+  reference.`, a relay or IO number other than 1 or 2
+  `[ERROR]IO number error.`, a guest baud code over 9
+  `[ERROR]Baudrate value error.`, and data bits outside 5-8
+  `[ERROR]Data bits: 5~8.`
+- GPIO `0` or `00` means all four: `TOV GET GPIO 0 LEVEL` answers
+  `[SUCCESS]Get all GPIO real input level: 1 1 1 1.`, `STATUS` prints one block
+  with four rows, and `TOV SET GPIO 00 DIR IN` answers
+  `[SUCCESS]Set all GPIO as input port.` `TOV GET WALL 00 STATUS` prints the
+  video wall block.
+- `TOV SET GPIO nn DIR OUT` answers `as output port`, and `IN` `as input port`.
+- `IR SEND` with no code succeeds at once, and `TOV SET DEC 000 IR SEND`
+  answers `[SUCCESS]Send IR data to all decoders done.`
+- `SENDGUEST` is not a command: `[ERROR]DEC unknow param.`, with guest mode set
+  up or not.
+- The refusal of `GUEST` before `GUEST ON` quotes the command with its words
+  swapped: `"SET DEC [dec] ON GUEST BR [br] BIT [bit]"`.
+- `TOV GET SEARCH STATUS` printed only `==New Encoder` and `==New Decoder`,
+  both `None`, with no `==System Control` lists. The endpoints were on DHCP, so
+  whether this is the firmware is not known.
 
 Record anything that differs, with the Ultra log lines, in a GitHub issue.
