@@ -73,8 +73,6 @@ end
 
 T.section("In guest mode reads pass unfiltered")
 do
-  -- An X4UH-CB sends a port's bytes in guest mode as they are, 0xFF undoubled;
-  -- VISCA, for one, ends every message with 0xFF.
   local client = fakeClient()
   local written = {}
   function client:Write(data)

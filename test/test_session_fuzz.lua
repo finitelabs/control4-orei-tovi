@@ -790,7 +790,6 @@ do
         local client = theirs()
         if client then
           client:Write("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1\r")
-          -- The decoder takes guest mode once its guest listener is back.
           C4:SetTimer(1100, function()
             if client.open and not client.hungUp then
               client:Write("TOV SET DEC 001 GUEST\r")

@@ -374,8 +374,7 @@ function Session:isReady()
   return self._state == "ready"
 end
 
---- Whether this session is entering, in, or leaving guest mode, where what
---- arrives may be an endpoint port's bytes as they are.
+--- Whether this session is entering, in, or leaving guest mode.
 --- @return boolean guest True from the entry to the prompt after EXITGUEST.
 function Session:inGuestMode()
   return self._guest ~= nil or self._state == "guest"
