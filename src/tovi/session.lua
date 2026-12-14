@@ -301,7 +301,7 @@ local Priority = {
 --- @field _notedForeign boolean Whether output passed over while a command was in flight has been reported since
 --- open().
 --- @field _everReady boolean Whether onReady has been called since open().
---- @field _answerMs number How long the controller took to answer the last thing it answered on this connection.
+--- @field _answerMs number How long the controller took to answer the last thing it answered on this connection, a slow command aside.
 --- @field _prompt string|nil The controller's prompt, such as "X4UH-CB>", as its command line last printed it.
 --- @field _guest SessionGuest|nil The stay in guest mode this session asked for, while it lasts.
 --- @field _generation integer Bumped on open/close so stale timers can tell they are stale.
@@ -516,9 +516,7 @@ end
 
 --- Queues a command.
 --- @param command string The command, without the CR terminator.
---- @param opts { priority: SessionPriority|nil, key: string|nil, timeoutMs: integer|nil, slow: boolean|nil }|nil
---- Options. A slow command is answered once it has run, so its answer's time is
---- not taken for the line's latency.
+--- @param opts { priority: SessionPriority|nil, key: string|nil, timeoutMs: integer|nil, slow: boolean|nil }|nil Options.
 --- @return Deferred result Resolves with the reply lines; rejects with an error string
 --- (the [ERROR] text, a timeout, or a closed connection).
 function Session:request(command, opts)
