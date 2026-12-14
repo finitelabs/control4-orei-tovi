@@ -292,7 +292,6 @@ end
 
 T.section("Serial right after new settings waits for the endpoint to take guest mode")
 do
-  -- After GUEST ON an endpoint restarts its guest listener and refuses an entry for about a second.
   local before = #emu.serialSends
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("HELD\r") })
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("NEXT\r") })

@@ -45,7 +45,7 @@ local LISTENER_RESTART_MS = 1500
 --- @field _configured fun()|nil Settings callback.
 --- @field _refusalNoted boolean Whether a refused guest mode has been logged since one was entered.
 --- @field _hexFailure string|nil The SENDGUEST HEX failure last logged as a warning, until a write goes out.
---- @field _settling boolean Whether new settings are on their way to the endpoint.
+--- @field _settling table|nil The newest settings on their way to the endpoint, if any.
 --- @field _heldUntil integer When the endpoint accepts guest mode again after new settings (C4:GetTime ms).
 --- @field _held string[] Writes held until then, in order.
 local SerialPort = {}
@@ -65,7 +65,6 @@ function SerialPort:new(opts)
   instance._twoWay = opts.twoWay
   instance._replyWaitMs = opts.replyWaitMs
   instance._configured = opts.configured
-  instance._settling = false
   instance._heldUntil = 0
   instance._held = {}
   instance._refusalNoted = false
@@ -92,23 +91,29 @@ function SerialPort:applySettings(settings)
     )
     return
   end
-  self._settling = true
+  local settling = {}
+  self._settling = settling
   self
     ._request(Protocol.guestConfig(self._kind, self._id, baudIndex, bits), {
       key = "guestConfig:" .. self._name,
     })
     :next(function()
       log:info("%s set to %d baud %s", self._name, settings.baud, bits)
-      self._settling = false
-      self._heldUntil = C4:GetTime() + LISTENER_RESTART_MS
-      self:_release()
-      if self._configured then
-        self._configured()
+      -- Only the newest settings' answer releases the writes.
+      if self._settling == settling then
+        self._settling = nil
+        self._heldUntil = C4:GetTime() + LISTENER_RESTART_MS
+        self:_release()
+        if self._configured then
+          self._configured()
+        end
       end
     end, function(err)
       log:warn("%s: could not set serial settings: %s", self._name, err)
-      self._settling = false
-      self:_release()
+      if self._settling == settling then
+        self._settling = nil
+        self:_release()
+      end
     end)
 end
 
@@ -136,7 +141,6 @@ function SerialPort:send(bytes)
     return
   end
   if self._settling or #self._held > 0 or C4:GetTime() < self._heldUntil then
-    -- The endpoint is taking new settings; writes wait for them, in order.
     self._held[#self._held + 1] = bytes
     if not self._settling and #self._held == 1 then
       self:_release()

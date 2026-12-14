@@ -1320,8 +1320,7 @@ function Fixtures.network(emu, opts)
     return table.concat(out)
   end
 
-  --- Frames output as an X4UH-CB sends it: as it is. Its own output holds no
-  --- 0xFF, and a port's bytes in guest mode went out with 0xFF undoubled.
+  --- Frames output as an X4UH-CB sends it: as it is.
   local function telnet(text)
     return text
   end

@@ -1,11 +1,10 @@
 -- A Telnet byte transport to the ToVi controller over a Control4 TCP client.
 --
 -- Wraps C4:CreateTCPClient (no driver.xml network binding, so nothing touches the
--- controller's shared network-binding pool) and runs every read through the
--- Telnet filter, except in guest mode, where what arrives is an endpoint port's
--- bytes as they are. Callbacks from a socket this transport has since replaced
--- are ignored by identity, so a late disconnect from an old socket can never
--- tear down the new one.
+-- controller's shared network-binding pool) and runs every read but those in
+-- guest mode through the Telnet filter. Callbacks from a socket this transport
+-- has since replaced are ignored by identity, so a late disconnect from an old
+-- socket can never tear down the new one.
 
 local log = require("lib.logging")
 local TelnetFilter = require("tovi.telnet")
@@ -87,6 +86,7 @@ function TcpTransport:connect(host, port)
     end
     local text, replies
     if self._raw and self._raw() then
+      -- In guest mode the controller sends an endpoint port's bytes as they are, 0xFF undoubled.
       text, replies = self._telnet:pass(data), ""
     else
       text, replies = self._telnet:filter(data)

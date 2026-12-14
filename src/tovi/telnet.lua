@@ -7,8 +7,6 @@
 -- to the next one. Refusing ECHO does not stop an X4UH-CB echoing what is typed:
 -- it goes on whatever is refused, so the echo is the session's to deal with.
 -- Each option is refused once so a chatty server cannot start a reply loop.
--- In guest mode the transport passes reads through unfiltered (pass): the
--- controller sends an endpoint port's bytes as they are, 0xFF undoubled.
 
 local IAC = 255
 local DONT = 254
