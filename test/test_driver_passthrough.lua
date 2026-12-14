@@ -629,16 +629,16 @@ do
   end)
   emu.sendGuest = "accept"
   local _, warnings = output:gsub("RS%-232: serial send failed: ", "")
-  T.eq("a bound driver's sends that keep failing are warned of once", warnings, 1)
+  T.eq("sends that keep failing, a programming send among them, are warned of once", warnings, 1)
   T.contains(
     "a bound driver's send fails in the controller's words",
     output,
     'RS-232: serial send failed: DEC unknow param. Type "HELP" for more reference.'
   )
   T.contains(
-    "and so does a programming send",
-    output,
-    "'TOV SET DEC 001 SENDGUEST HEX 50 57 52 0D' failed: DEC unknow param."
+    "the programming send was tried with the rest",
+    table.concat(emu.log, "|"),
+    "TOV SET DEC 001 SENDGUEST HEX 50 57 52 0D"
   )
   T.eq("nothing goes out of the port", #emu.serialSends, sends)
   T.eq("on a connection that stays up", { connections(), Local.fired("Controller Disconnected") }, { 1, false })
@@ -727,6 +727,19 @@ do
   ExecuteCommand("Send Serial", { Endpoint = "Decoder 1 - RX1", Format = "Text", Data = "PWR\\r" })
   Local.advance(1000)
   T.eq("a programming send still goes out", emu.serialSends[#emu.serialSends].data, "PWR\r")
+
+  local sends, before = #emu.serialSends, entries()
+  ExecuteCommand("Send Serial", { Endpoint = "Encoder 1 - TX1", Format = "Text", Data = "say exitguest\\r" })
+  ExecuteCommand("Send Serial", { Endpoint = "Encoder 1 - TX1", Format = "Text", Data = "PWR ON\\r" })
+  Local.advance(2000)
+  T.eq("to a port no driver was ever bound to, what guest mode refuses goes out with SENDGUEST HEX", {
+    emu.serialSends[sends + 1],
+    emu.serialSends[sends + 2],
+  }, {
+    { kind = "ENC", id = 1, data = "say exitguest\r" },
+    { kind = "ENC", id = 1, data = "PWR ON\r" },
+  })
+  T.eq("after one refused entry, on a port never set GUEST ON", entries() - before, 1)
 end
 
 T.section("Programming sends")

@@ -136,7 +136,6 @@ local irEmitters = {}
 local serialPorts = {}
 --- Whether a status poll is waiting for its reply.
 local pollInFlight = false
-
 --- Whether the controller was connected at the last state change (edge detection).
 local wasConnected = false
 --#ifdef DRIVERCENTRAL
@@ -1986,23 +1985,15 @@ function EC.Send_Serial(tParams)
     log:warn("Send Serial: nothing to send from '%s'", text)
     return
   end
-  if not serialTwoWay() then
-    for _, command in ipairs(Protocol.sendGuestHex(kind, id, bytes)) do
-      sendCommand(command, HIGH)
-    end
-    return
-  end
   local serialBinding = bindings:getDynamicBinding(constants.NS_SERIAL, System.key(kind, id))
   local port = serialBinding and serialPorts[serialBinding.bindingId]
   if port then
-    -- The port's own turns, so a bound driver keeps getting what its device sends.
+    -- The port's own turns, so a driver bound to it keeps getting what its device sends.
     port:send(bytes)
-  elseif controller then
-    controller:exchange(kind, id, bytes, { priority = HIGH }):next(nil, function(err)
-      log:warn("Send Serial: %s", type(err) == "table" and err.message or tostring(err))
-    end)
-  else
-    log:warn("Send Serial: not connected to the ToVi controller")
+    return
+  end
+  for _, command in ipairs(Protocol.sendGuestHex(kind, id, bytes)) do
+    sendCommand(command, HIGH)
   end
 end
 
