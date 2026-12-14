@@ -286,14 +286,23 @@ its own, such as a TV turned on with its own remote, is not returned. If the
 controller refuses guest mode for an endpoint, its commands go out with no
 reply, and the Lua output says so once.
 
-On controller firmware 1.10.03, no reply has been seen to come back in guest
-mode, and source changes have stopped working while `Two-Way` was in use. Leave
-it at `Send Only` unless your system is known to return replies.
+Where the controller's firmware leaves only one of the two working, the driver
+uses that one and hides `Serial Pass-Through`, whatever it was set to:
 
-Controller firmware 1.10.01 has no command for `Send Only`, so nothing goes out
-with it, and the Lua output says so once. Use `Two-Way` there: on a system with
-the controller and its endpoints all on 1.10.01, commands and replies both came
-through.
+- On controller firmware 1.10.01, serial is always `Two-Way`. That firmware has
+  no command for `Send Only`, and on a system with the controller and its
+  endpoints all on 1.10.01, commands and replies both came through. The
+  controller also sends the end of each turn out of the port: the device reads
+  `EXITGUEST` in front of the first command of the next turn, and a device that
+  rejects a line it does not know may ignore that command.
+- On controller firmware 1.10.03, serial is always `Send Only`. No reply has
+  been seen to come back in guest mode there, and source changes have stopped
+  working while `Two-Way` was in use.
+
+On any other firmware, `Serial Pass-Through` is shown and decides. The
+controller's firmware is under
+[`Controller Firmware`](#controller-firmware-read-only). The
+[Send Serial](#commands) command goes out the same way.
 
 ## Driver Setup
 
@@ -427,7 +436,8 @@ Sends each IR code as many times as the device driver's repeat count asks, up to
 Selects how serial device drivers' commands reach their endpoints. `Send Only`
 sends them as a controller command and returns nothing, and never pauses other
 control of the matrix; `Two-Way` sends them through the controller's serial
-guest mode and returns the device's replies. See
+guest mode and returns the device's replies. Hidden on controller firmware that
+leaves only one of them working, which the driver then uses. See
 [IR and RS-232 Pass-Through](#ir-and-rs-232-pass-through). Default is
 `Send Only`.
 
@@ -633,32 +643,32 @@ Encoder and decoder parameters are lists of the discovered endpoints, shown as
 
 <div style="font-size: small">
 
-| Command                 | Parameters                              | Description                                                                                                                                                |
-| ----------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Route                   | Decoder, Encoder, Signal                | Routes an encoder to a decoder. Signal is `Video and Audio`, `Video`, `Audio`, `All Signals`, `USB`, `IR`, `RS-232`, or `CEC`.                             |
-| Decoder Output          | Decoder, State (`On` / `Off`)           | Turns the decoder's HDMI output on or off.                                                                                                                 |
-| Decoder Mute            | Decoder, State (`On` / `Off`)           | Turns the decoder's output mute on or off.                                                                                                                 |
-| Decoder Resolution      | Decoder, Resolution                     | Sets the decoder's output resolution, or `Bypass` to pass the source through.                                                                              |
-| Decoder Mode            | Decoder, Mode (`Matrix` / `Video Wall`) | Switches the decoder between matrix and video-wall mode. Rooms do not switch a decoder in video-wall mode.                                                 |
-| Decoder On Screen ID    | Decoder, State (`On` / `Off`)           | Shows or hides the decoder's on-screen ID.                                                                                                                 |
-| Display Power           | Decoder, State (`On` / `Off`)           | Turns the display on the decoder on or off over CEC.                                                                                                       |
-| Send CEC                | Endpoint, Hex Bytes                     | Sends a raw CEC frame, for example `40 04`.                                                                                                                |
-| Send IR                 | Endpoint, Pronto Code                   | Sends a Pronto hex IR code out of the endpoint's emitter port.                                                                                             |
-| Send Serial             | Endpoint, Format (`Text` / `Hex`), Data | Sends data out of the endpoint's RS-232 port. Text accepts `\r`, `\n`, `\t`, `\\`, and `\xHH` escapes.                                                     |
-| Set Relay               | Endpoint, Relay (`1` / `2`), State      | Opens or closes one of the endpoint's relays.                                                                                                              |
-| Set IO Output           | Endpoint, IO (`1` / `2`), Level         | Sets one of the endpoint's IO outputs low or high.                                                                                                         |
-| Set Controller GPIO     | GPIO (`1` - `4`), Level                 | Sets one of the X4UH-CB's GPIO outputs low or high.                                                                                                        |
-| Identify Endpoint       | Endpoint                                | Flashes the endpoint's LED for 90 seconds.                                                                                                                 |
-| Reboot Endpoint         | Endpoint                                | Reboots the endpoint.                                                                                                                                      |
-| Copy EDID               | Encoder, Decoder                        | Copies the EDID of the display on the decoder to the encoder.                                                                                              |
-| Encoder Audio Input     | Encoder, Input (`HDMI` / `Analog`)      | Selects the encoder's audio input.                                                                                                                         |
-| Apply Video Wall Preset | Wall (`1` - `9`), Preset (`1` - `9`)    | Applies a video-wall preset configured in OREI's web interface.                                                                                            |
-| Save Routing Preset     | Preset (`1` - `99`)                     | Saves every decoder's current video and audio routes in the driver.                                                                                        |
-| Recall Routing Preset   | Preset (`1` - `99`)                     | Restores the routes saved in a preset.                                                                                                                     |
-| Send Raw Command        | Command                                 | Sends a command from the OREI API reference and prints the reply to the Lua output. Commands that reset, re-address, or disconnect the system are refused. |
-| Refresh Status          |                                         | Reads the system status now.                                                                                                                               |
-| Reconnect               |                                         | Reconnects to the controller.                                                                                                                              |
-| Print Endpoint Report   |                                         | Prints the endpoint report to the Lua output window.                                                                                                       |
+| Command                 | Parameters                              | Description                                                                                                                                                                                                          |
+| ----------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Route                   | Decoder, Encoder, Signal                | Routes an encoder to a decoder. Signal is `Video and Audio`, `Video`, `Audio`, `All Signals`, `USB`, `IR`, `RS-232`, or `CEC`.                                                                                       |
+| Decoder Output          | Decoder, State (`On` / `Off`)           | Turns the decoder's HDMI output on or off.                                                                                                                                                                           |
+| Decoder Mute            | Decoder, State (`On` / `Off`)           | Turns the decoder's output mute on or off.                                                                                                                                                                           |
+| Decoder Resolution      | Decoder, Resolution                     | Sets the decoder's output resolution, or `Bypass` to pass the source through.                                                                                                                                        |
+| Decoder Mode            | Decoder, Mode (`Matrix` / `Video Wall`) | Switches the decoder between matrix and video-wall mode. Rooms do not switch a decoder in video-wall mode.                                                                                                           |
+| Decoder On Screen ID    | Decoder, State (`On` / `Off`)           | Shows or hides the decoder's on-screen ID.                                                                                                                                                                           |
+| Display Power           | Decoder, State (`On` / `Off`)           | Turns the display on the decoder on or off over CEC.                                                                                                                                                                 |
+| Send CEC                | Endpoint, Hex Bytes                     | Sends a raw CEC frame, for example `40 04`.                                                                                                                                                                          |
+| Send IR                 | Endpoint, Pronto Code                   | Sends a Pronto hex IR code out of the endpoint's emitter port.                                                                                                                                                       |
+| Send Serial             | Endpoint, Format (`Text` / `Hex`), Data | Sends data out of the endpoint's RS-232 port. Text accepts `\r`, `\n`, `\t`, `\\`, and `\xHH` escapes. It goes out as serial pass-through does; in `Two-Way`, a reply goes to the driver bound to that port, if any. |
+| Set Relay               | Endpoint, Relay (`1` / `2`), State      | Opens or closes one of the endpoint's relays.                                                                                                                                                                        |
+| Set IO Output           | Endpoint, IO (`1` / `2`), Level         | Sets one of the endpoint's IO outputs low or high.                                                                                                                                                                   |
+| Set Controller GPIO     | GPIO (`1` - `4`), Level                 | Sets one of the X4UH-CB's GPIO outputs low or high.                                                                                                                                                                  |
+| Identify Endpoint       | Endpoint                                | Flashes the endpoint's LED for 90 seconds.                                                                                                                                                                           |
+| Reboot Endpoint         | Endpoint                                | Reboots the endpoint.                                                                                                                                                                                                |
+| Copy EDID               | Encoder, Decoder                        | Copies the EDID of the display on the decoder to the encoder.                                                                                                                                                        |
+| Encoder Audio Input     | Encoder, Input (`HDMI` / `Analog`)      | Selects the encoder's audio input.                                                                                                                                                                                   |
+| Apply Video Wall Preset | Wall (`1` - `9`), Preset (`1` - `9`)    | Applies a video-wall preset configured in OREI's web interface.                                                                                                                                                      |
+| Save Routing Preset     | Preset (`1` - `99`)                     | Saves every decoder's current video and audio routes in the driver.                                                                                                                                                  |
+| Recall Routing Preset   | Preset (`1` - `99`)                     | Restores the routes saved in a preset.                                                                                                                                                                               |
+| Send Raw Command        | Command                                 | Sends a command from the OREI API reference and prints the reply to the Lua output. Commands that reset, re-address, or disconnect the system are refused.                                                           |
+| Refresh Status          |                                         | Reads the system status now.                                                                                                                                                                                         |
+| Reconnect               |                                         | Reconnects to the controller.                                                                                                                                                                                        |
+| Print Endpoint Report   |                                         | Prints the endpoint report to the Lua output window.                                                                                                                                                                 |
 
 </div>
 
@@ -740,8 +750,9 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
 - Added settings to have audio, USB, IR, RS-232 and CEC follow video
 - Added seven driver sizes from 4x4 to 128x128
 - Added IR and RS-232 connections for every encoder and decoder, so Control4 IR
-  and serial drivers control equipment through them, and an optional Two-Way
-  setting that returns a serial device's replies
+  and serial drivers control equipment through them, and a Two-Way setting that
+  returns a serial device's replies, chosen by the driver on controller firmware
+  where only one way works
 - Added endpoint health monitoring, with Endpoint Offline, Endpoint Online and
   Endpoint Offline Alert events, signal and display events, and conditionals
   that name the endpoint
