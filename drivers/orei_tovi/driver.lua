@@ -183,6 +183,40 @@ local guestRouteNoted = {}
 local heldErrors = {}
 --#endif
 
+--- The one serial pass-through that works on each controller firmware an X4UH-CB
+--- has been seen on. On any other, Serial Pass-Through decides.
+local SERIAL_PASS_THROUGH_BY_FIRMWARE = {
+  -- There is no SENDGUEST; guest mode carries bytes both ways.
+  ["1.10.01"] = "Two-Way",
+  -- Guest mode has returned no reply, and source changes stopped while it was in use.
+  ["1.10.03"] = "Send Only",
+}
+
+--- The serial pass-through the controller's firmware leaves, if it leaves only one.
+--- @return string|nil mode "Two-Way", "Send Only", or nil where the property decides.
+local function firmwareSerialPassThrough()
+  local firmware = system and system.firmware or Properties["Controller Firmware"]
+  local version = tostring(firmware or ""):match("^(%d+%.%d+%.%d+)")
+  return version and SERIAL_PASS_THROUGH_BY_FIRMWARE[version] or nil
+end
+
+--- Whether serial goes out in guest mode, so a device's replies come back.
+--- @return boolean twoWay True for Two-Way.
+local function serialTwoWay()
+  return (firmwareSerialPassThrough() or Properties["Serial Pass-Through"]) ~= "Send Only"
+end
+
+--- Shows Serial Pass-Through only where the firmware leaves a choice, and the
+--- reply wait only for Two-Way.
+local function showSerialProperties()
+  local fixed = firmwareSerialPassThrough()
+  C4:SetPropertyAttribs("Serial Pass-Through", fixed and constants.HIDE_PROPERTY or constants.SHOW_PROPERTY)
+  C4:SetPropertyAttribs(
+    "Serial Reply Wait (Milliseconds)",
+    serialTwoWay() and constants.SHOW_PROPERTY or constants.HIDE_PROPERTY
+  )
+end
+
 --------------------------------------------------------------------------------
 -- Errors
 --------------------------------------------------------------------------------
@@ -599,8 +633,13 @@ local function updateSummary()
   if controller and controller:getState() == Controller.State.CONNECTED then
     setStatus(offline > 0 and string.format("Connected (%d offline)", offline) or "Connected")
   end
-  if system.firmware then
+  if system.firmware and system.firmware ~= Properties["Controller Firmware"] then
     UpdateProperty("Controller Firmware", system.firmware)
+    showSerialProperties()
+    local fixed = firmwareSerialPassThrough()
+    if fixed then
+      log:info("Controller firmware %s: serial pass-through is %s", system.firmware, fixed)
+    end
   end
   -- Edge-detect "everything is back" so the event means something. One still
   -- waiting moves behind the Endpoint Online events just queued.
@@ -773,9 +812,7 @@ local function attachEndpointBindings(kind, id)
         deliver = function(bytes)
           SendToProxy(bindingId, "SERIAL_DATA", C4:Base64Encode(bytes), "NOTIFY")
         end,
-        twoWay = function()
-          return Properties["Serial Pass-Through"] ~= "Send Only"
-        end,
+        twoWay = serialTwoWay,
         replyWaitMs = function()
           return tointeger(Properties["Serial Reply Wait (Milliseconds)"]) or 1000
         end,
@@ -1679,9 +1716,8 @@ function OPC.Port(_v)
   end
 end
 
-function OPC.Serial_Pass_Through(v)
-  local attribute = v == "Send Only" and constants.HIDE_PROPERTY or constants.SHOW_PROPERTY
-  C4:SetPropertyAttribs("Serial Reply Wait (Milliseconds)", attribute)
+function OPC.Serial_Pass_Through(_v)
+  showSerialProperties()
 end
 
 function OPC.Poll_Interval_Seconds(_v)
@@ -1947,6 +1983,13 @@ function EC.Send_Serial(tParams)
   end
   if bytes == "" then
     log:warn("Send Serial: nothing to send from '%s'", text)
+    return
+  end
+  local serialBinding = bindings:getDynamicBinding(constants.NS_SERIAL, System.key(kind, id))
+  local port = serialBinding and serialPorts[serialBinding.bindingId]
+  if port then
+    -- The port's own turns, so a driver bound to it keeps getting what its device sends.
+    port:send(bytes)
     return
   end
   for _, command in ipairs(Protocol.sendGuestHex(kind, id, bytes)) do
