@@ -976,6 +976,9 @@ local function handleChanges(changes)
       if not withdraw("Decoder Display Changed", kind, id) then
         announce("Decoder Display Changed", kind, id, { display = value == true })
       end
+    elseif change.type == "route" then
+      -- A switch outside the driver: the detail has the sources in effect.
+      wantDetail(kind, id)
     elseif change.type == "source" then
       notifyRoute(id, value, "VIDEO")
     elseif change.type == "audio" then
@@ -1187,11 +1190,12 @@ local function routeSignal(decoder, encoder, signal)
     end
     for _, target in ipairs(decoders) do
       system:noteRoute(target, signal, encoder)
+      local endpoint = system:get(DEC, target)
       if video then
-        notifyRoute(target, encoder, "VIDEO")
+        notifyRoute(target, endpoint and endpoint.source or encoder, "VIDEO")
       end
       if audio then
-        notifyRoute(target, encoder, "AUDIO")
+        notifyRoute(target, endpoint and endpoint.audioSource or encoder, "AUDIO")
       end
     end
     return lines
@@ -1199,6 +1203,127 @@ local function routeSignal(decoder, encoder, signal)
     log:warn("'%s' failed: %s", command, err)
     return reject(err)
   end)
+end
+
+--- Every signal a decoder routes.
+local SIGNALS = {
+  Protocol.Signal.VIDEO,
+  Protocol.Signal.AUDIO,
+  Protocol.Signal.IR,
+  Protocol.Signal.RS232,
+  Protocol.Signal.USB,
+  Protocol.Signal.CEC,
+}
+
+--- Whether the controller refuses to route a signal to a decoder from an encoder.
+--- @param endpoint Endpoint|nil The decoder.
+--- @param signal Signal The signal.
+--- @return boolean refused
+local function routeRefused(endpoint, signal)
+  -- The controller refuses an RS-232 route to a port set up for serial pass-through.
+  return signal == Protocol.Signal.RS232 and endpoint ~= nil and endpoint.guestEnabled == true
+end
+
+--- Calls fn for each item once the reply to the last call's commands is in, so
+--- that routing many decoders cannot fill the command queue.
+--- @param items any[] The items.
+--- @param fn fun(item: any): Deferred Sends an item's commands.
+local function inTurn(items, fn)
+  local index = 0
+  local function nextItem()
+    index = index + 1
+    if items[index] ~= nil then
+      fn(items[index]):next(nextItem, function()
+        if controller:isReady() then
+          nextItem()
+        end
+      end)
+    end
+  end
+  nextItem()
+end
+
+--- Routes some of a decoder's signals, each to an encoder or to none (0). A
+--- signal routed to an encoder is pinned to it. One routed to none is unpinned,
+--- which leaves it on the decoder's whole route, so the whole route is cleared
+--- too, once each other signal that follows it is pinned to it. A signal with no
+--- pin follows the whole route unless its detail showed it at 000, as a
+--- controller has. ALL sets the whole route and unpins every signal.
+--- @param decoder integer The decoder id (0 for every decoder).
+--- @param routes table<Signal, integer> The encoder for each signal to route.
+--- @return Deferred last The reply to the last command sent.
+local function routeDecoder(decoder, routes)
+  local whole = routes[Protocol.Signal.ALL]
+  if whole then
+    local last = routeSignal(decoder, whole, Protocol.Signal.ALL)
+    for _, signal in ipairs(SIGNALS) do
+      last = routeSignal(decoder, 0, signal)
+    end
+    return last
+  end
+  local unrouted = {}
+  for _, signal in ipairs(SIGNALS) do
+    if routes[signal] == 0 then
+      unrouted[#unrouted + 1] = signal
+    end
+  end
+  if decoder == 0 and #unrouted > 0 then
+    -- Each decoder has a whole route and pins of its own.
+    local ids = {}
+    for _, endpoint in ipairs(system:list(DEC)) do
+      if endpoint.present then
+        ids[#ids + 1] = endpoint.id
+      end
+    end
+    inTurn(ids, function(id)
+      return routeDecoder(id, routes)
+    end)
+    return resolve()
+  end
+  local last = resolve()
+  for _, signal in ipairs(SIGNALS) do
+    if (routes[signal] or 0) ~= 0 then
+      last = routeSignal(decoder, routes[signal], signal)
+    end
+  end
+  if #unrouted == 0 then
+    return last
+  end
+  local endpoint = system:get(DEC, decoder)
+  -- Not before the decoder's routes have been read: what the whole route carries is not known.
+  if endpoint and endpoint.route and endpoint.route ~= 0 and endpoint.pins and endpoint.selected then
+    for _, signal in ipairs(SIGNALS) do
+      local field = Protocol.SignalField[signal]
+      local follows = endpoint.pins[field] == 0 and (endpoint.selected[field] or 0) ~= 0
+      if routes[signal] == nil and follows and not routeRefused(endpoint, signal) then
+        routeSignal(decoder, endpoint.route, signal)
+      end
+    end
+    routeSignal(decoder, 0, Protocol.Signal.ALL)
+  end
+  for _, signal in ipairs(unrouted) do
+    last = routeSignal(decoder, 0, signal)
+  end
+  return last
+end
+
+--- Adds video, and the signals that follow it, to a decoder's routes.
+--- @param routes table<Signal, integer> The routes to add to.
+--- @param decoder integer The decoder id.
+--- @param encoder integer The encoder id (0 for none).
+local function routeVideo(routes, decoder, encoder)
+  routes[Protocol.Signal.VIDEO] = encoder
+  local endpoint = system:get(DEC, decoder)
+  for _, signal in ipairs(followSignals()) do
+    if routeRefused(endpoint, signal) then
+      if not guestRouteNoted[decoder] then
+        guestRouteNoted[decoder] = true
+        log:info("Decoder %d's RS-232 port is set up for serial pass-through, so RS-232 does not follow video", decoder)
+      end
+    else
+      routes[signal] = encoder
+    end
+  end
 end
 
 --- Turns a decoder's HDMI output on or off. Every output write goes through
@@ -1271,12 +1396,14 @@ local function roomOff(decoder, video, audio)
       log:info("Decoder %d is in video wall mode; leaving its source connected", decoder)
       return
     end
+    local routes = {}
     if video then
-      routeSignal(decoder, 0, Protocol.Signal.VIDEO)
+      routeVideo(routes, decoder, 0)
     end
     if audio then
-      routeSignal(decoder, 0, Protocol.Signal.AUDIO)
+      routes[Protocol.Signal.AUDIO] = 0
     end
+    routeDecoder(decoder, routes)
   elseif action == "Turn Off Decoder Output" and video then
     setDecoderOutput(decoder, false)
   end
@@ -1314,30 +1441,17 @@ function RFP.SET_INPUT(idBinding, _strCommand, tParams)
   end
   local video, audio = requestedLegs(tParams)
   log:debug("SET_INPUT encoder %d -> decoder %d (video=%s, audio=%s)", encoder, decoder, video, audio)
+  local routes = {}
   if video then
-    routeSignal(decoder, encoder, Protocol.Signal.VIDEO)
+    routeVideo(routes, decoder, encoder)
     if Properties["Audio Follows Video"] ~= "No" then
       audio = true
     end
-    local endpoint = system:get(DEC, decoder)
-    for _, signal in ipairs(followSignals()) do
-      if signal == Protocol.Signal.RS232 and endpoint and endpoint.guestEnabled then
-        -- The controller refuses an RS-232 route to a port set up for serial pass-through.
-        if not guestRouteNoted[decoder] then
-          guestRouteNoted[decoder] = true
-          log:info(
-            "Decoder %d's RS-232 port is set up for serial pass-through, so RS-232 does not follow video",
-            decoder
-          )
-        end
-      else
-        routeSignal(decoder, encoder, signal)
-      end
-    end
   end
   if audio then
-    routeSignal(decoder, encoder, Protocol.Signal.AUDIO)
+    routes[Protocol.Signal.AUDIO] = encoder
   end
+  routeDecoder(decoder, routes)
 end
 
 function RFP.CONNECT_OUTPUT(idBinding, _strCommand, tParams)
@@ -1878,9 +1992,11 @@ function EC.Route(tParams)
   if not decoder or not encoder or not signals then
     return
   end
+  local routes = {}
   for _, signal in ipairs(signals) do
-    routeSignal(decoder, encoder, signal)
+    routes[signal] = encoder
   end
+  routeDecoder(decoder, routes)
 end
 
 function EC.Decoder_Output(tParams)
@@ -2083,15 +2199,18 @@ function EC.Recall_Routing_Preset(tParams)
     log:warn("Routing preset %s has not been saved", tostring(preset))
     return
   end
-  for decoder, route in pairs(routes) do
+  local ids = {}
+  for decoder in pairs(routes) do
     local id = tointeger(decoder)
-    if id and route.video then
-      routeSignal(id, route.video, Protocol.Signal.VIDEO)
-    end
-    if id and route.audio then
-      routeSignal(id, route.audio, Protocol.Signal.AUDIO)
+    if id then
+      ids[#ids + 1] = id
     end
   end
+  table.sort(ids)
+  inTurn(ids, function(id)
+    local route = routes[tostring(id)]
+    return routeDecoder(id, { [Protocol.Signal.VIDEO] = route.video, [Protocol.Signal.AUDIO] = route.audio })
+  end)
 end
 
 function EC.Send_Raw_Command(tParams)

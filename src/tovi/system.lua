@@ -48,15 +48,18 @@ local ENDPOINTS_PERSIST_KEY = "Endpoints"
 --- @field version string|nil Endpoint firmware.
 --- @field signal boolean|nil Encoder: input signal present.
 --- @field hdmi boolean|nil Decoder: display connected.
+--- @field route integer|nil Decoder: its whole route, the From column, which a signal with no pin of its own follows (0 = none).
+--- @field pins EndpointRoutes|nil Decoder: the encoder each signal is pinned to, its >>Fix row (0 = none).
+--- @field selected EndpointRoutes|nil Decoder: the encoder each signal comes from, its >>Sel row (0 = none).
 --- @field source integer|nil Decoder: encoder id the video comes from (0 = none).
---- @field audioSource integer|nil Decoder: encoder id the audio comes from.
+--- @field audioSource integer|nil Decoder: encoder id the audio comes from (0 = none).
 --- @field mode string|nil Decoder: "MX" or "VW".
 --- @field videoOutput boolean|nil Decoder: HDMI output enabled.
 --- @field guestEnabled boolean|nil Whether the RS-232 port is set GUEST ON, as for a bound serial driver.
 --- @field fresh boolean|nil Restored from storage and not yet polled.
 
 --- @class SystemChange
---- @field type string "added", "online", "offline", "signal", "display", "source", "audio", "name", or "mode".
+--- @field type string "added", "online", "offline", "signal", "display", "route", "source", "audio", "name", or "mode".
 --- @field kind EndpointKind The endpoint kind.
 --- @field id integer The endpoint id.
 --- @field value any The new value, where the change has one.
@@ -337,10 +340,9 @@ function System:applyStatus(status, now)
         track(changes, endpoint, "signal", row.signal, "signal", quiet)
       else
         track(changes, endpoint, "hdmi", row.hdmi, "display", quiet)
-        -- Routes are always reported, after a reload too. The AV switch proxy keeps each output's input and
-        -- fires its route event only on a change, so an unchanged report is silent; if a controller boot clears
-        -- the proxy, this is how it learns the routes again.
-        track(changes, endpoint, "source", row.source, "source", false)
+        -- Not the video source: a signal pinned on its own does not follow it. A change calls for the
+        -- decoder's detail, whose >>Sel row has the sources in effect.
+        track(changes, endpoint, "route", row.source, "route", quiet)
         track(changes, endpoint, "mode", row.mode, "mode", quiet)
       end
     end
@@ -375,7 +377,13 @@ function System:applyDetail(kind, details)
         endpoint.guestEnabled = detail.guestEnabled
       end
       if kind == Protocol.Kind.DECODER then
+        endpoint.pins = detail.fixed or endpoint.pins
+        endpoint.selected = detail.selected or endpoint.selected
         if detail.selected then
+          -- Routes are always reported, after a reload too. The AV switch proxy keeps each output's input and
+          -- fires its route event only on a change, so an unchanged report is silent; if a controller boot
+          -- clears the proxy, this is how it learns the routes again.
+          track(changes, endpoint, "source", detail.selected.video, "source", false)
           track(changes, endpoint, "audioSource", detail.selected.audio, "audio", false)
         end
         endpoint.videoOutput = detail.videoOutput
@@ -387,8 +395,11 @@ function System:applyDetail(kind, details)
   return changes
 end
 
---- Records a route the driver just made, so the next poll does not report it as
---- a change.
+--- Records a route the driver just made, so the next reading does not report it
+--- as a change. A signal routed to an encoder is pinned to it, and one routed to
+--- encoder 0 is unpinned and follows the whole route. ALL sets the whole route,
+--- which every signal with no pin follows. The decoder's next detail block has
+--- the sources in effect.
 --- @param decoder integer The decoder id.
 --- @param signal Signal The routed signal.
 --- @param encoder integer The encoder id (0 = none).
@@ -397,12 +408,23 @@ function System:noteRoute(decoder, signal, encoder)
   if not endpoint then
     return
   end
-  if signal == Protocol.Signal.VIDEO or signal == Protocol.Signal.ALL then
-    endpoint.source = encoder
+  -- Until the decoder's detail has been read, it is taken to have no pins, and
+  -- what is noted here is the sources alone.
+  local pins, selected = endpoint.pins or {}, endpoint.selected or {}
+  if signal == Protocol.Signal.ALL then
+    endpoint.route = encoder
+    for _, field in pairs(Protocol.SignalField) do
+      if (pins[field] or 0) == 0 then
+        selected[field] = encoder
+      end
+    end
+  else
+    local field = Protocol.SignalField[signal]
+    pins[field] = encoder
+    selected[field] = encoder ~= 0 and encoder or endpoint.route
   end
-  if signal == Protocol.Signal.AUDIO or signal == Protocol.Signal.ALL then
-    endpoint.audioSource = encoder
-  end
+  endpoint.source = selected.video or endpoint.source
+  endpoint.audioSource = selected.audio or endpoint.audioSource
 end
 
 --- Records a decoder output state the driver just set, so routing sees it before

@@ -162,6 +162,7 @@ local function installed()
         hdmi = false,
         output = false,
         sac = "Off",
+        source = 1,
         fixed = sources(1, 1, 0, 1, 1, 0),
         routes = sources(1, 1, 1, 1, 1, 1),
       }),
@@ -172,10 +173,12 @@ local function installed()
         guest = guestOn(),
         fixed = sources(3, 3, 0, 0, 3, 0),
         routes = sources(3, 3, 0, 0, 3, 0),
-        from = 0,
       }),
+      -- Its From column read 002, and its IR, RS-232 and CEC, which had no pin,
+      -- 000: they did not follow the whole route.
       endpoint("X4UH-KVM-ERX", "Zone 3", 176, "08", {
         guest = guestOn(),
+        source = 2,
         fixed = sources(2, 2, 0, 0, 2, 0),
         routes = sources(2, 2, 0, 0, 2, 0),
       }),
@@ -504,6 +507,14 @@ do
     { "TOV SET DEC 003 SWITCH 000 CEC", "[SUCCESS]Set decoder 003 unlocking CEC signals." },
     { "TOV SET DEC 003 GUEST ON BR 5 BIT 8n1", "[SUCCESS]Set serial guest mode config done." },
     { "TOV SET DEC 003 SWITCH 000 RS232", "[SUCCESS]Set decoder 003 unlocking RS232 signals." },
+    { "TOV SET DEC 002 SWITCH 001 ALL", "[SUCCESS]Set decoder 002 from encoder 001." },
+    { "TOV SET DEC 002 SWITCH 001 IR", "[SUCCESS]Set decoder 002 IR from encoder 001." },
+    { "TOV SET DEC 002 SWITCH 001 RS232", "[SUCCESS]Set decoder 002 RS232 from encoder 001." },
+    { "TOV SET DEC 002 SWITCH 001 CEC", "[SUCCESS]Set decoder 002 CEC from encoder 001." },
+    { "TOV SET DEC 002 SWITCH 000 VIDEO", "[SUCCESS]Set decoder 002 unlocking video signals." },
+    { "TOV SET DEC 002 SWITCH 000 AUDIO", "[SUCCESS]Set decoder 002 unlocking audio signals." },
+    { "TOV SET DEC 002 SWITCH 000 USB", "[SUCCESS]Set decoder 002 unlocking USB signals." },
+    { "TOV SET DEC 002 SWITCH 000 ALL", "[SUCCESS]Set decoder 002 VARSUC unselect encoder." },
     { "TOV SET DEC 003 OUTPUT OFF", "[SUCCESS]Set decoder 003 output off." },
     { "TOV SET DEC 003 OUTPUT MUTE OFF", "[SUCCESS]Set decoder 003 output mute off." },
     {
@@ -532,11 +543,6 @@ T.section("Replies no controller was asked for, as the reference gives them")
 do
   local b = bench()
   for _, case in ipairs({
-    { "TOV SET DEC 001 SWITCH 001 ALL", "[SUCCESS]Set decoder 001 from encoder 001." },
-    { "TOV SET DEC 001 SWITCH 001 IR", "[SUCCESS]Set decoder 001 ir from encoder 001." },
-    { "TOV SET DEC 001 SWITCH 001 RS232", "[SUCCESS]Set decoder 001 serial from encoder 001." },
-    { "TOV SET DEC 001 SWITCH 001 CEC", "[SUCCESS]Set decoder 001 cec from encoder 001." },
-    { "TOV SET DEC 001 SWITCH 000 VIDEO", "[SUCCESS]Set decoder 001 video from encoder 000." },
     { "TOV SET DEC 001 OUTPUT OSD OFF", "[SUCCESS]Hide OSD on decoder 001." },
     { "TOV SET DEC 001 OUTPUT RESOLUTION 00", "[SUCCESS]Set decoder 001 resolution to Bypass." },
     { "TOV SET DEC 001 MODE MX", "[SUCCESS]Set decoder 001 to matrix mode." },
@@ -589,11 +595,16 @@ T.section("Replies as the reference words them")
 do
   local b = bench({ wording = "reference" })
   T.eq("a word TOV GET does not know", b.ask("TOV GET INVALID"), line("TOV GET INVALID", "[ERROR]GET" .. UNKNOWN))
-  T.eq(
-    "USB in small letters",
-    b.ask("TOV SET DEC 001 SWITCH 001 USB"),
-    line("TOV SET DEC 001 SWITCH 001 USB", "[SUCCESS]Set decoder 001 usb from encoder 001.")
-  )
+  for _, case in ipairs({
+    { "TOV SET DEC 001 SWITCH 001 USB", "[SUCCESS]Set decoder 001 usb from encoder 001." },
+    { "TOV SET DEC 001 SWITCH 001 IR", "[SUCCESS]Set decoder 001 ir from encoder 001." },
+    { "TOV SET DEC 001 SWITCH 001 RS232", "[SUCCESS]Set decoder 001 serial from encoder 001." },
+    { "TOV SET DEC 001 SWITCH 001 CEC", "[SUCCESS]Set decoder 001 cec from encoder 001." },
+    { "TOV SET DEC 001 SWITCH 000 VIDEO", "[SUCCESS]Set decoder 001 video from encoder 000." },
+    { "TOV SET DEC 001 SWITCH 000 ALL", "[SUCCESS]Set decoder 001 from encoder 000." },
+  }) do
+    T.eq(case[1], b.ask(case[1]), line(case[1], case[2]))
+  end
   b.close()
 end
 
@@ -687,16 +698,22 @@ do
   b.ask("TOV SET GPIO 02 LEVEL High")
   T.contains("a GPIO port's direction and level too", b.ask("TOV GET GPIO 2 STATUS"), "\r\n02     Out    1     1\r\n")
 
-  b.ask("TOV SET DEC 001 SWITCH 002 VIDEO")
+  b.ask("TOV SET DEC 001 SWITCH 002 ALL")
   status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
-  T.eq("a video route shows in the From column", status.decoders[1].source, 2)
-  -- A controller's From column read 000 for a decoder with a video source.
-  b.emu.decoders[1].from = 0
+  T.eq("a whole-decoder route shows in the From column", status.decoders[1].source, 2)
   b.ask("TOV SET DEC 001 SWITCH 001 VIDEO")
   status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
   detail = Protocol.parseEndpointStatus(Protocol.Kind.DECODER, b.lines("TOV GET DEC 001 STATUS"))[1]
-  T.eq("unless the decoder has one of its own, which no switch changes", status.decoders[1].source, 0)
-  T.eq("while the detail block shows the route", detail.selected.video, 1)
+  T.eq("a signal pinned on its own does not", status.decoders[1].source, 2)
+  T.eq("while the detail block shows its pin", { detail.fixed.video, detail.selected.video }, { 1, 1 })
+  T.eq("and the others on the whole route", { detail.fixed.audio, detail.selected.audio }, { 0, 2 })
+  b.ask("TOV SET DEC 001 SWITCH 000 VIDEO")
+  detail = Protocol.parseEndpointStatus(Protocol.Kind.DECODER, b.lines("TOV GET DEC 001 STATUS"))[1]
+  T.eq("unpinned, it follows the whole route again", { detail.fixed.video, detail.selected.video }, { 0, 2 })
+  b.ask("TOV SET DEC 001 SWITCH 000 ALL")
+  status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
+  detail = Protocol.parseEndpointStatus(Protocol.Kind.DECODER, b.lines("TOV GET DEC 001 STATUS"))[1]
+  T.eq("which is cleared with ALL 000", { status.decoders[1].source, detail.selected.video }, { 0, 0 })
   b.close()
 end
 
@@ -789,7 +806,7 @@ do
   T.eq(
     "another decoder takes it",
     b.ask("TOV SET DEC 002 SWITCH 002 RS232"),
-    line("TOV SET DEC 002 SWITCH 002 RS232", "[SUCCESS]Set decoder 002 serial from encoder 002.")
+    line("TOV SET DEC 002 SWITCH 002 RS232", "[SUCCESS]Set decoder 002 RS232 from encoder 002.")
   )
   -- Not seen on a controller.
   T.eq(
@@ -803,23 +820,25 @@ do
     b.ask("TOV SET DEC 001 SWITCH 002 VIDEO"),
     line("TOV SET DEC 001 SWITCH 002 VIDEO", "[SUCCESS]Set decoder 001 video from encoder 002.")
   )
-  -- Not seen on a controller either way.
   T.eq(
     "and so does ALL",
     b.ask("TOV SET DEC 001 SWITCH 002 ALL"),
     line("TOV SET DEC 001 SWITCH 002 ALL", "[SUCCESS]Set decoder 001 from encoder 002.")
   )
+  T.eq("its RS-232 too", b.emu.decoders[1].routes.serial, 2)
   T.eq(
     "encoder 000 is taken all the same",
     b.ask("TOV SET DEC 001 SWITCH 000 RS232"),
     line("TOV SET DEC 001 SWITCH 000 RS232", "[SUCCESS]Set decoder 001 unlocking RS232 signals.")
   )
-  T.eq("and clears the route", b.emu.decoders[1].routes.serial, 0)
+  T.eq("which leaves RS-232 on the whole route", b.emu.decoders[1].routes.serial, 2)
+  b.ask("TOV SET DEC 001 SWITCH 000 ALL")
+  T.eq("until that is cleared", b.emu.decoders[1].routes.serial, 0)
   b.ask("TOV SET DEC 001 GUEST OFF BR 5 BIT 8n1")
   T.eq(
     "GUEST OFF gives the route back",
     b.ask("TOV SET DEC 001 SWITCH 001 RS232"),
-    line("TOV SET DEC 001 SWITCH 001 RS232", "[SUCCESS]Set decoder 001 serial from encoder 001.")
+    line("TOV SET DEC 001 SWITCH 001 RS232", "[SUCCESS]Set decoder 001 RS232 from encoder 001.")
   )
   T.eq("for real", b.emu.decoders[1].routes.serial, 1)
   b.close()
