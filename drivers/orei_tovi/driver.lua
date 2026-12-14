@@ -1184,6 +1184,15 @@ local SIGNALS = {
   Protocol.Signal.CEC,
 }
 
+--- Whether the controller refuses to route a signal to a decoder from an encoder.
+--- @param endpoint Endpoint|nil The decoder.
+--- @param signal Signal The signal.
+--- @return boolean refused
+local function routeRefused(endpoint, signal)
+  -- The controller refuses an RS-232 route to a port set up for serial pass-through.
+  return signal == Protocol.Signal.RS232 and endpoint ~= nil and endpoint.guestEnabled == true
+end
+
 --- Calls fn for each item once the reply to the last call's commands is in, so
 --- that routing many decoders cannot fill the command queue.
 --- @param items any[] The items.
@@ -1255,9 +1264,7 @@ local function routeDecoder(decoder, routes)
     for _, signal in ipairs(SIGNALS) do
       local field = Protocol.SignalField[signal]
       local follows = endpoint.pins[field] == 0 and (endpoint.selected[field] or 0) ~= 0
-      -- The controller refuses an RS-232 route to a port set up for serial pass-through.
-      local refused = signal == Protocol.Signal.RS232 and endpoint.guestEnabled
-      if routes[signal] == nil and follows and not refused then
+      if routes[signal] == nil and follows and not routeRefused(endpoint, signal) then
         routeSignal(decoder, endpoint.route, signal)
       end
     end
@@ -1277,8 +1284,7 @@ local function routeVideo(routes, decoder, encoder)
   routes[Protocol.Signal.VIDEO] = encoder
   local endpoint = system:get(DEC, decoder)
   for _, signal in ipairs(followSignals()) do
-    if signal == Protocol.Signal.RS232 and endpoint and endpoint.guestEnabled then
-      -- The controller refuses an RS-232 route to a port set up for serial pass-through.
+    if routeRefused(endpoint, signal) then
       if not guestRouteNoted[decoder] then
         guestRouteNoted[decoder] = true
         log:info("Decoder %d's RS-232 port is set up for serial pass-through, so RS-232 does not follow video", decoder)
