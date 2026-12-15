@@ -13,10 +13,10 @@
 --     controller is never put in guest mode; the driver takes it back out if
 --     another client does, from a new connection. The bound driver's
 --     <serialsettings> configure the port either way, once the endpoint is there
---     to take them. On controller firmware
---     1.10.01 serial is always Two-Way and on 1.10.03 always Send Only, with the
---     property hidden; on any other firmware the property decides. Send Serial
---     goes out the same way, through the endpoint's port;
+--     to take them. On controller firmware 1.10.01 serial is always Two-Way and on
+--     1.10.03 always Send Only, with the property hidden; on any other firmware the
+--     property decides. Send Serial goes out the same way, through the endpoint's
+--     port. A status poll waits for its turn behind a stay, and is not skipped;
 --   * RS-232 Follows Video skips a decoder whose port is set up for a bound
 --     driver, which the controller would refuse, and says so once;
 --   * what a controller refuses is logged and costs nothing else: SENDGUEST on
@@ -465,6 +465,30 @@ do
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("\0\255\r") })
   Local.advance(2000)
   T.eq("binary both ways, 0xFF and NUL included", returned(), "\0\255\r")
+end
+
+T.section("Serial, Two-Way: a device asked as often as the system is polled")
+do
+  emu.decoders[1].device = "echo"
+  local function polls(from)
+    local count = 0
+    for index = from + 1, #emu.log do
+      count = count + (emu.log[index] == "TOV GET STATUS" and 1 or 0)
+    end
+    return count
+  end
+  local from = #emu.log
+  while polls(from) == 0 do
+    Local.advance(50)
+  end
+  -- Each tick of the poll timer from here falls in a turn in guest mode.
+  Local.advance(9100)
+  from = #emu.log
+  for _ = 1, 6 do
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+    Local.advance(10 * 1000)
+  end
+  T.eq("leaves every poll its turn", polls(from), 6)
 end
 
 T.section("Serial, Two-Way: a route waits only until the device has answered")

@@ -146,6 +146,10 @@ end
 --- Sends the writes held for new settings once the endpoint takes guest mode again.
 --- @private
 function SerialPort:_release()
+  if self._settling then
+    -- Newer settings are on their way: their answer releases the writes.
+    return
+  end
   local wait = self._heldUntil - C4:GetTime()
   if wait > 0 then
     SetTimer("ToviSerialHeld:" .. self._name, wait, function()

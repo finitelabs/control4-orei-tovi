@@ -1115,7 +1115,9 @@ end
 --- to a timed one, and the two would pass for consecutive polls.
 --- @param timed boolean|nil True when the poll timer asks.
 local function poll(timed)
-  if not controller:isReady() then
+  -- Not isReady(): a serial send has the command line for a second or two, and the
+  -- poll waits its turn, or a device asked as often as the poll would hide every one.
+  if controller:getState() ~= Controller.State.CONNECTED then
     return
   end
   pollDue = pollDue or timed == true

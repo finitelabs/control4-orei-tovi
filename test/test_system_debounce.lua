@@ -120,6 +120,14 @@ do
   T.eq("nor does it outlast a clock that steps back", outages(system:applyStatus(reading(true, false), now - 3590)), 1)
 
   system = newSystem()
+  local polls = 0
+  repeat
+    polls = polls + 1
+    local gone = outages(system:applyStatus(reading(false, polls % 2 == 0), now + polls * 10))
+  until gone > 0 or polls == 10
+  T.eq("nor hides one that is gone while the other comes and goes", polls, 3)
+
+  system = newSystem()
   system:applyStatus(reading(false, false), now + 5)
   system:restartDebounce()
   system:applyStatus(reading(false, false), now + 60)

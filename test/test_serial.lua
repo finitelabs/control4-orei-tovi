@@ -85,6 +85,23 @@ do
   T.eq("until the newest is answered and the endpoint is back", port.exchanges, { "PWR?\r" })
 end
 
+T.section("Newer settings asked for while a write waits out the last")
+do
+  local port = newPort()
+  port.serial:applySettings(NINE_SIX)
+  port.requests[1].answer:resolve({})
+  port.serial:send("PWR?\r")
+  Local.advance(1400)
+  port.serial:applySettings(NINE_SIX)
+  Local.advance(200)
+  T.eq("the write waits for them too", port.exchanges, {})
+  port.requests[2].answer:resolve({})
+  Local.advance(1499)
+  T.eq("and for the endpoint to take guest mode again", port.exchanges, {})
+  Local.advance(1)
+  T.eq("then it goes out", port.exchanges, { "PWR?\r" })
+end
+
 T.section("A failed newest request sends the writes at once")
 do
   local port = newPort()

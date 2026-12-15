@@ -5,9 +5,10 @@
 -- Bytes that end a line, with CR, LF or CR LF, are sent behind a line end of
 -- their own: the last stay's EXITGUEST came out of the port too, and would stand
 -- in front of them. What the device says to it in 250 ms is passed over. Then the
--- bytes go out as they are, with no CR added, what arrives goes to the receiver as it arrives, and sends for the same port go out in the same stay
--- while nothing else waits. The stay ends the reply wait after the last write,
--- or 200 ms after the device has answered when other work waits. EXITGUEST goes
+-- bytes go out as they are, with no CR added, what arrives goes to the receiver
+-- as it arrives, and sends for the same port go out in the same stay while
+-- nothing else waits. The stay ends the reply wait after the last write, or 200 ms
+-- after the device has answered when other work waits. EXITGUEST goes
 -- out alone, bytes ahead of its verdict still go to the receiver, and only
 -- behind the verdict does a bare CR bring the prompt back. With no verdict in a
 -- second, the CR goes out anyway and the session synchronizes as after a

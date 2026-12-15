@@ -305,9 +305,10 @@ function System:_reach(endpoint, reachable, now, changes, extra)
   if endpoint.online then
     -- The outage started at the first missed poll, not the confirming one.
     endpoint.missedSince = endpoint.missedSince or now
-    -- os.time() can step back, and a hold must not last until it catches up.
+    -- os.time() can step back, and a hold must not last until it catches up. Nor can
+    -- an endpoint be held for longer because the others drop again and again.
     local age = self._droppedSince and now - self._droppedSince
-    local held = age and age >= 0 and age <= ALL_DROPPED_HOLD_S
+    local held = age and age >= 0 and age <= ALL_DROPPED_HOLD_S and now - endpoint.missedSince <= ALL_DROPPED_HOLD_S
     if endpoint.misses >= OFFLINE_POLLS and not held then
       endpoint.online = false
       endpoint.offlineSince = endpoint.missedSince
