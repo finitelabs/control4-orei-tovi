@@ -359,10 +359,12 @@ do
   Local.advance(400)
   T.eq("nothing goes out while the endpoint restarts its listener", #emu.serialSends, before)
   Local.advance(1600)
-  T.eq("then the writes go out in guest mode, in order", {
+  T.eq("then the writes go out in guest mode, in order, behind a line end", {
     emu.serialSends[before + 1],
     emu.serialSends[before + 2],
+    emu.serialSends[before + 3],
   }, {
+    { kind = "DEC", id = 1, data = "\r", guest = true },
     { kind = "DEC", id = 1, data = "HELD\r", guest = true },
     { kind = "DEC", id = 1, data = "NEXT\r", guest = true },
   })
@@ -400,7 +402,7 @@ do
   end
   local before = entries()
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
-  Local.advance(400)
+  Local.advance(700)
   T.eq("the bytes go out in guest mode", emu.serialSends[#emu.serialSends], {
     kind = "DEC",
     id = 1,
@@ -421,6 +423,28 @@ do
   Local.advance(20 * 1000)
 end
 
+T.section("Serial, Two-Way: a device that takes only the lines it knows")
+do
+  Local.resetRecords()
+  local line, lines = "", {}
+  emu.decoders[1].device = function(bytes)
+    line = line .. bytes
+    local answers = ""
+    for one in line:gmatch("([^\r]*)\r") do
+      lines[#lines + 1] = one
+      answers = answers .. (one == "PWR?" and "PWR=ON\r" or one ~= "" and "ERR\r" or "")
+    end
+    line = line:match("[^\r]*$")
+    return answers
+  end
+  for _ = 1, 3 do
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+    Local.advance(3000)
+  end
+  T.eq("reads each command on a line of its own", lines, { "", "PWR?", "EXITGUEST", "PWR?", "EXITGUEST", "PWR?" })
+  T.eq("and its errors stay out of the replies", returned(), "PWR=ON\rPWR=ON\rPWR=ON\r")
+end
+
 T.section("Serial, Two-Way: sends in a row share one stay")
 do
   Local.resetRecords()
@@ -432,9 +456,9 @@ do
   Local.advance(2000)
   T.eq("one entry", entries() - before, 1)
   T.eq("all three out, in order", {
-    emu.serialSends[sends + 1].data,
     emu.serialSends[sends + 2].data,
     emu.serialSends[sends + 3].data,
+    emu.serialSends[sends + 4].data,
   }, { "VOL?\r", "INP?\r", "MUTE?\r" })
   T.eq("and every reply back", returned(), "VOL?\rINP?\rMUTE?\r")
   Local.resetRecords()
@@ -782,8 +806,8 @@ do
   ExecuteCommand("Send Serial", { Endpoint = "Decoder 1 - RX1", Format = "Text", Data = "VOL?\\r" })
   Local.advance(3000)
   T.eq("a bound driver's send and a programming send go out in guest mode, though the property says Send Only", {
-    emu.serialSends[sends + 1],
     emu.serialSends[sends + 2],
+    emu.serialSends[sends + 3],
   }, {
     { kind = "DEC", id = 1, data = "PWR?\r", guest = true },
     { kind = "DEC", id = 1, data = "VOL?\r", guest = true },
@@ -865,8 +889,8 @@ do
   T.eq("and waits", #emu.serialSends, sends)
   Local.advance(3000)
   T.eq("then both writes go out, in order", {
-    emu.serialSends[sends + 1],
     emu.serialSends[sends + 2],
+    emu.serialSends[sends + 3],
   }, {
     { kind = "DEC", id = 1, data = "FIRST\r", guest = true },
     { kind = "DEC", id = 1, data = "SECOND\r", guest = true },

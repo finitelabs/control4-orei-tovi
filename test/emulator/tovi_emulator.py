@@ -526,6 +526,9 @@ class Controller:
             self.to_device(kind, eid, head)
         session.exit_tail = b""
         owner.guest = None
+        token = data[max(at - len(held), 0) : at + len(EXIT_TOKEN) - len(held)]
+        log(f"GUEST {kind} {eid:03d} <- {token!r}")
+        self.to_device(kind, eid, token)
         log(f"GUEST MODE left for {kind} {eid:03d}")
         if self.prompt_after_exit:
             self.emit(self.frame("[SUCCESS]Exit guest."))

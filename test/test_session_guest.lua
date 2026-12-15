@@ -2,8 +2,10 @@
 -- 1.10.03 sends. An exchange is queued like a command. The entry, TOV SET DEC
 -- ddd GUEST, is taken once its echo is followed by 300 ms of quiet with no
 -- prompt; an [ERROR] line and a prompt is a refusal, and a prompt alone too.
--- Then the bytes go out as they are, with no CR, what arrives goes to the
--- receiver as it arrives, and sends for the same port go out in the same stay
+-- Bytes that end a line, with CR, LF or CR LF, are sent behind a line end of
+-- their own: the last stay's EXITGUEST came out of the port too, and would stand
+-- in front of them. What the device says to it in 250 ms is passed over. Then the
+-- bytes go out as they are, with no CR added, what arrives goes to the receiver as it arrives, and sends for the same port go out in the same stay
 -- while nothing else waits. The stay ends the reply wait after the last write,
 -- or 200 ms after the device has answered when other work waits. EXITGUEST goes
 -- out alone, bytes ahead of its verdict still go to the receiver, and only
@@ -90,11 +92,16 @@ local function logged(fn)
   return output
 end
 
---- Enters guest mode for an exchange: the entry's echo, then quiet.
+--- Enters guest mode for an exchange: the entry's echo, then quiet, and for a line
+--- the line end that goes out first, which is taken off what was written.
 local function enter(h, bytes, opts)
   local result = h.send(bytes, opts)
   h.session:feed(ENTRY .. "\r\n")
   Local.advance(300)
+  if bytes:sub(-1) == "\r" then
+    T.eq("a line end goes out first", table.remove(h.writes), "\r")
+    Local.advance(250)
+  end
   return result
 end
 
@@ -114,7 +121,11 @@ do
   Local.advance(299)
   T.eq("its echo is not enough", h.wrote(), {})
   Local.advance(1)
-  T.eq("300 ms of quiet behind it is guest mode, and the bytes go out as they are", h.wrote(), { "ka 01 ff\r" })
+  T.eq("300 ms of quiet behind it is guest mode, and a line end goes out", h.wrote(), { "\r" })
+  Local.advance(249)
+  T.eq("which the device gets 250 ms to answer", h.wrote(), {})
+  Local.advance(1)
+  T.eq("then the bytes, as they are", h.wrote(), { "ka 01 ff\r" })
   T.eq("and the exchange is done", result.ok, true)
   T.falsy("the session takes no commands meanwhile", h.session:isReady())
   h.session:feed("a 01 OK")
@@ -138,6 +149,65 @@ do
   end)
   h.session:feed("TOV GET GPIO 1 LEVEL\r\n[SUCCESS]Get GPIO 01 real input level 1.\r\n\r\n" .. PROMPT)
   T.eq("commands go on", reply[1], "[SUCCESS]Get GPIO 01 real input level 1.")
+end
+
+T.section("The line the last EXITGUEST left unfinished")
+do
+  --- What goes out in a stay for some bytes.
+  local function sent(bytes)
+    local h = ready()
+    h.send(bytes)
+    h.session:feed(ENTRY .. "\r\n")
+    Local.advance(550)
+    return { unpack(h.wrote(), 2) }
+  end
+  T.eq("is ended as the bytes end theirs: LF", sent("PWR?\n"), { "\n", "PWR?\n" })
+  T.eq("CR LF", sent("PWR?\r\n"), { "\r\n", "PWR?\r\n" })
+  T.eq("or left alone where they end none", sent("\170\017\001\018"), { "\170\017\001\018" })
+
+  --- Waiting for what the device says to the line end.
+  local function ending()
+    local h = ready()
+    local result = h.send("PWR?\r")
+    h.session:feed(ENTRY .. "\r\n")
+    Local.advance(300)
+    h.wrote()
+    return h, result
+  end
+
+  local h, result = ending()
+  h.session:feed("ERR\r")
+  local second = h.send("VOL?\r")
+  h.session:request("TOV GET STATUS")
+  Local.advance(249)
+  T.eq("nothing goes out while the device may object, whatever waits", h.wrote(), {})
+  T.eq("and nothing is done", { result.ok, second.ok }, {})
+  Local.advance(1)
+  T.eq("then both sends do", h.wrote(), { "PWR?\r", "VOL?\r" })
+  T.eq("and are done", { result.ok, second.ok }, { true, true })
+  T.eq("what it said to the line end is not delivered", h.received, {})
+  h.session:feed("PWR=ON\r")
+  T.eq("its answer is", h.received, { "PWR=ON\r" })
+
+  h, result = ending()
+  h.session:feed(EXITED)
+  T.eq("another client's EXITGUEST ends the stay", h.wrote(), { "\r" })
+  T.eq("and the bytes may go another way", result.err, {
+    refused = true,
+    message = "The controller did not enter guest mode",
+  })
+  Local.advance(250)
+  T.eq("they are not written", h.wrote(), {})
+
+  h, result = ending()
+  h.session:close("Connection closed by the controller")
+  T.eq("a connection lost meanwhile fails them", result.err, "Connection closed by the controller")
+  Local.advance(1000)
+  T.eq("and leaves no timer behind", h.wrote(), {})
+
+  h = ending()
+  h.session:releaseGuest()
+  T.eq("a stop leaves guest mode", h.wrote(), { "EXITGUEST" })
 end
 
 T.section("A refused entry")
@@ -182,8 +252,12 @@ do
   local first = h.send("A\r")
   local second = h.send("B\r")
   h.session:feed(ENTRY .. "\r\n")
-  Local.advance(300)
-  T.eq("those queued while entering go out with the first", h.wrote(), { ENTRY .. "\r", "A\r", "B\r" })
+  Local.advance(550)
+  T.eq(
+    "those queued while entering go out with the first, behind one line end",
+    h.wrote(),
+    { ENTRY .. "\r", "\r", "A\r", "B\r" }
+  )
   T.eq("both done", { first.ok, second.ok }, { true, true })
   Local.advance(500)
   h.send("C\r")
@@ -196,8 +270,8 @@ do
   leave(h)
   T.eq("one sent while leaving waits, and enters again", h.wrote(), { "\r", ENTRY .. "\r" })
   h.session:feed(ENTRY .. "\r\n")
-  Local.advance(300)
-  T.eq("its bytes go out then", { fourth.ok, h.wrote() }, { true, { "D\r" } })
+  Local.advance(550)
+  T.eq("its bytes go out then", { fourth.ok, h.wrote() }, { true, { "\r", "D\r" } })
 end
 
 T.section("Other work ends the stay once the device has answered")
@@ -226,8 +300,8 @@ do
   T.eq("and is answered", route[1], "[SUCCESS]Set decoder 003 video from encoder 002.")
   T.eq("then the queued send enters again", h.wrote(), { ENTRY .. "\r" })
   h.session:feed(ENTRY .. "\r\n")
-  Local.advance(300)
-  T.eq("and goes out", { other.ok, h.wrote() }, { true, { "VOL?\r" } })
+  Local.advance(550)
+  T.eq("and goes out", { other.ok, h.wrote() }, { true, { "\r", "VOL?\r" } })
 end
 
 T.section("The answer that ends a stay early is to the last write")

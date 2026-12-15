@@ -796,6 +796,7 @@ end
 --- @param data string One write's bytes.
 --- @return string forwarded The bytes that go out of the port.
 --- @return string|nil rest What followed the token, or nil when guest mode goes on.
+--- @return string|nil token The token, or the end of it, which goes out of the port as well.
 function Emulator:_scanGuest(guest, conn, data)
   local match = self.exitMatch
   if match == "anywhere" then
@@ -804,12 +805,13 @@ function Emulator:_scanGuest(guest, conn, data)
     local start, finish = seen:find("EXITGUEST", 1, true)
     if start then
       conn.guestTail = nil
-      return data:sub(1, math.max(0, start - 1 - #tail)), data:sub(finish - #tail + 1)
+      local from, to = math.max(1, start - #tail), finish - #tail
+      return data:sub(1, from - 1), data:sub(to + 1), data:sub(from, to)
     end
     conn.guestTail = seen:sub(-8)
   elseif match == "write" then
     if data:sub(1, 9) == "EXITGUEST" then
-      return "", data:sub(10)
+      return "", data:sub(10), data:sub(1, 9)
     end
   elseif match == "line" then
     -- Line buffered: a line goes out of the port when its CR arrives.
@@ -823,7 +825,7 @@ function Emulator:_scanGuest(guest, conn, data)
       guest.line = rest
       if line == "EXITGUEST" then
         guest.line = nil
-        return table.concat(forwarded), rest
+        return table.concat(forwarded), rest, line
       end
       forwarded[#forwarded + 1] = line .. "\r"
     end
@@ -957,7 +959,7 @@ function Emulator:receive(data)
       if self.unresponsive then
         return
       end
-      local forwarded, rest = self:_scanGuest(guest, conn, data)
+      local forwarded, rest, token = self:_scanGuest(guest, conn, data)
       if forwarded ~= "" then
         table.insert(self.serialSends, { kind = guest.kind, id = guest.id, data = forwarded, guest = true })
         self:_toDevice(guest.kind, guest.id, forwarded)
@@ -970,6 +972,7 @@ function Emulator:receive(data)
         return
       end
       owner.guest = nil
+      self:_toDevice(guest.kind, guest.id, token)
       if self.exitInGuest == "close" then
         self:_hangUp(conn)
         return

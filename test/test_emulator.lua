@@ -1545,6 +1545,32 @@ do
   b.send("EXITGUEST")
   b.close()
 
+  local read = {}
+  b = bench({
+    decoders = {
+      [1] = {
+        device = function(bytes)
+          read[#read + 1] = bytes
+        end,
+      },
+    },
+  })
+  b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1")
+  Local.advance(1100)
+  for _ = 1, 2 do
+    b.ask("TOV SET DEC 001 GUEST")
+    b.send("PWR?\r")
+    b.send("EXIT")
+    b.send("GUEST")
+    b.ask("\r")
+  end
+  T.eq(
+    "the device reads EXITGUEST too, in front of the next turn's bytes",
+    table.concat(read),
+    "PWR?\rEXITGUESTPWR?\rEXITGUEST"
+  )
+  b.close()
+
   b = bench({ guestScope = "session", decoders = { [1] = { device = "echo" } } })
   other = b.connect()
   b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1")

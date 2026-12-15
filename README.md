@@ -180,7 +180,14 @@ and decoders are plugged into needs two settings for it:
   out of every port of the switch. That can overload the X4UH-CB's video LAN
   port (`01_POE`), and endpoints then go offline and come back over and over.
 
-Both are the switch's settings, not the driver's.
+If both of the X4UH-CB's network ports (`01_POE` and `02_CTRL`) are plugged into
+the same switch, turn BPDU guard and loop protection off on those two switch
+ports, whatever VLANs they are on. The X4UH-CB can make a network loop while it
+starts, and a switch that guards against loops then shuts one of the ports down.
+After a power cut every encoder and decoder stays offline until that port is
+turned on again in the switch.
+
+These are the switch's settings, not the driver's.
 
 ## Connecting to the Controller
 
@@ -196,8 +203,11 @@ Both are the switch's settings, not the driver's.
 
 **Over RS-232:**
 
-1. Wire a Control4 serial port to the X4UH-CB rear RS-232 port. The controller's
-   port runs at 57600 baud, 8 data bits, no parity, 1 stop bit.
+1. Wire a Control4 serial port to the X4UH-CB rear RS-232 port: the Control4
+   port's transmit to `RX`, its receive to `TX`, and ground to `G`. On a CORE
+   1's 3.5 mm serial jack the tip transmits, the ring receives, and the sleeve
+   is ground. The controller's port runs at 57600 baud, 8 data bits, no parity,
+   1 stop bit.
 
 1. Set [`Control Method`](#control-method--network--serial-) to `Serial`.
 
@@ -220,7 +230,9 @@ the Lua output window.
 > including on its rear RS-232 port. A second client garbles the driver's
 > commands and replies, and while the driver is passing a serial command through
 > (see [IR and RS-232 Pass-Through](#ir-and-rs-232-pass-through)) the controller
-> executes nothing another client sends.
+> executes nothing another client sends. OREI's web interface makes its changes
+> on the same command line; the driver passes over what they print, so you can
+> use it while the driver is connected.
 
 If [`Driver Status`](#driver-status-read-only) says
 `The controller is not answering commands`, the driver is getting no reply to
@@ -319,9 +331,11 @@ uses that one and hides `Serial Pass-Through`, whatever it was set to:
 - On controller firmware 1.10.01, serial is always `Two-Way`. That firmware has
   no command for `Send Only`, and on a system with the controller and its
   endpoints all on 1.10.01, commands and replies both came through. The
-  controller also sends the end of each turn out of the port: the device reads
-  `EXITGUEST` in front of the first command of the next turn, and a device that
-  rejects a line it does not know may ignore that command.
+  controller also sends the end of each turn, the word `EXITGUEST`, out of the
+  port. The driver ends that line before a command that ends in a carriage
+  return or a line feed, and drops what the device says to it. A device whose
+  commands end in neither reads `EXITGUEST` in front of the first command of the
+  next turn.
 - On controller firmware 1.10.03, serial is always `Send Only`. No reply has
   been seen to come back in guest mode there, and source changes have stopped
   working while `Two-Way` was in use.
