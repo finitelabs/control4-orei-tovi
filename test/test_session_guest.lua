@@ -198,6 +198,10 @@ do
   })
   Local.advance(250)
   T.eq("they are not written", h.wrote(), {})
+  h.session:feed("\r\n" .. PROMPT)
+  Local.advance(400)
+  h.session:request("TOV GET STATUS")
+  T.eq("and commands go on", h.wrote(), { "TOV GET STATUS\r" })
 
   h, result = ending()
   h.session:close("Connection closed by the controller")
