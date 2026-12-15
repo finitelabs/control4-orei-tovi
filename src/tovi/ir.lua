@@ -8,7 +8,8 @@
 -- with tParams.data holding XML: a single <ircode> (pattern, altpattern,
 -- repeatcount, delayafter) or a <codes> macro of <ircode> and <delay> nodes. The
 -- pattern is Pronto hex, which is exactly the "hex words" the controller's
--- "IR SEND" takes, so codes pass through unconverted.
+-- "IR SEND" takes, so codes pass through unconverted, except that a code's repeats
+-- are joined into one longer code.
 --
 -- Jobs run one at a time in arrival order, so a multi-digit channel macro or a
 -- fast run of presses comes out in order. A held button re-sends on an interval,
@@ -190,12 +191,16 @@ end
 --- every press, whether or not that code has an alternate. A held button is one
 --- press, so the flag stays put while it repeats and flips when it is released.
 --- @param step IrStep The step.
---- @return string words The code.
+--- @return string words The code, holding its repeats where it can.
+--- @return integer times How many times to send it.
 function IrEmitter:_codeFor(step)
-  if self._useAlt and step.altPattern then
-    return step.altPattern
+  local words = self._useAlt and step.altPattern or step.pattern --[[@as string]]
+  local times = self._honorRepeat() and step.repeatCount or 1
+  local joined = Protocol.repeatPronto(words, times)
+  if joined then
+    return joined, 1
   end
-  return step.pattern
+  return words, times
 end
 
 --- @private
@@ -236,7 +241,7 @@ function IrEmitter:_next()
       delay(step.delayAfterMs):next(advance)
       return
     end
-    local times = self._honorRepeat() and step.repeatCount or 1
+    local words, times = self:_codeFor(step)
     if job.hold and sent >= 1 then
       -- Held: keep re-sending until STOP or the safety cap. The cap runs on the
       -- clock, because sends that time out take far longer than the gaps; a clock
@@ -256,7 +261,7 @@ function IrEmitter:_next()
           return finish()
         end
         sent = sent + 1
-        self._send(self:_codeFor(step)):next(advance, advance)
+        self._send(words):next(advance, advance)
       end)
       return
     end
@@ -267,7 +272,7 @@ function IrEmitter:_next()
       return
     end
     sent = sent + 1
-    self._send(self:_codeFor(step)):next(advance, function(err)
+    self._send(words):next(advance, function(err)
       log:warn("IR send on %s failed: %s", self._name, err)
       advance()
     end)

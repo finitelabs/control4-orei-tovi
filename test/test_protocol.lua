@@ -834,6 +834,38 @@ do
   T.contains("rejects oversized", tooLong, "at most")
 end
 
+T.section("IR codes that repeat")
+do
+  local FRAME = " 0030 0010 0010 0030 0030 0010 0010 0130"
+  T.eq(
+    "a repeating part is joined",
+    Protocol.repeatPronto("0000 006C 0000 0004" .. FRAME, 5),
+    "0000 006C 0000 0014" .. FRAME:rep(5)
+  )
+  T.eq(
+    "so is a code sent whole each time",
+    Protocol.repeatPronto("0000 006C 0004 0000" .. FRAME, 3),
+    "0000 006C 000C 0000" .. FRAME:rep(3)
+  )
+  T.eq(
+    "the part sent once per press stays single",
+    Protocol.repeatPronto("0000 006D 0002 0001 0157 00AC 0015 05EF 0157 0E4C", 3),
+    "0000 006D 0002 0003 0157 00AC 0015 05EF" .. (" 0157 0E4C"):rep(3)
+  )
+  T.eq("one copy is the code itself", Protocol.repeatPronto("0000 006C 0000 0004" .. FRAME, 1), "0000 006C 0000 0004" .. FRAME)
+
+  -- 34 pairs: five copies make 344 words, and six would make 412.
+  local long = Protocol.repeatPronto("0000 006D 0022 0000" .. (" 0015 0016"):rep(33) .. " 0015 05EF", 10)
+  T.eq("no more copies than fit", { long:sub(1, 19), #long }, { "0000 006D 00AA 0000", 344 * 5 - 1 })
+  T.eq("which is a code the controller takes", Protocol.normalizePronto(long), long)
+  local whole = "0000 006D 00C1 0000" .. (" 0015 0016"):rep(193)
+  T.eq("one that fills the line is sent once", Protocol.repeatPronto(whole, 3), whole)
+
+  T.eq("a predefined format holds no pairs", Protocol.repeatPronto("5000 0073 0000 0001 0005 000C", 3), nil)
+  T.eq("nor does a header that does not match", Protocol.repeatPronto("0000 006C 0000 0005" .. FRAME, 3), nil)
+  T.eq("or one that declares none", Protocol.repeatPronto("0000 006C 0000 0000", 3), nil)
+end
+
 T.section("Serial settings")
 do
   T.eq("typical", Protocol.parseSerialSettings("9600 8 none 1 none 232"), {

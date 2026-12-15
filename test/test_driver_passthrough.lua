@@ -71,12 +71,12 @@ local function logged(fn)
   return output
 end
 
-local POWER = "0000 006D 0000 0022 0157 00AC 0015 0016 0015 05EF"
-local VOL_UP = "0000 006D 0000 0022 0157 00AC 0015 0040 0015 05EF"
-local TOGGLE_A = "0000 0073 0000 000B 0040 0020 0020 0020 0020 0CA6"
+local POWER = "0000 006D 0000 0003 0157 00AC 0015 0016 0015 05EF"
+local VOL_UP = "0000 006D 0000 0003 0157 00AC 0015 0040 0015 05EF"
+local TOGGLE_A = "0000 0073 0000 0003 0040 0020 0020 0020 0020 0CA6"
 -- 34 burst pairs and 2 to repeat, as a TV's NEC code has.
 local LONG = "0000 006D 0022 0002 " .. string.rep("0016 0016 ", 35) .. "0016 0400"
-local TOGGLE_B = "0000 0073 0000 000B 0040 0020 0020 0040 0020 0CA6"
+local TOGGLE_B = "0000 0073 0000 0003 0040 0020 0020 0040 0020 0CA6"
 
 local function ircode(pattern, extra)
   extra = extra or {}
@@ -116,20 +116,34 @@ end
 
 T.section("IR repeat count")
 do
+  local POWER_PAIRS = " 0157 00AC 0015 0016 0015 05EF"
   emu.irSends = {}
   ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER, { repeatcount = "3" }) })
   Local.advance(500)
-  T.eq("sent three times", #irSentTo("DEC", 1), 3)
+  T.eq("the copies go out as one code", irSentTo("DEC", 1), { "0000 006D 0000 0009" .. POWER_PAIRS:rep(3) })
   emu.irSends = {}
   ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER, { repeatcount = "0" }) })
   Local.advance(500)
-  T.eq("repeat 0 still sends once", #irSentTo("DEC", 1), 1)
+  T.eq("repeat 0 still sends once", irSentTo("DEC", 1), { POWER })
   emu.irSends = {}
   Properties["Honor IR Repeat Count"] = "No"
   ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER, { repeatcount = "3" }) })
   Local.advance(500)
-  T.eq("repeat ignored when told to", #irSentTo("DEC", 1), 1)
+  T.eq("repeat ignored when told to", irSentTo("DEC", 1), { POWER })
   Properties["Honor IR Repeat Count"] = "Yes"
+  emu.irSends = {}
+  ReceivedFromProxy(decoderIr, "START", { data = ircode(POWER, { repeatcount = "2" }) })
+  Local.advance(400)
+  ReceivedFromProxy(decoderIr, "STOP", {})
+  Local.advance(400)
+  local held = irSentTo("DEC", 1)
+  T.check("a held button repeats", #held >= 2, #held .. " sends")
+  T.eq("with every copy each time", held[#held], "0000 006D 0000 0006" .. POWER_PAIRS:rep(2))
+  emu.irSends = {}
+  local RC5 = "5000 0073 0000 0001 0005 000C"
+  ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(RC5, { repeatcount = "3" }) })
+  Local.advance(500)
+  T.eq("a code in a predefined format is sent three times", irSentTo("DEC", 1), { RC5, RC5, RC5 })
 end
 
 T.section("IR macro order and delays")

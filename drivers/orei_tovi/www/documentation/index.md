@@ -343,11 +343,14 @@ Every encoder and decoder has an **IR** connection (its IR emitter port) and an
 
 The device driver's IR codes, including hold-to-repeat and alternate toggle
 codes, are sent out of the endpoint's emitter port. A held button repeats the
-code until it is released, for up to 15 seconds.
+code until it is released, for up to 15 seconds. A code of more than 390 Pronto
+words is too long for the controller, and is skipped with a warning in the Lua
+output.
 
 On firmware 1.10.01 the controller answers a short IR code at once, but takes
 three seconds over a code of more than 16 on/off pairs, which includes most TVs'
-codes, and runs no other command meanwhile. A held button on such a code repeats
+codes and most codes that repeat, and runs no other command meanwhile. The code
+itself leaves the emitter right away. A held button on such a code repeats
 about every three seconds, and a source change or another code asked meanwhile
 waits its turn.
 
@@ -574,7 +577,8 @@ the endpoint stays offline. `0` fires it once per outage.
 ##### Honor IR Repeat Count \[ **_Yes_** | No \]
 
 Sends each IR code as many times as the device driver's repeat count asks, up to
-10\. Set to `No` if codes register twice. Default is `Yes`.
+10 or as many as fit in one controller command. The copies go out back to back, as
+a remote sends them. Set to `No` if codes register twice. Default is `Yes`.
 
 ##### Serial Pass-Through \[ Two-Way | **_Send Only_** \]
 
