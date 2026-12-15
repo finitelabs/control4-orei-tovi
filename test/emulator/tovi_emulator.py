@@ -21,9 +21,13 @@ a line holds 1999 bytes, and what is typed past them is dropped unechoed; an
 endpoint told to REBOOT goes offline 12 s later and is back 44 s after the
 command; a decoder refuses a switch while it is offline, an offline endpoint
 refuses new serial settings, and a decoder video-wall mode unless it is assigned
-to a wall; a new output resolution shows in the status
-blocks a second after the reply; and an IR SEND line longer than 1984
-characters is refused half a second late.
+to a wall; an endpoint refuses guest mode for a second after GUEST ON or OFF,
+while it restarts its guest listener; a new output resolution shows in the status
+blocks a second after the reply; the source of an encoder that is sent EDID COPY
+drops its signal 5 s later, for 6 s, to read the new EDID; an IR SEND line longer
+than 1984 characters is refused half a second late; and words after a complete
+SWITCH, OUTPUT, MODE, LED ON or AUDIO INPUT are ignored. No other SET command was
+sent with extra words, and those are refused here.
 
 It has ONE command line however many Telnet clients connect. Every client sees
 all of its output, the echo of what another client types included. Input is kept
@@ -63,7 +67,9 @@ param. and writes usb in small letters; --no-cr-prompt prints no prompt for an
 empty line; --no-blank-line prints the prompt straight after a one-line reply;
 and --no-sendguest rejects SENDGUEST the way firmware older than 1.10.03 does.
 --firmware 1.10.01 prints that version where 1.10.03 is printed, rejects
-SENDGUEST, and words the refusal of GUEST before GUEST ON as 1.10.01 does.
+SENDGUEST, words the refusal of GUEST before GUEST ON as 1.10.01 does, and takes
+3 s over an IR code of more than 16 burst pairs unless --long-ir-delay says
+otherwise.
 
 A port can have a device on it that answers what leaves the port 20 ms later:
 --device-echo puts one on every port that sends back what it receives, as a
@@ -189,6 +195,13 @@ RESOLUTIONS = [
 AUDIO_WORDS = {"ANA": "analog", "HDMI": "hdmi"}
 # The seconds after REBOOT an endpoint goes offline, and comes back.
 REBOOT_OFFLINE, REBOOT_ONLINE = 12, 44
+# The seconds after EDID COPY the encoder's source drops its signal, and has it
+# back. One still had it at 3 s, had dropped it at 6 s, and had it again at 16 s.
+EDID_SIGNAL_OFF, EDID_SIGNAL_ON = 5, 11
+# How long after GUEST ON or OFF an endpoint's guest listener is down.
+GUEST_LISTENER_DOWN = 1
+# How long 1.10.01 takes over an IR code of more than 16 burst pairs.
+LONG_IR_DELAY = 3
 GPIO_LEVELS = {"LOW": 0, "HIGH": 1}
 
 
@@ -263,11 +276,15 @@ class Endpoint:
         self.audio = "HDMI"
         # An encoder's EDID: DF and a default's number, or CP and the decoder it was copied from.
         self.edid = "DF000"
+        # When that copy was made, for the signal its source then drops (time.monotonic()).
+        self.edid_copied_at = None
         self.guest_on = False
         self.guest_baud = 9
         self.guest_bits = "8n1"
         # True for a port set GUEST ON that guest mode still cannot be entered for.
         self.guest_port_down = False
+        # When its guest listener is back after new guest settings (time.monotonic()).
+        self.listener_back_at = 0
         # What is on its RS-232 port: None, "echo", or the bytes it answers with.
         self.device = None
         base = 10 if kind == "ENC" else 20
@@ -293,6 +310,13 @@ class Endpoint:
             self.fixed[field] = encoder
             self.routes[field] = encoder or self.route
 
+    def has_signal(self):
+        """Whether an encoder has a signal, which its source drops to read a copied EDID."""
+        if self.edid_copied_at is None:
+            return self.signal
+        since = time.monotonic() - self.edid_copied_at
+        return self.signal and not EDID_SIGNAL_OFF <= since < EDID_SIGNAL_ON
+
     def guest_column(self):
         return f"{on_off(self.guest_on):<4}/{self.guest_baud} /{self.guest_bits}"
 
@@ -313,7 +337,7 @@ class Controller:
         guest_per_session=False,
         banner="welcome",
         device_echo=False,
-        long_ir_delay=0,
+        long_ir_delay=None,
         network_return=10,
         firmware="1.10.03",
     ):
@@ -329,6 +353,8 @@ class Controller:
         self.sendguest = sendguest and not self.old_firmware
         self.guest_per_session = guest_per_session
         self.banner = banner
+        if long_ir_delay is None:
+            long_ir_delay = LONG_IR_DELAY if self.old_firmware else 0
         self.long_ir_delay = long_ir_delay
         # Whether the controller is on the network, and when it has found its
         # endpoints again after coming back (time.monotonic()).
@@ -554,7 +580,7 @@ class Controller:
             e = self.encoders[eid]
             rows.append(
                 f"{eid:03d}     {e.type:<16}{e.edid:<8}{pad_ip(e.ip):<17}"
-                f"{on_off(self.reaches(e)):<3}/{on_off(e.signal):<3}"
+                f"{on_off(self.reaches(e)):<3}/{on_off(e.has_signal()):<3}"
             )
         rows += [
             "",
@@ -587,7 +613,7 @@ class Controller:
         if kind == "ENC":
             rows = [
                 "ID    Type            Net    Sig   Ver      EDID   Aud   MCast   Name",
-                f"{eid:03d}   {e.type:<16}{on_off(self.reaches(e)):<7}{on_off(e.signal):<6}1.10.02  {e.edid:<7}"
+                f"{eid:03d}   {e.type:<16}{on_off(self.reaches(e)):<7}{on_off(e.has_signal()):<6}1.10.02  {e.edid:<7}"
                 f"{e.audio:<6}On      {e.name}",
                 "    >>Fix    Arc ",
                 "             000 ",
@@ -783,7 +809,7 @@ class Controller:
         # What a reply calls the endpoints it was for.
         target = f"all {noun}s" if eid == 0 else f"{noun} {eid:03d}"
         offline = [t for t in targets if not self.reaches(endpoints[t])]
-        m = match(r"^SWITCH (\d+) (\w+)$", args)
+        m = match(r"^SWITCH (\d+) (\w+)( |$)", args)
         if kind == "DEC" and m:
             encoder, signal = int(m.group(1)), m.group(2)
             if signal != "ALL" and signal not in SIGNALS:
@@ -812,21 +838,21 @@ class Controller:
                 return f"[SUCCESS]Set decoder {eid:03d} unlocking {SIGNAL_WORDS[signal]} signals."
             return f"[SUCCESS]Set decoder {eid:03d} {SIGNAL_WORDS[signal]} from encoder {encoder:03d}."
         # An offline decoder still takes OUTPUT ON.
-        m = match(r"^OUTPUT (ON|OFF)$", args)
+        m = match(r"^OUTPUT (ON|OFF)( |$)", args)
         if kind == "DEC" and m:
             for t in targets:
                 endpoints[t].output = m.group(1) == "ON"
             return f"[SUCCESS]Set decoder {eid:03d} output {m.group(1).lower()}."
-        m = match(r"^OUTPUT MUTE (ON|OFF)$", args)
+        m = match(r"^OUTPUT MUTE (ON|OFF)( |$)", args)
         if kind == "DEC" and m:
             for t in targets:
                 endpoints[t].mute = m.group(1) == "ON"
             return f"[SUCCESS]Set decoder {eid:03d} output mute {m.group(1).lower()}."
-        m = match(r"^OUTPUT OSD (ON|OFF)$", args)
+        m = match(r"^OUTPUT OSD (ON|OFF)( |$)", args)
         if kind == "DEC" and m:
             verb = "Show" if m.group(1) == "ON" else "Hide"
             return f"[SUCCESS]{verb} OSD on decoder {eid:03d}."
-        m = match(r"^MODE (MX|VW)$", args)
+        m = match(r"^MODE (MX|VW)( |$)", args)
         if kind == "DEC" and m:
             unassigned = [t for t in targets if endpoints[t].wall is None]
             if m.group(1) == "VW" and unassigned:
@@ -834,7 +860,7 @@ class Controller:
             for t in targets:
                 endpoints[t].mode = m.group(1)
             return f"[SUCCESS]Set decoder {eid:03d} to {'video wall' if m.group(1) == 'VW' else 'matrix'} mode."
-        m = match(r"^OUTPUT RESOLUTION (\d+)$", args)
+        m = match(r"^OUTPUT RESOLUTION (\d+)( |$)", args)
         if kind == "DEC" and m:
             code = int(m.group(1))
             if code >= len(RESOLUTIONS):
@@ -843,7 +869,7 @@ class Controller:
             for t in targets:
                 later(1, setattr, endpoints[t], "resolution", code)
             return f"[SUCCESS]Set decoder {eid:03d} resolution to {RESOLUTIONS[code]}."
-        m = match(r"^AUDIO INPUT (HDMI|ANA)$", args)
+        m = match(r"^AUDIO INPUT (HDMI|ANA)( |$)", args)
         if kind == "ENC" and m:
             for t in targets:
                 endpoints[t].audio = m.group(1)
@@ -857,7 +883,17 @@ class Controller:
                 return f"[ERROR]Decoder {source:03d} not connect."
             for t in targets:
                 endpoints[t].edid = f"CP{source:03d}"
+                endpoints[t].edid_copied_at = time.monotonic()
             return f"[SUCCESS]Copy decoder {source:03d} edid to encoder {eid:03d}."
+        m = match(r"^EDID DEFAULT (\d+)$", args)
+        # The other defaults were never set, so what names them is not known.
+        if kind == "ENC" and m and int(m.group(1)) == 0:
+            for t in targets:
+                endpoints[t].edid = "DF000"
+            return (
+                f"[SUCCESS]Set encoder {eid:03d} edid with default edid:"
+                " 1080P,Stereo Audio 2.0 SDR."
+            )
         m = match(r"^IR SEND( (.*))?$", args)
         if m:
             if length > IR_LINE_LIMIT:
@@ -907,6 +943,7 @@ class Controller:
                 endpoints[t].guest_on = m.group(1) == "ON"
                 endpoints[t].guest_baud = baud
                 endpoints[t].guest_bits = bits
+                endpoints[t].listener_back_at = time.monotonic() + GUEST_LISTENER_DOWN
             log(
                 f"GUEST CONFIG {kind} {eid:03d}: {m.group(1)} {BAUD_RATES[baud]} {bits}"
             )
@@ -921,7 +958,10 @@ class Controller:
                         f"[ERROR]Enable {noun} {t:03d} serial guest mode first by "
                         f'"SET {kind} [{kind.lower()}] {words} BR [br] BIT [bit]".'
                     )
-                if endpoints[t].guest_port_down:
+                if (
+                    endpoints[t].guest_port_down
+                    or time.monotonic() < endpoints[t].listener_back_at
+                ):
                     # Seen for a decoder; an encoder's is the same sentence about an encoder.
                     return f"[ERROR]Connect to {noun} {t:03d} guest port 6752 failed."
             if offline:
@@ -933,8 +973,9 @@ class Controller:
         if args == "REBOOT":
             self.reboot([endpoints[t] for t in targets])
             return f"[SUCCESS]Set {noun} {eid:03d} reboot and apply all the new config."
-        if args == "LED ON 90":
-            return f"[SUCCESS]Flash power LED on {target} and keep 90 seconds."
+        m = match(r"^LED ON (\d+)( |$)", args)
+        if m:
+            return f"[SUCCESS]Flash power LED on {target} and keep {int(m.group(1))} seconds."
         m = match(r"^RELAY (\d+) (OPEN|CLOSE)$", args)
         if m and int(m.group(1)) not in (1, 2):
             return "[ERROR]IO number error."
@@ -1205,10 +1246,9 @@ def parse_args(argv=None):
     parser.add_argument(
         "--long-ir-delay",
         type=float,
-        default=0,
         metavar="SECONDS",
         help="answer an IR code of more than 16 burst pairs this late and take in"
-        " nothing meanwhile, from any client, as firmware 1.10.01 did for 3 s",
+        " nothing meanwhile, from any client (3 with --firmware 1.10.01, and 0 without)",
     )
     parser.add_argument(
         "--network-return",
@@ -1223,7 +1263,8 @@ def parse_args(argv=None):
         choices=FIRMWARES,
         default=FIRMWARES[0],
         help="the controller firmware to print and, for 1.10.01, to answer as:"
-        " SENDGUEST rejected, and GUEST before GUEST ON refused in its words",
+        " SENDGUEST rejected, GUEST before GUEST ON refused in its words, and 3 s"
+        " for an IR code of more than 16 burst pairs",
     )
     return parser.parse_args(argv)
 

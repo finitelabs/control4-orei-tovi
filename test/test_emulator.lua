@@ -738,6 +738,10 @@ do
     { "TOV APPLY WALL 10 PRESET 01", "[ERROR]Video wall index range: 1~9." },
     { "TOV SET ENC 001 EDID COPY 001", "[SUCCESS]Copy decoder 001 edid to encoder 001." },
     { "TOV SET ENC 002 EDID COPY 002", "[ERROR]Decoder 002 not connect." },
+    {
+      "TOV SET ENC 001 EDID DEFAULT 00",
+      "[SUCCESS]Set encoder 001 edid with default edid: 1080P,Stereo Audio 2.0 SDR.",
+    },
     { "TOV SET DEC 001 OUTPUT RESOLUTION 00", "[SUCCESS]Set decoder 001 resolution to Bypass." },
     { "TOV SET DEC 001 OUTPUT RESOLUTION 01", "[SUCCESS]Set decoder 001 resolution to 1080p@50Hz." },
     { "TOV SET DEC 001 OUTPUT RESOLUTION 1", "[SUCCESS]Set decoder 001 resolution to 1080p@50Hz." },
@@ -751,6 +755,7 @@ do
     { "TOV SET DEC 002 LED ON 90", "[SUCCESS]Flash power LED on decoder 002 and keep 90 seconds." },
     { "TOV SET ENC 000 LED ON 90", "[SUCCESS]Flash power LED on all encoders and keep 90 seconds." },
     { "TOV SET DEC 000 LED ON 90", "[SUCCESS]Flash power LED on all decoders and keep 90 seconds." },
+    { "TOV SET DEC 001 LED ON 1", "[SUCCESS]Flash power LED on decoder 001 and keep 1 seconds." },
     { "TOV SET DEC 002 IR SEND", "[SUCCESS]Send IR data to decoder 002 done." },
     { "TOV SET ENC 002 IR SEND", "[SUCCESS]Send IR data to encoder 002 done." },
     { "TOV SET DEC 000 IR SEND", "[SUCCESS]Send IR data to all decoders done." },
@@ -789,6 +794,79 @@ do
   for _, command in ipairs({ "TOV GET WALL 00 STATUS", "TOV GET WALL 0 STATUS" }) do
     T.eq(command, b.ask(command), block(command, b.emu:wallBlock()))
   end
+  b.close()
+end
+
+T.section("Words after a complete command are ignored")
+do
+  local b = bench({ decoders = { [1] = { wall = 1 }, [2] = {} } })
+  for _, case in ipairs({
+    { "TOV SET DEC 001 SWITCH 002 VIDEO XX", "[SUCCESS]Set decoder 001 video from encoder 002." },
+    { "TOV SET DEC 001 OUTPUT OFF XX", "[SUCCESS]Set decoder 001 output off." },
+    { "TOV SET DEC 001 OUTPUT MUTE ON ALL", "[SUCCESS]Set decoder 001 output mute on." },
+    { "TOV SET DEC 001 OUTPUT OSD OFF XX", "[SUCCESS]Hide OSD on decoder 001." },
+    { "TOV SET DEC 001 OUTPUT RESOLUTION 01 XX", "[SUCCESS]Set decoder 001 resolution to 1080p@50Hz." },
+    { "TOV SET DEC 001 MODE VW XX", "[SUCCESS]Set decoder 001 to video wall mode." },
+    { "TOV SET DEC 001 LED ON 1 XX", "[SUCCESS]Flash power LED on decoder 001 and keep 1 seconds." },
+    { "TOV SET ENC 002 AUDIO INPUT ANA XX", "[SUCCESS]Set encoder 002 audio select analog." },
+    -- But a word in the place of one it wants is not.
+    { "TOV SET DEC 002 OUTPUT MUTE", "[ERROR]DEC" .. UNKNOWN },
+    { "TOV SET DEC 002 OUTPUT AUDIO MUTE ON", "[ERROR]DEC" .. UNKNOWN },
+    { "TOV SET DEC 002 AUDIO MUTE ON", "[ERROR]DEC" .. UNKNOWN },
+    { "TOV SET DEC 002 OUTPUT ONE", "[ERROR]DEC" .. UNKNOWN },
+  }) do
+    T.eq(case[1], b.ask(case[1]), line(case[1], case[2]))
+  end
+  Local.advance(1000)
+  local one, two = b.emu.decoders[1], b.emu.decoders[2]
+  T.eq("and each does what it says", {
+    one.routes.video,
+    one.output,
+    one.mute,
+    one.resolution,
+    one.mode,
+    b.emu.encoders[2].audioInput,
+  }, { 2, false, true, 1, "VW", "ANA" })
+  T.eq("where a refused one does nothing", { two.output, two.mute }, { true, false })
+  b.close()
+end
+
+T.section("A source drops its signal to read a copied EDID")
+do
+  local b = bench({ encoders = { [1] = {}, [2] = {}, [3] = { signal = false } } })
+  local function signals()
+    local status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
+    return { status.encoders[1].signal, status.encoders[2].signal, status.encoders[3].signal }
+  end
+  local SIGNAL = Fixtures.EDID_SIGNAL_MS
+  b.ask("TOV SET ENC 001 EDID COPY 001")
+  b.ask("TOV SET ENC 003 EDID COPY 001")
+  T.eq("not at once", signals(), { true, true, false })
+  Local.advance(SIGNAL.off)
+  T.eq("but some seconds later, for that encoder alone", signals(), { false, true, false })
+  T.eq(
+    "in its detail block too",
+    Protocol.parseEndpointStatus("ENC", b.lines("TOV GET ENC 001 STATUS"))[1].signal,
+    false
+  )
+  Local.advance(SIGNAL.on - SIGNAL.off)
+  T.eq("until it has read it, and only where there is a source", signals(), { true, true, false })
+  b.ask("TOV SET ENC 001 EDID DEFAULT 00")
+  T.eq("the default EDID shows at once", b.emu.encoders[1].edid, "DF000")
+  b.close()
+
+  b = bench({ edidSignalMs = { off = 100, on = 300 } })
+  b.ask("TOV SET ENC 001 EDID COPY 001")
+  Local.advance(100)
+  T.contains("as soon as a test says", b.ask("TOV GET STATUS"), "  On /Off\r\n")
+  Local.advance(200)
+  T.excludes("and for as long", b.ask("TOV GET STATUS"), "  On /Off\r\n")
+  b.close()
+
+  b = bench({ edidSignalMs = false })
+  b.ask("TOV SET ENC 001 EDID COPY 001")
+  Local.advance(SIGNAL.off)
+  T.excludes("or not at all", b.ask("TOV GET STATUS"), "  On /Off\r\n")
   b.close()
 end
 
@@ -1514,7 +1592,7 @@ do
 
   -- Firmware 1.10.01 answered an IR code of 17 burst pairs or more 3 s late, and
   -- one of 16 or fewer at once.
-  b = bench({ longIrDelayMs = 3000 })
+  b = bench({ firmware = "1.10.01(L)" })
   local pairs16 = "TOV SET DEC 001 IR SEND 0000 006D 0000 0010" .. string.rep(" 0016 0016", 16)
   local pairs17 = "TOV SET DEC 001 IR SEND 0000 006D 0000 0011" .. string.rep(" 0016 0016", 17)
   T.eq(
@@ -1527,6 +1605,20 @@ do
   T.eq("not for close to 3 s", b.client.received, pairs17 .. "\r\n")
   Local.advance(200)
   T.eq("and then are", b.client.received, line(pairs17, "[SUCCESS]Send IR data to decoder 001 done."))
+  b.close()
+
+  b = bench()
+  T.eq(
+    "on firmware 1.10.03, where no long code was timed, they are answered at once",
+    b.ask(pairs17),
+    line(pairs17, "[SUCCESS]Send IR data to decoder 001 done.")
+  )
+  b.close()
+
+  b = bench({ longIrDelayMs = 500 })
+  T.eq("or as late as a test says", b.ask(pairs17), pairs17 .. "\r\n")
+  Local.advance(500)
+  T.contains("and no later", b.client.received, "[SUCCESS]")
   b.close()
 
   b = bench({ answerDelayMs = 200 })
