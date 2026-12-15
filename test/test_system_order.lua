@@ -62,7 +62,8 @@ do
   system:reset()
   system:applyStatus(status(12, true), now)
   system:applyStatus(status(12, false), now + 10)
-  local changes = system:applyStatus(status(12, false), now + 20)
+  -- All at once is not believed for 15 s.
+  local changes = system:applyStatus(status(12, false), now + 30)
   local got = offline(changes)
   T.eq("all twenty-four go offline", #got, 24)
   T.eq("Decoder 2 before Decoder 10", { got[14], got[22] }, { "DEC 2", "DEC 10" })

@@ -10,6 +10,11 @@
 --    table) on OFFLINE_POLLS consecutive polls before it is reported offline, so
 --    one dropped reply never fires an "Offline" event. A reading taken between
 --    polls is not one of them. Online is immediate.
+--  * Every endpoint that was online going offline in one reading is the controller's
+--    own network going away, or coming back: it lists them all offline until it has
+--    found them again. None is reported offline until ALL_DROPPED_HOLD_S has passed.
+--  * An offline endpoint's row says it has no signal and no display, whatever is
+--    plugged in, so those are read only while it is online.
 --  * The first sighting of an endpoint seeds its state silently. Health survives
 --    driver reloads in persistent storage, so a reload neither announces devices
 --    that never went anywhere nor restarts an offline timer.
@@ -29,6 +34,10 @@ require("lib.utils")
 
 --- Consecutive offline readings before an endpoint is reported offline.
 local OFFLINE_POLLS = 2
+
+--- How long after every endpoint dropped at once none is reported offline, in seconds.
+--- Firmware 1.10.01 had found its endpoints 15 s after its network was back.
+local ALL_DROPPED_HOLD_S = 15
 
 --- Persist key for endpoint health and identity.
 local ENDPOINTS_PERSIST_KEY = "Endpoints"
@@ -82,6 +91,8 @@ local PERSISTED_FIELDS = {
 --- @class System
 --- @field _endpoints table<string, Endpoint> Endpoints by key ("ENC:2").
 --- @field _saved table<string, table> The persisted fields as last written or restored.
+--- @field _allDropped boolean Whether the last reading had every online endpoint offline.
+--- @field _droppedSince integer|nil os.time() of the first of the last such readings in a row.
 --- @field firmware string|nil Controller firmware.
 --- @field hostname string|nil Controller host name.
 local System = {}
@@ -114,6 +125,7 @@ end
 function System:new()
   local instance = setmetatable({}, self)
   instance._endpoints = {}
+  instance._allDropped = false
   for key, saved in pairs(persist:get(ENDPOINTS_PERSIST_KEY, {}) or {}) do
     if type(saved) == "table" and saved.kind and tonumber(saved.id) then
       local endpoint = TableDeepCopy(saved)
@@ -293,7 +305,8 @@ function System:_reach(endpoint, reachable, now, changes, extra)
   if endpoint.online then
     -- The outage started at the first missed poll, not the confirming one.
     endpoint.missedSince = endpoint.missedSince or now
-    if endpoint.misses >= OFFLINE_POLLS then
+    local held = self._droppedSince and now - self._droppedSince <= ALL_DROPPED_HOLD_S
+    if endpoint.misses >= OFFLINE_POLLS and not held then
       endpoint.online = false
       endpoint.offlineSince = endpoint.missedSince
       endpoint.missedSince = nil
@@ -302,6 +315,29 @@ function System:_reach(endpoint, reachable, now, changes, extra)
   elseif not endpoint.offlineSince then
     endpoint.offlineSince = now
   end
+end
+
+--- Notes whether every endpoint that was online drops in one reading.
+--- @private
+--- @param status SystemStatus The reading.
+--- @param now integer Current os.time().
+function System:_noteAllDropped(status, now)
+  local dropped = false
+  for _, endpoint in pairs(self._endpoints) do
+    if endpoint.online then
+      local rows = endpoint.kind == Protocol.Kind.ENCODER and status.encoders or status.decoders
+      local row = rows[endpoint.id]
+      if row and row.online ~= false then
+        self._allDropped = false
+        return
+      end
+      dropped = true
+    end
+  end
+  if dropped and not self._allDropped then
+    self._droppedSince = now
+  end
+  self._allDropped = dropped
 end
 
 --- Applies a TOV GET STATUS block.
@@ -314,6 +350,7 @@ function System:applyStatus(status, now, extra)
   local changes = {}
   self.firmware = status.firmware or self.firmware
   self.hostname = status.hostname or self.hostname
+  self:_noteAllDropped(status, now)
   local seen = {}
   local kinds = {
     { kind = Protocol.Kind.ENCODER, rows = status.encoders },
@@ -348,14 +385,19 @@ function System:applyStatus(status, now, extra)
       if not seeding then
         self:_reach(endpoint, row.online ~= false, now, changes, extra)
       end
-      -- A restored endpoint's signal and display were not saved, so their first
-      -- reading after a reload is not a transition.
+      -- What a restored endpoint read before the reload was not saved, so its first
+      -- reading is not a transition. Nor is the first of its signal or its display.
       local quiet = seeding or endpoint.fresh == true
       endpoint.fresh = nil
+      local reached = row.online ~= false
       if group.kind == Protocol.Kind.ENCODER then
-        track(changes, endpoint, "signal", row.signal, "signal", quiet)
+        if reached then
+          track(changes, endpoint, "signal", row.signal, "signal", endpoint.signal == nil)
+        end
       else
-        track(changes, endpoint, "hdmi", row.hdmi, "display", quiet)
+        if reached then
+          track(changes, endpoint, "hdmi", row.hdmi, "display", endpoint.hdmi == nil)
+        end
         -- Not the video source: a signal pinned on its own does not follow it. A change calls for the
         -- decoder's detail, whose >>Sel row has the sources in effect.
         track(changes, endpoint, "route", row.source, "route", quiet)
@@ -480,6 +522,7 @@ end
 --- make an outage when they are consecutive polls of one connection; across a
 --- gap in polling they would backdate it by the length of the gap.
 function System:restartDebounce()
+  self._allDropped = false
   for _, endpoint in pairs(self._endpoints) do
     endpoint.misses = 0
     endpoint.missedSince = nil

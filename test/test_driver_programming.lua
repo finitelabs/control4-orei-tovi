@@ -749,6 +749,27 @@ do
     T.eq("and every endpoint is online", Variables["Offline Endpoints"], "0")
   end
 
+  T.section("An outage too short to lose the connection")
+  do
+    for second = 18, 32 do
+      Local.advance(1000)
+      Fixtures.clearFires()
+      emu:cutNetwork()
+      Local.advance(second * 1000)
+      emu:restoreNetwork(14000)
+      Local.advance(5 * POLL_MS)
+      T.eq(string.format("back after %d s: no event", second), Fixtures.fires, {})
+    end
+    emu:cutNetwork()
+    Local.advance(20 * 1000)
+    emu:setOnline("DEC", 2, false)
+    emu:restoreNetwork(9700)
+    Local.advance(5 * POLL_MS)
+    T.eq("one that is gone after it is reported", endpointFires(), { "Endpoint Offline: Decoder 2" })
+    emu:setOnline("DEC", 2, true)
+    Local.advance(2 * POLL_MS)
+  end
+
   T.section("The controller's network returns, and an endpoint does not")
   do
     Fixtures.clearFires()

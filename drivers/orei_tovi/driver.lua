@@ -1147,6 +1147,7 @@ local function poll(timed)
       end
     end, function(err)
       pollInFlight, pollDue = false, false
+      system:restartDebounce()
       log:warn("Status poll failed: %s", err)
     end)
 end
@@ -2289,13 +2290,16 @@ function EC.Print_Endpoint_Report(_tParams)
     for _, endpoint in ipairs(system:list(kind)) do
       local state = endpoint.online and "online"
         or string.format("OFFLINE %d min", System.offlineMinutes(endpoint, now))
+      local function seen(value)
+        return endpoint.online and (value and "yes" or "no") or "?"
+      end
       local extra
       if kind == ENC then
-        extra = "signal " .. (endpoint.signal and "yes" or "no")
+        extra = "signal " .. seen(endpoint.signal)
       else
         extra = string.format(
           "display %s, video from %s, audio from %s, mode %s",
-          endpoint.hdmi and "yes" or "no",
+          seen(endpoint.hdmi),
           tostring(endpoint.source or "?"),
           tostring(endpoint.audioSource or "?"),
           tostring(endpoint.mode or "?")

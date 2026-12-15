@@ -1037,7 +1037,8 @@ do
   T.eq("online before", online(), { true, true, false })
   b.emu:networkReturned()
   T.eq("every one is offline once it is back", online(), { false, false, false })
-  T.contains("with the signal it had", b.ask("TOV GET STATUS"), "  Off/On \r\n")
+  T.contains("and with no signal, whatever is plugged in", b.ask("TOV GET STATUS"), "  Off/Off\r\n")
+  T.contains("nor a display", b.ask("TOV GET STATUS"), "  Off/Off   00   MX\r\n")
   T.eq(
     "in its detail block too",
     Protocol.parseEndpointStatus("DEC", b.lines("TOV GET DEC 001 STATUS"))[1].online,
@@ -1063,7 +1064,7 @@ do
   b = bench()
   b.emu:networkReturned()
   Local.advance(Fixtures.NETWORK_RETURN_MS - 1000)
-  T.contains("by default as long as on firmware 1.10.01", b.ask("TOV GET STATUS"), "  Off/On \r\n")
+  T.contains("by default as long as on firmware 1.10.01", b.ask("TOV GET STATUS"), "  Off/Off\r\n")
   Local.advance(1000)
   T.contains("and no longer", b.ask("TOV GET STATUS"), "  On /On \r\n")
   b.close()

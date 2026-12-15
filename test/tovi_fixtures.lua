@@ -306,6 +306,8 @@ function Fixtures.emulator(opts)
   -- The clients in guest mode of their own, with `guestScope = "session"`.
   emu.guestClients = {}
   emu.unresponsive = false
+  -- What clients wrote while the network was cut, or nil when it is not.
+  emu.held = nil
   -- The one command line: its state, who hears its output, and the output that
   -- is still on its way. `port` is whoever feeds it without a connection.
   emu.console = {}
@@ -486,14 +488,14 @@ function Emulator:statusBlock()
       e.edid,
       padIp(e.ip),
       onOff(self:_reaches(e)),
-      onOff(self:_hasSignal(e))
+      onOff(self:_reaches(e) and self:_hasSignal(e))
     )
   end
   lines[#lines + 1] = ""
   lines[#lines + 1] = "DEC     Type            From    IP               NET/HDMI  Res  Mode"
   for _, id in ipairs(sortedIds(self.decoders)) do
     local d = self.decoders[id]
-    local pair = string.format("%-3s/%s", onOff(self:_reaches(d)), onOff(d.hdmi))
+    local pair = string.format("%-3s/%s", onOff(self:_reaches(d)), onOff(self:_reaches(d) and d.hdmi))
     lines[#lines + 1] = string.format(
       "%03d     %-16s%03d     %-17s%-10s%02d   %s",
       id,
@@ -564,7 +566,7 @@ function Emulator:_detailRows(kind, id, lines)
         id,
         e.type,
         onOff(self:_reaches(e)),
-        onOff(self:_hasSignal(e)),
+        onOff(self:_reaches(e) and self:_hasSignal(e)),
         e.version,
         e.edid,
         e.audioInput,
@@ -587,7 +589,7 @@ function Emulator:_detailRows(kind, id, lines)
         id,
         d.type,
         onOff(self:_reaches(d)),
-        onOff(d.hdmi),
+        onOff(self:_reaches(d) and d.hdmi),
         d.version,
         d.mode,
         d.resolution,
@@ -944,6 +946,10 @@ end
 --- @param data string One write's bytes.
 function Emulator:receive(data)
   local conn = self.writer or self.port
+  if self.held then
+    table.insert(self.held, { writer = self.writer, data = data })
+    return
+  end
   local owner = self:_guestOwner()
   while data ~= "" do
     local guest = owner.guest
@@ -1477,6 +1483,25 @@ end
 --- @param ms number|nil How long from now; `networkReturnMs` by default.
 function Emulator:networkReturned(ms)
   self.endpointsBackAt = Local.now() + (ms or self.networkReturnMs)
+end
+
+--- Cuts the controller's network with its connections left open. What its clients
+--- write from then on reaches it when the network returns, as TCP sends it again.
+function Emulator:cutNetwork()
+  self.held = {}
+end
+
+--- Ends cutNetwork().
+--- @param ms number|nil As for networkReturned().
+function Emulator:restoreNetwork(ms)
+  local held = self.held
+  self.held = nil
+  self:networkReturned(ms)
+  for _, write in ipairs(held) do
+    self.writer = write.writer
+    self:receive(write.data)
+  end
+  self.writer = nil
 end
 
 --- Whether the controller reaches an endpoint.
