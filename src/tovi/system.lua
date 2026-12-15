@@ -8,7 +8,8 @@
 --
 --  * Offline is debounced: an endpoint must read offline (or vanish from the
 --    table) on OFFLINE_POLLS consecutive polls before it is reported offline, so
---    one dropped reply never fires an "Offline" event. Online is immediate.
+--    one dropped reply never fires an "Offline" event. A reading taken between
+--    polls is not one of them. Online is immediate.
 --  * The first sighting of an endpoint seeds its state silently. Health survives
 --    driver reloads in persistent storage, so a reload neither announces devices
 --    that never went anywhere nor restarts an offline timer.
@@ -37,8 +38,8 @@ local ENDPOINTS_PERSIST_KEY = "Endpoints"
 --- @field id integer Endpoint id.
 --- @field present boolean Whether the last status listed the endpoint.
 --- @field online boolean Reported online state (debounced).
---- @field misses integer Consecutive offline readings.
---- @field missedSince integer|nil os.time() of the first of those readings, while still reported online.
+--- @field misses integer Consecutive polls that read it offline.
+--- @field missedSince integer|nil os.time() of the first offline reading, while still reported online.
 --- @field offlineSince integer|nil os.time() when the endpoint went offline.
 --- @field alerts integer Offline alerts fired during the current outage.
 --- @field lastAlert integer|nil os.time() of the last offline alert.
@@ -262,7 +263,8 @@ end
 --- @param reachable boolean Whether this poll read the endpoint as reachable.
 --- @param now integer Current os.time().
 --- @param changes SystemChange[] Change list to append to.
-function System:_reach(endpoint, reachable, now, changes)
+--- @param extra boolean|nil True for a reading between polls.
+function System:_reach(endpoint, reachable, now, changes, extra)
   if reachable then
     endpoint.misses = 0
     endpoint.missedSince = nil
@@ -275,7 +277,9 @@ function System:_reach(endpoint, reachable, now, changes)
     end
     return
   end
-  endpoint.misses = endpoint.misses + 1
+  if not extra then
+    endpoint.misses = endpoint.misses + 1
+  end
   if endpoint.online then
     -- The outage started at the first missed poll, not the confirming one.
     endpoint.missedSince = endpoint.missedSince or now
@@ -293,8 +297,10 @@ end
 --- Applies a TOV GET STATUS block.
 --- @param status SystemStatus The parsed status.
 --- @param now integer Current os.time().
+--- @param extra boolean|nil True for a reading between polls. It can start the clock on
+--- an outage, but does not count toward reporting one.
 --- @return SystemChange[] changes What changed, in a stable order.
-function System:applyStatus(status, now)
+function System:applyStatus(status, now, extra)
   local changes = {}
   self.firmware = status.firmware or self.firmware
   self.hostname = status.hostname or self.hostname
@@ -330,7 +336,7 @@ function System:applyStatus(status, now)
       endpoint.type = row.type or endpoint.type
       endpoint.ip = row.ip or endpoint.ip
       if not seeding then
-        self:_reach(endpoint, row.online ~= false, now, changes)
+        self:_reach(endpoint, row.online ~= false, now, changes, extra)
       end
       -- A restored endpoint's signal and display were not saved, so their first
       -- reading after a reload is not a transition.
@@ -357,7 +363,7 @@ function System:applyStatus(status, now)
   table.sort(missing, inStatusOrder)
   for _, endpoint in ipairs(missing) do
     endpoint.present = false
-    self:_reach(endpoint, false, now, changes)
+    self:_reach(endpoint, false, now, changes, extra)
   end
   return changes
 end

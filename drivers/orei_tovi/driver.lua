@@ -132,6 +132,8 @@ local irEmitters = {}
 local serialPorts = {}
 --- Whether a status poll is waiting for its reply.
 local pollInFlight = false
+--- Whether the poll timer has asked for a status since the last one was answered.
+local pollDue = false
 --- Whether the controller was connected at the last state change (edge detection).
 local wasConnected = false
 --#ifdef DRIVERCENTRAL
@@ -1094,22 +1096,30 @@ local function saveState()
   saveAnnouncements()
 end
 
---- Reads the system status and applies it.
-local function poll()
-  if not controller:isReady() or pollInFlight then
+--- Reads the system status and applies it. Only what the poll timer asks for counts
+--- toward an outage: a reading on a connect or by Refresh Status can fall right next
+--- to a timed one, and the two would pass for consecutive polls.
+--- @param timed boolean|nil True when the poll timer asks.
+local function poll(timed)
+  if not controller:isReady() then
+    return
+  end
+  pollDue = pollDue or timed == true
+  if pollInFlight then
     return
   end
   pollInFlight = true
   controller
     :request(Protocol.getStatus(), { priority = LOW, key = "StatusPoll", timeoutMs = STATUS_TIMEOUT_MS })
     :next(function(lines)
-      pollInFlight = false
+      local extra = not pollDue
+      pollInFlight, pollDue = false, false
       local status = Protocol.parseStatus(lines)
       if not status then
         log:warn("Unexpected reply to %s: %s", Protocol.getStatus(), lines)
         return
       end
-      handleChanges(system:applyStatus(status, os.time()))
+      handleChanges(system:applyStatus(status, os.time(), extra))
       updateSummary()
       checkHealth()
       saveState()
@@ -1121,18 +1131,25 @@ local function poll()
         sweepNextDetail()
       end
     end, function(err)
-      pollInFlight = false
+      pollInFlight, pollDue = false, false
       log:warn("Status poll failed: %s", err)
     end)
 end
 
---- (Re)starts the status poll timer at the configured interval.
+--- (Re)starts the status poll timer, a whole interval from now.
+local function restartPollTimer()
+  local intervalS = tointeger(Properties["Poll Interval (Seconds)"]) or 10
+  SetTimer("StatusPoll", math.max(MIN_POLL_INTERVAL_S, intervalS) * ONE_SECOND, function()
+    poll(true)
+  end, true)
+end
+
+--- (Re)starts the status poll and health check timers.
 local function restartPolling()
   if stopped() then
     return
   end
-  local intervalS = tointeger(Properties["Poll Interval (Seconds)"]) or 10
-  SetTimer("StatusPoll", math.max(MIN_POLL_INTERVAL_S, intervalS) * ONE_SECOND, poll, true)
+  restartPollTimer()
   SetTimer("HealthCheck", HEALTH_CHECK_INTERVAL_MS, function()
     checkHealth()
     saveState()
@@ -1518,6 +1535,9 @@ local function onControllerReady()
   reportedRoutes = {}
   system:restartDebounce()
   detailWanted, detailWantedKeys, detailFetching, detailsDue = {}, {}, false, true
+  -- A controller whose network was down lists every endpoint offline at first, for
+  -- about ten seconds: two whole polls from here are the time it has to find them.
+  restartPollTimer()
   poll()
   syncAllSerialBindings()
 end
