@@ -146,6 +146,28 @@ do
   T.eq("a code in a predefined format is sent three times", irSentTo("DEC", 1), { RC5, RC5, RC5 })
 end
 
+T.section("IR codes that cannot be sent")
+do
+  emu.irSends = {}
+  local tooLong = "0000 006D 0000 00FA" .. (" 0030 0010"):rep(250)
+  local output = logged(function()
+    ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(tooLong) })
+    ReceivedFromProxy(decoderIr, "PULSE", { data = "0000 006D 0000" })
+    ReceivedFromProxy(encoderIr, "PULSE", {})
+    Local.advance(500)
+    emu:setOnline("DEC", 1, false)
+    ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER) })
+    Local.advance(500)
+  end)
+  emu:setOnline("DEC", 1, true)
+  Local.advance(1000)
+  T.contains("too long", output, "Decoder 1 IR: cannot send IR code 'CODE': IR code has 504 words")
+  T.contains("not a code", output, "Decoder 1 IR: cannot send an IR code: IR code is too short")
+  T.contains("no code", output, "Encoder 1 IR: the bound device sent no IR code")
+  T.contains("offline", output, "IR send on Decoder 1 IR failed: Decoder 001 is offline")
+  T.eq("none goes out", { irSentTo("DEC", 1), irSentTo("ENC", 1) }, { {}, {} })
+end
+
 T.section("IR macro order and delays")
 do
   emu.irSends = {}

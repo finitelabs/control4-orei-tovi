@@ -852,7 +852,11 @@ do
     Protocol.repeatPronto("0000 006D 0002 0001 0157 00AC 0015 05EF 0157 0E4C", 3),
     "0000 006D 0002 0003 0157 00AC 0015 05EF" .. (" 0157 0E4C"):rep(3)
   )
-  T.eq("one copy is the code itself", Protocol.repeatPronto("0000 006C 0000 0004" .. FRAME, 1), "0000 006C 0000 0004" .. FRAME)
+  T.eq(
+    "one copy is the code itself",
+    Protocol.repeatPronto("0000 006C 0000 0004" .. FRAME, 1),
+    "0000 006C 0000 0004" .. FRAME
+  )
 
   -- 34 pairs: five copies make 344 words, and six would make 412.
   local long = Protocol.repeatPronto("0000 006D 0022 0000" .. (" 0015 0016"):rep(33) .. " 0015 05EF", 10)

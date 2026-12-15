@@ -82,23 +82,27 @@ end
 
 --- Parses the XML Director sends with an IR command.
 --- @param data string|nil The tParams.data payload.
+--- @param name string The emitter's name, for the warning when a code cannot be sent.
 --- @return IrStep[] steps The steps, empty when nothing usable was sent.
-function IrEmitter.parse(data)
+function IrEmitter.parse(data, name)
   local steps = {}
   if type(data) ~= "string" or data == "" then
+    log:warn("%s: the bound device sent no IR code", name)
     return steps
   end
   if not data:find("<", 1, true) then
     -- Not XML: accept a bare Pronto code (as a programming command sends it).
-    local words = Protocol.normalizePronto(data)
+    local words, err = Protocol.normalizePronto(data)
     if words then
       steps[1] = { pattern = words, repeatCount = 1, delayAfterMs = 0 }
+    else
+      log:warn("%s: cannot send an IR code: %s", name, err)
     end
     return steps
   end
   local ok, root = pcall(C4.ParseXml, C4, data)
   if not ok or type(root) ~= "table" then
-    log:warn("Unreadable IR payload: %s", data)
+    log:warn("%s: unreadable IR payload: %s", name, data)
     return steps
   end
   local function readCode(node)
@@ -108,7 +112,7 @@ function IrEmitter.parse(data)
     end
     local words, err = Protocol.normalizePronto(fields.pattern)
     if not words then
-      log:warn("Skipping IR code '%s': %s", fields.name or fields.id or "?", err)
+      log:warn("%s: cannot send IR code '%s': %s", name, fields.name or fields.id or "?", err)
       return nil
     end
     local alt = nil
@@ -156,7 +160,7 @@ function IrEmitter:handle(command, data)
     log:debug("Ignoring IR command %s on %s", command, self._name)
     return
   end
-  local steps = IrEmitter.parse(data)
+  local steps = IrEmitter.parse(data, self._name)
   if #steps == 0 then
     return
   end
