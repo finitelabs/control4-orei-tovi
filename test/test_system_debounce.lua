@@ -115,6 +115,12 @@ do
 
   system = newSystem()
   system:applyStatus(reading(false, false), now + 5)
+  system:applyStatus(reading(true, true), now + 15)
+  system:applyStatus(reading(true, false), now - 3600)
+  T.eq("nor does it outlast a clock that steps back", outages(system:applyStatus(reading(true, false), now - 3590)), 1)
+
+  system = newSystem()
+  system:applyStatus(reading(false, false), now + 5)
   system:restartDebounce()
   system:applyStatus(reading(false, false), now + 60)
   T.eq("as it does after a gap in the polls", outages(system:applyStatus(reading(false, false), now + 70)), 0)

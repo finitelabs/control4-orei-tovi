@@ -972,7 +972,7 @@ function Session:_settle(request, lines, err)
     if waited >= SLOW_MS or took >= SLOW_MS then
       log:debug(
         "Slow controller command '%s': %.1f s in the queue, %.1f s in flight",
-        request.command,
+        request.command:sub(1, 80),
         waited / ONE_SECOND,
         took / ONE_SECOND
       )
@@ -1064,7 +1064,7 @@ function Session:_onTimeout(request)
   -- Until a reply has opened with the echo of its own command, a command that
   -- draws no such reply shows that it was.
   self._echoes = self._echoProved
-  log:warn("Controller did not answer '%s' (%d in a row)", request.command, self._timeouts)
+  log:warn("Controller did not answer '%s' (%d in a row)", request.command:sub(1, 80), self._timeouts)
   local generation = self._generation
   self:_settle(request, nil, "Timed out waiting for the controller")
   if generation ~= self._generation then
