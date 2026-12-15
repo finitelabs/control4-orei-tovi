@@ -469,7 +469,7 @@
       </command>
       <command>
         <name>Decoder Mute</name>
-        <description>Set NAME PARAM1 mute PARAM2</description>
+        <description>Set NAME PARAM1 picture mute PARAM2</description>
         <params>
           <param>
             <name>Decoder</name>

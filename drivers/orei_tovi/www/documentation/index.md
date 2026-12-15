@@ -48,6 +48,7 @@ when it has been offline for five minutes.
   - [DriverCentral Cloud Setup](#drivercentral-cloud-setup)
   <!-- #endif -->
   - [Driver Installation](#driver-installation)
+  - [Preparing the Video Network](#preparing-the-video-network)
   - [Connecting to the Controller](#connecting-to-the-controller)
   - [Rooms and Sources](#rooms-and-sources)
   - [IR and RS-232 Pass-Through](#ir-and-rs-232-pass-through)
@@ -83,6 +84,9 @@ when it has been offline for five minutes.
 - Either network access from the Control4 controller to the X4UH-CB control LAN
   port (`02_CTRL`) with Telnet enabled, or a Control4 RS-232 port wired to the
   X4UH-CB rear RS-232 port
+- A network switch for the encoders and decoders with jumbo frames and IGMP
+  snooping turned on (see
+  [Preparing the Video Network](#preparing-the-video-network))
 
 # <span style="color:#D03B34">Features</span>
 
@@ -226,6 +230,20 @@ for setting it up.
    [Connecting to the Controller](#connecting-to-the-controller).
 
 <!-- #endif -->
+
+## Preparing the Video Network
+
+The encoders send video as multicast, in jumbo frames. The switch the encoders
+and decoders are plugged into needs two settings for it:
+
+- **Jumbo frames** on. Without them a display shows only the ToVi screen, even
+  though the driver and the controller report the route as made.
+- **IGMP snooping** on for the network (VLAN) the encoders and decoders are on,
+  with one IGMP querier on that network. Without it every encoder's video goes
+  out of every port of the switch. That can overload the X4UH-CB's video LAN
+  port (`01_POE`), and endpoints then go offline and come back over and over.
+
+Both are the switch's settings, not the driver's.
 
 ## Connecting to the Controller
 
@@ -792,8 +810,8 @@ Encoder and decoder parameters are lists of the discovered endpoints, shown as
 | Command                 | Parameters                              | Description                                                                                                                                                                                                          |
 | ----------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Route                   | Decoder, Encoder, Signal                | Routes an encoder to a decoder, or `No Source` to none. Signal is `Video and Audio`, `Video`, `Audio`, `All Signals` (every signal of the decoder), `USB`, `IR`, `RS-232`, or `CEC`.                                 |
-| Decoder Output          | Decoder, State (`On` / `Off`)           | Turns the decoder's HDMI output on or off.                                                                                                                                                                           |
-| Decoder Mute            | Decoder, State (`On` / `Off`)           | Turns the decoder's output mute on or off.                                                                                                                                                                           |
+| Decoder Output          | Decoder, State (`On` / `Off`)           | Turns the decoder's HDMI output on or off, picture and sound.                                                                                                                                                        |
+| Decoder Mute            | Decoder, State (`On` / `Off`)           | Blanks the decoder's picture (`On`) or shows it again (`Off`). The sound keeps playing; to stop only the sound, use Route with `No Source` and `Audio`.                                                              |
 | Decoder Resolution      | Decoder, Resolution                     | Sets the decoder's output resolution, or `Bypass` to pass the source through.                                                                                                                                        |
 | Decoder Mode            | Decoder, Mode (`Matrix` / `Video Wall`) | Switches the decoder between matrix and video-wall mode. Rooms do not switch a decoder in video-wall mode.                                                                                                           |
 | Decoder On Screen ID    | Decoder, State (`On` / `Off`)           | Shows or hides the decoder's on-screen ID.                                                                                                                                                                           |
@@ -806,7 +824,7 @@ Encoder and decoder parameters are lists of the discovered endpoints, shown as
 | Set Controller GPIO     | GPIO (`1` - `4`), Level                 | Sets one of the X4UH-CB's GPIO outputs low or high.                                                                                                                                                                  |
 | Identify Endpoint       | Endpoint                                | Flashes the endpoint's LED for 90 seconds.                                                                                                                                                                           |
 | Reboot Endpoint         | Endpoint                                | Reboots the endpoint.                                                                                                                                                                                                |
-| Copy EDID               | Encoder, Decoder                        | Copies the EDID of the display on the decoder to the encoder.                                                                                                                                                        |
+| Copy EDID               | Encoder, Decoder                        | Copies the EDID of the display on the decoder to the encoder. The encoder's source reads it again, so its signal can drop for a few seconds and fire Encoder Signal Changed.                                         |
 | Encoder Audio Input     | Encoder, Input (`HDMI` / `Analog`)      | Selects the encoder's audio input.                                                                                                                                                                                   |
 | Apply Video Wall Preset | Wall (`1` - `9`), Preset (`1` - `9`)    | Applies a video-wall preset configured in OREI's web interface.                                                                                                                                                      |
 | Save Routing Preset     | Preset (`1` - `99`)                     | Saves every decoder's current video and audio routes in the driver.                                                                                                                                                  |
