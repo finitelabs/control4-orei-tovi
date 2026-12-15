@@ -593,9 +593,10 @@ end
 --- port receives meanwhile to `deliver`. It is queued like a command. Once the
 --- controller has entered guest mode the bytes go out, behind a line end of their
 --- own if they end a line (_guestEndLine), and so do bytes for the same port that
---- are queued then, or sent while nothing else waits. The stay ends `waitMs` after the last write, or sooner once the device has answered and
---- gone quiet while other work waits. Then EXITGUEST, alone, ends guest mode, and
---- a bare CR and its prompt bring the command line back.
+--- are queued then, or sent while nothing else waits. The stay ends `waitMs` after
+--- the last write, or sooner once the device has answered and gone quiet while
+--- other work waits. Then EXITGUEST, alone, ends guest mode, and a bare CR and its
+--- prompt bring the command line back.
 --- @param kind EndpointKind The endpoint kind.
 --- @param id integer The endpoint id.
 --- @param bytes string What goes out of the port.
