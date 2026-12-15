@@ -95,7 +95,7 @@
 -- Where an X4UH-CB on firmware 1.10.01 answered what no 1.10.03 controller was
 -- asked, the emulator answers as it did, by default: a route to an offline
 -- decoder, video-wall mode and presets with no wall (a decoder joins one with
--- `wall = n`), an EDID copy from a decoder with no display, resolutions and
+-- `wall = n`), EDID copies and the code they leave in the EDID column, resolutions and
 -- their range, audio inputs, LED, relay, IO, guest settings, IR codes with no
 -- data or too long a line, GPIO 0 and a level driven on an input, `TOV GET` and
 -- `TOV SET` alone, tabs between words, and a line cut at 1999 bytes. A new
@@ -1259,6 +1259,9 @@ function Emulator:_setEndpoint(kind, id, args, text, length)
       -- The EDID comes from the display on the decoder.
       if not (self.decoders[decoder] and self.decoders[decoder].hdmi) then
         return string.format("[ERROR]Decoder %03d not connect.", decoder)
+      end
+      for _, targetId in ipairs(targets) do
+        endpoints[targetId].edid = string.format("CP%03d", decoder)
       end
       return string.format("[SUCCESS]Copy decoder %03d edid to encoder %03d.", decoder, id)
     end

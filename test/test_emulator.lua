@@ -678,6 +678,13 @@ do
   local detail = Protocol.parseEndpointStatus(Protocol.Kind.DECODER, b.lines("TOV GET DEC 001 STATUS"))[1]
   T.eq("and from the detail", detail.resolution, 8)
 
+  T.contains("an EDID is copied", b.ask("TOV SET ENC 001 EDID COPY 002"), "[SUCCESS]")
+  status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
+  T.eq("and the status names the decoder it came from", status.encoders[1].edid, "CP002")
+  T.eq("for that encoder alone", status.encoders[2].edid, "DF000")
+  detail = Protocol.parseEndpointStatus(Protocol.Kind.ENCODER, b.lines("TOV GET ENC 001 STATUS"))[1]
+  T.eq("and so does the detail", detail.edid, "CP002")
+
   T.contains("the analog audio input is selected", b.ask("TOV SET ENC 001 AUDIO INPUT ANA"), "[SUCCESS]")
   detail = Protocol.parseEndpointStatus(Protocol.Kind.ENCODER, b.lines("TOV GET ENC 001 STATUS"))[1]
   T.eq("and read back", detail.audioInput, "ANA")

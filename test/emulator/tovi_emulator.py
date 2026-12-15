@@ -251,6 +251,8 @@ class Endpoint:
         self.output = True
         self.mute = False
         self.audio = "HDMI"
+        # An encoder's EDID: DF and a default's number, or CP and the decoder it was copied from.
+        self.edid = "DF000"
         self.guest_on = False
         self.guest_baud = 9
         self.guest_bits = "8n1"
@@ -523,7 +525,7 @@ class Controller:
         for eid in sorted(self.encoders):
             e = self.encoders[eid]
             rows.append(
-                f"{eid:03d}     {e.type:<16}DF000   {pad_ip(e.ip):<17}"
+                f"{eid:03d}     {e.type:<16}{e.edid:<8}{pad_ip(e.ip):<17}"
                 f"{on_off(e.online):<3}/{on_off(e.signal):<3}"
             )
         rows += [
@@ -557,7 +559,7 @@ class Controller:
         if kind == "ENC":
             rows = [
                 "ID    Type            Net    Sig   Ver      EDID   Aud   MCast   Name",
-                f"{eid:03d}   {e.type:<16}{on_off(e.online):<7}{on_off(e.signal):<6}1.10.02  DF000  "
+                f"{eid:03d}   {e.type:<16}{on_off(e.online):<7}{on_off(e.signal):<6}1.10.02  {e.edid:<7}"
                 f"{e.audio:<6}On      {e.name}",
                 "    >>Fix    Arc ",
                 "             000 ",
@@ -825,6 +827,8 @@ class Controller:
             # The EDID comes from the display on the decoder.
             if not (decoder and decoder.hdmi):
                 return f"[ERROR]Decoder {source:03d} not connect."
+            for t in targets:
+                endpoints[t].edid = f"CP{source:03d}"
             return f"[SUCCESS]Copy decoder {source:03d} edid to encoder {eid:03d}."
         m = match(r"^IR SEND( (.*))?$", args)
         if m:
