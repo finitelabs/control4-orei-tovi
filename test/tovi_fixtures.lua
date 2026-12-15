@@ -214,7 +214,7 @@ Fixtures.NETWORK_RETURN_MS = 10000
 
 --- When the source of an encoder on firmware 1.10.01 drops its signal after EDID
 --- COPY, and when it is back, in ms from the command. One still had it at 3 s, had
---- dropped it at 6 s, and had it again at 16 s.
+--- dropped it at 6.5 s, and had it again at 16 s.
 Fixtures.EDID_SIGNAL_MS = { off = 5000, on = 11000 }
 
 --- Pads every IPv4 octet to three digits, as the controller prints them.

@@ -196,7 +196,7 @@ AUDIO_WORDS = {"ANA": "analog", "HDMI": "hdmi"}
 # The seconds after REBOOT an endpoint goes offline, and comes back.
 REBOOT_OFFLINE, REBOOT_ONLINE = 12, 44
 # The seconds after EDID COPY the encoder's source drops its signal, and has it
-# back. One still had it at 3 s, had dropped it at 6 s, and had it again at 16 s.
+# back. One still had it at 3 s, had dropped it at 6.5 s, and had it again at 16 s.
 EDID_SIGNAL_OFF, EDID_SIGNAL_ON = 5, 11
 # How long after GUEST ON or OFF an endpoint's guest listener is down.
 GUEST_LISTENER_DOWN = 1
