@@ -1035,6 +1035,10 @@ do
   Properties["Serial Pass-Through"] = "Two-Way"
   Properties["Poll Interval (Seconds)"] = "30"
   Properties["Log Mode"] = "Print"
+  Properties["Audio Follows Video"] = "No"
+  for _, signal in ipairs({ "USB", "IR", "RS-232", "CEC" }) do
+    Properties[signal .. " Follows Video"] = "Yes"
+  end
   Properties["Automatic Updates"] = "Off"
   local address = Properties["IP Address"]
   ExecuteCommand("LUA_ACTION", { ACTION = "Reset_Driver", ["Are You Sure?"] = "Yes" })
@@ -1046,6 +1050,13 @@ do
     Properties["Poll Interval (Seconds)"],
     Properties["Log Mode"],
   }, { "Turn Off Decoder Output", "Send Only", "10", "Off" })
+  T.eq("only audio follows video again", {
+    Properties["Audio Follows Video"],
+    Properties["USB Follows Video"],
+    Properties["IR Follows Video"],
+    Properties["RS-232 Follows Video"],
+    Properties["CEC Follows Video"],
+  }, { "Yes", "No", "No", "No", "No" })
   T.eq("the controller's firmware is forgotten", Properties["Controller Firmware"], "--")
   T.eq("the address stays", Properties["IP Address"], address)
   T.eq("and so does the update setting every item shares", Properties["Automatic Updates"], "Off")

@@ -10,9 +10,10 @@
 --     acts on every leg the proxy disconnects, turns the decoder output off, and
 --     the next selection turns it back on, even one that arrives while the off is
 --     still in flight, or after a driver reload;
---   * decoders in video-wall mode are left alone;
---   * the programming commands for endpoint settings are ones the controller
---     accepts;
+--   * decoders in video-wall mode are left alone, and one the controller kept out
+--     of it is still switched;
+--   * each programming command for an endpoint's routes or settings sends the line
+--     the controller accepts for it, and only that;
 --   * routes are read from each decoder's detail block: the From column is its
 --     whole route, which a signal pinned on its own does not follow, and a change
 --     there has the decoder's detail read;
@@ -170,6 +171,23 @@ do
   T.excludes("a replaced selection is never reported", ioc(), "1001>2000")
   T.contains("the newest is (video was already on encoder 3)", ioc(), "1002>2000 A")
   T.eq("source reported", Local.source(1), "3")
+end
+
+T.section("CEC Follows Video")
+do
+  emu:switch(1, 0, "CEC")
+  Local.advance(2000)
+  local routes = emu.decoders[1].routes
+  local others = { routes.ir, routes.serial, routes.usb }
+  setInput({ INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+  T.eq("at No it stays where it was", { routes.video, routes.cec }, { 2, 1 })
+  Properties["CEC Follows Video"] = "Yes"
+  setInput({ INPUT = "1002", OUTPUT = "2000", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+  T.eq("at Yes it goes where video goes", { routes.video, routes.cec }, { 3, 3 })
+  T.eq("and takes no other signal along", { routes.ir, routes.serial, routes.usb }, others)
+  Properties["CEC Follows Video"] = "No"
 end
 
 T.section("Room off")
@@ -341,6 +359,20 @@ do
   T.eq("and switched again once back in matrix mode", emu.decoders[1].routes.video, 2)
 end
 
+T.section("A decoder the controller would not put in video-wall mode is still switched")
+do
+  setInput({ INPUT = "1001", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+  -- Decoder 2 is in no wall, so the controller refuses the mode.
+  ExecuteCommand("Decoder Mode", { Decoder = "Decoder 2 - Kitchen", Mode = "Video Wall" })
+  Local.advance(500)
+  T.eq("it was asked", emu.log[#emu.log], "TOV SET DEC 002 MODE VW")
+  T.contains("the driver still has it in matrix mode", Fixtures.reportLine("Decoder 2"), "mode MX")
+  setInput({ INPUT = "1002", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+  T.eq("and the next selection switches it, before any poll", emu.decoders[2].routes.video, 3)
+end
+
 T.section("Unknown connections and other bindings")
 do
   local before = #emu.log
@@ -423,6 +455,63 @@ do
   local sent = table.concat(emu.log, "|")
   T.contains("the EDID is copied from the decoder to the encoder", sent, "TOV SET ENC 002 EDID COPY 002")
   T.contains("and the controller's own GPIO is driven", sent, "TOV SET GPIO 01 LEVEL High")
+end
+
+T.section("What each programming command sends")
+do
+  --- The SET lines a command has the controller sent, with the replies it gave them.
+  local function sent(name, params)
+    local from = #emu.log
+    log:setLogMode("Print")
+    local _, _, output = T.capture(function()
+      ExecuteCommand(name, params)
+      Local.advance(500)
+    end)
+    log:setLogMode("")
+    local lines = {}
+    for i = from + 1, #emu.log do
+      if emu.log[i]:find("TOV SET", 1, true) then
+        lines[#lines + 1] = emu.log[i]
+      end
+    end
+    if output:find("failed", 1, true) then
+      lines[#lines + 1] = output
+    end
+    return lines
+  end
+  local ROOM, KITCHEN = "Decoder 1 - Living Room", "Decoder 2 - Kitchen"
+  local APPLE_TV, CABLE = "Encoder 1 - Apple TV", "Encoder 2 - Cable"
+  for _, case in ipairs({
+    { "Route", { Decoder = ROOM, Encoder = CABLE, Signal = "IR" }, "TOV SET DEC 001 SWITCH 002 IR" },
+    { "Route", { Decoder = ROOM, Encoder = CABLE, Signal = "RS-232" }, "TOV SET DEC 001 SWITCH 002 RS232" },
+    { "Route", { Decoder = ROOM, Encoder = CABLE, Signal = "CEC" }, "TOV SET DEC 001 SWITCH 002 CEC" },
+    { "Copy EDID", { Encoder = APPLE_TV, Decoder = KITCHEN }, "TOV SET ENC 001 EDID COPY 002" },
+    { "Copy EDID", { Encoder = CABLE, Decoder = ROOM }, "TOV SET ENC 002 EDID COPY 001" },
+    { "Encoder Audio Input", { Encoder = CABLE, Input = "Analog" }, "TOV SET ENC 002 AUDIO INPUT ANA" },
+    { "Encoder Audio Input", { Encoder = CABLE, Input = "HDMI" }, "TOV SET ENC 002 AUDIO INPUT HDMI" },
+    { "Decoder Mute", { Decoder = KITCHEN, State = "On" }, "TOV SET DEC 002 OUTPUT MUTE ON" },
+    { "Decoder Mute", { Decoder = KITCHEN, State = "Off" }, "TOV SET DEC 002 OUTPUT MUTE OFF" },
+    { "Decoder On Screen ID", { Decoder = KITCHEN, State = "On" }, "TOV SET DEC 002 OUTPUT OSD ON" },
+    { "Decoder On Screen ID", { Decoder = KITCHEN, State = "Off" }, "TOV SET DEC 002 OUTPUT OSD OFF" },
+    { "Display Power", { Decoder = KITCHEN, State = "On" }, "TOV SET DEC 002 CEC SEND 40 04" },
+    { "Display Power", { Decoder = KITCHEN, State = "Off" }, "TOV SET DEC 002 CEC SEND 40 36" },
+    { "Set Relay", { Endpoint = KITCHEN, Relay = "1", State = "Closed" }, "TOV SET DEC 002 RELAY 1 CLOSE" },
+    { "Set Relay", { Endpoint = APPLE_TV, Relay = "2", State = "Open" }, "TOV SET ENC 001 RELAY 2 OPEN" },
+    { "Set IO Output", { Endpoint = CABLE, IO = "2", Level = "High" }, "TOV SET ENC 002 IO 2 OUT 1" },
+    { "Set IO Output", { Endpoint = ROOM, IO = "1", Level = "Low" }, "TOV SET DEC 001 IO 1 OUT 0" },
+    { "Identify Endpoint", { Endpoint = KITCHEN }, "TOV SET DEC 002 LED ON 90" },
+    { "Identify Endpoint", { Endpoint = APPLE_TV }, "TOV SET ENC 001 LED ON 90" },
+  }) do
+    T.eq(case[3], sent(case[1], case[2]), { case[3] })
+  end
+  local routes = emu.decoders[1].routes
+  T.eq("the routes are the ones asked for", { routes.ir, routes.serial, routes.cec }, { 2, 2, 2 })
+  T.eq("each encoder has the EDID of its own decoder", { emu.encoders[1].edid, emu.encoders[2].edid }, {
+    "CP002",
+    "CP001",
+  })
+  T.eq("the audio input is back on HDMI", emu.encoders[2].audioInput, "HDMI")
+  T.eq("and the output is unmuted", emu.decoders[2].mute, false)
 end
 
 T.section("Polled changes made elsewhere reach the proxy")

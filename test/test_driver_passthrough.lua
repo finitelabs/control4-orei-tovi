@@ -911,4 +911,33 @@ do
   T.eq("the same characters as text are", emu.serialSends[1].data, "4G")
 end
 
+T.section("Send CEC and Send IR with a code that is none")
+do
+  local TV = "Decoder 1 - RX1"
+  for _, case in ipairs({
+    { "Send CEC", { Endpoint = TV, ["Hex Bytes"] = "4G" }, "Send CEC: '4G' is not hex" },
+    { "Send CEC", { Endpoint = TV, ["Hex Bytes"] = "40 3" }, "Send CEC: '40 3' is not hex" },
+    { "Send CEC", { Endpoint = TV, ["Hex Bytes"] = "" }, "Send CEC: '' is not hex" },
+    { "Send CEC", { Endpoint = TV }, "Send CEC: 'nil' is not hex" },
+    { "Send CEC", { Endpoint = "TV", ["Hex Bytes"] = "40 36" }, "Unrecognized endpoint 'TV'" },
+    {
+      "Send IR",
+      { Endpoint = TV, ["Pronto Code"] = POWER .. " 00G0" },
+      "Send IR: '00G0' is not a 4-digit hex word",
+    },
+    { "Send IR", { Endpoint = TV, ["Pronto Code"] = "0000 006D 0000" }, "Send IR: IR code is too short" },
+    { "Send IR", { Endpoint = TV, ["Pronto Code"] = "" }, "Send IR: IR code is too short" },
+    { "Send IR", { Endpoint = TV }, "Send IR: missing IR code" },
+    { "Send IR", { Endpoint = "TV", ["Pronto Code"] = POWER }, "Unrecognized endpoint 'TV'" },
+  }) do
+    local from = #emu.log
+    local output = logged(function()
+      ExecuteCommand(case[1], case[2])
+      Local.advance(1000)
+    end)
+    T.contains(case[3], output, case[3])
+    T.excludes("and nothing is sent", table.concat(emu.log, "|", from + 1), " SEND")
+  end
+end
+
 T.finish()

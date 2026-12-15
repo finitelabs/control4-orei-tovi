@@ -7,7 +7,9 @@
 --   * endpoints beyond the size are still discovered, monitored, given IR and
 --     RS-232 connections, and listed in the programming conditionals;
 --   * instances of different sizes elect one update leader between them and keep
---     their update settings in step.
+--     their update settings in step;
+--   * the Update Drivers action updates every size from its Update Channel, even
+--     one that is up to date.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_sizes.lua)
 
@@ -89,6 +91,25 @@ do
   T.eq("routed", emu.decoders[6].routes.video, 5)
   T.contains("and known to the driver", Fixtures.reportLine("Decoder 6"), "video from 5")
   T.eq("but not reported to the proxy", ioc(), "")
+end
+
+T.section("Update Drivers")
+do
+  local updater = require("lib.github-updater")
+  local asked = {}
+  updater.updateAll = function(_, repo, filenames, prerelease, force)
+    asked[#asked + 1] = { repo, filenames, prerelease, force }
+    return require("deferred").new():resolve({})
+  end
+  local FILES = { "orei_tovi_4x4.c4z", "orei_tovi_8x8.c4z" }
+  Properties["Update Channel"] = "Production"
+  ExecuteCommand("LUA_ACTION", { ACTION = "Update_Drivers" })
+  T.eq("every size, forced", asked, { { "finitelabs/control4-orei-tovi", FILES, false, true } })
+  Properties["Update Channel"] = "Prerelease"
+  ExecuteCommand("LUA_ACTION", { ACTION = "Update_Drivers" })
+  T.eq("from the channel that is set", asked[2], { "finitelabs/control4-orei-tovi", FILES, true, true })
+  Properties["Update Channel"] = "Production"
+  updater.updateAll = nil
 end
 
 T.section("One update leader across every installed size")

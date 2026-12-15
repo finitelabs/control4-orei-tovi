@@ -416,6 +416,8 @@ end
 --   * an endpoint the driver itself rebooted does not raise alarms, unless it is
 --     still offline when the grace period ends: then it is announced, and its
 --     alert has not been used up;
+--   * an encoder's source that drops its signal to read a copied EDID fires
+--     Encoder Signal Changed twice, and nothing else;
 --   * a driver reload neither re-announces nor forgets an outage, re-reads signal
 --     and display without firing their events, fetches every endpoint's detail
 --     again at once, and destroying the driver does not announce a controller
@@ -551,6 +553,24 @@ do
       Fixtures.firesOf("Decoder Display Changed"),
       { "Decoder 1 Disconnected", "Decoder 1 Connected" }
     )
+  end
+
+  T.section("An EDID copy whose source drops its signal to read it")
+  do
+    -- Sent straight after a poll, so that the next falls while the signal is gone.
+    local from = #emu.log
+    repeat
+      Local.advance(100)
+    until table.concat(emu.log, "|", from + 1):find("TOV GET STATUS", 1, true)
+    Fixtures.clearFires()
+    ExecuteCommand("Copy EDID", { Encoder = "Encoder 2 - TX2", Decoder = "Decoder 1 - RX1" })
+    Local.advance(POLL_MS)
+    T.eq("the encoder has the EDID", { emu.encoders[1].edid, emu.encoders[2].edid }, { "DF000", "CP001" })
+    T.eq("its signal is lost", Fixtures.firesOf("Encoder Signal Changed"), { "Encoder 2 Absent" })
+    T.contains("as the report shows", Fixtures.reportLine("Encoder 2"), "signal no")
+    Local.advance(2 * POLL_MS)
+    T.eq("and found again", Fixtures.firesOf("Encoder Signal Changed"), { "Encoder 2 Absent", "Encoder 2 Present" })
+    T.eq("with no other event", #Fixtures.fires, 2)
   end
 
   T.section("An endpoint the driver rebooted raises no alarms")
