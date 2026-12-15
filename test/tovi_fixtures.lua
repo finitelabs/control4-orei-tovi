@@ -488,14 +488,14 @@ function Emulator:statusBlock()
       e.edid,
       padIp(e.ip),
       onOff(self:_reaches(e)),
-      onOff(self:_reaches(e) and self:_hasSignal(e))
+      onOff(self:_hasSignal(e))
     )
   end
   lines[#lines + 1] = ""
   lines[#lines + 1] = "DEC     Type            From    IP               NET/HDMI  Res  Mode"
   for _, id in ipairs(sortedIds(self.decoders)) do
     local d = self.decoders[id]
-    local pair = string.format("%-3s/%s", onOff(self:_reaches(d)), onOff(self:_reaches(d) and d.hdmi))
+    local pair = string.format("%-3s/%s", onOff(self:_reaches(d)), onOff(d.online and d.hdmi))
     lines[#lines + 1] = string.format(
       "%03d     %-16s%03d     %-17s%-10s%02d   %s",
       id,
@@ -566,7 +566,7 @@ function Emulator:_detailRows(kind, id, lines)
         id,
         e.type,
         onOff(self:_reaches(e)),
-        onOff(self:_reaches(e) and self:_hasSignal(e)),
+        onOff(self:_hasSignal(e)),
         e.version,
         e.edid,
         e.audioInput,
@@ -589,7 +589,7 @@ function Emulator:_detailRows(kind, id, lines)
         id,
         d.type,
         onOff(self:_reaches(d)),
-        onOff(self:_reaches(d) and d.hdmi),
+        onOff(d.online and d.hdmi),
         d.version,
         d.mode,
         d.resolution,
@@ -1513,14 +1513,16 @@ function Emulator:_reaches(endpoint)
 end
 
 --- Whether an encoder has a signal from its source, which drops it for some seconds
---- to read an EDID that was copied to the encoder.
+--- to read an EDID that was copied to the encoder. One that is gone reads as having
+--- none; while the controller's network is back and it has not found its endpoints,
+--- each still reads the signal or display it had.
 --- @private
 --- @param encoder table The encoder.
 --- @return boolean signal
 function Emulator:_hasSignal(encoder)
   local timing, since = self.edidSignalMs, Local.now() - (encoder.edidCopiedAt or -math.huge)
   local reading = timing and since >= timing.off and since < timing.on
-  return encoder.signal and not reading
+  return encoder.online and encoder.signal and not reading
 end
 
 --- Removes an endpoint from the system (as TOV SET ... DELETE would).

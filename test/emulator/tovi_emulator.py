@@ -580,7 +580,7 @@ class Controller:
             e = self.encoders[eid]
             rows.append(
                 f"{eid:03d}     {e.type:<16}{e.edid:<8}{pad_ip(e.ip):<17}"
-                f"{on_off(self.reaches(e)):<3}/{on_off(self.reaches(e) and e.has_signal()):<3}"
+                f"{on_off(self.reaches(e)):<3}/{on_off(e.online and e.has_signal()):<3}"
             )
         rows += [
             "",
@@ -588,7 +588,7 @@ class Controller:
         ]
         for did in sorted(self.decoders):
             d = self.decoders[did]
-            pair = f"{on_off(self.reaches(d)):<3}/{on_off(self.reaches(d) and d.hdmi)}"
+            pair = f"{on_off(self.reaches(d)):<3}/{on_off(d.online and d.hdmi)}"
             rows.append(
                 f"{did:03d}     {d.type:<16}{d.route:03d}     {pad_ip(d.ip):<17}{pair:<10}"
                 f"{d.resolution:02d}   {d.mode}"
@@ -613,7 +613,7 @@ class Controller:
         if kind == "ENC":
             rows = [
                 "ID    Type            Net    Sig   Ver      EDID   Aud   MCast   Name",
-                f"{eid:03d}   {e.type:<16}{on_off(self.reaches(e)):<7}{on_off(self.reaches(e) and e.has_signal()):<6}1.10.02  {e.edid:<7}"
+                f"{eid:03d}   {e.type:<16}{on_off(self.reaches(e)):<7}{on_off(e.online and e.has_signal()):<6}1.10.02  {e.edid:<7}"
                 f"{e.audio:<6}On      {e.name}",
                 "    >>Fix    Arc ",
                 "             000 ",
@@ -626,7 +626,7 @@ class Controller:
             f, r = e.fixed, e.routes
             rows = [
                 "ID    Type            Net    HPD   Ver      Mode   Res   Rotate  Name",
-                f"{eid:03d}   {e.type:<16}{on_off(self.reaches(e)):<7}{on_off(self.reaches(e) and e.hdmi):<6}1.10.02  {e.mode:<7}"
+                f"{eid:03d}   {e.type:<16}{on_off(self.reaches(e)):<7}{on_off(e.online and e.hdmi):<6}1.10.02  {e.mode:<7}"
                 f"{e.resolution:02d}    0       {e.name}",
                 "    >>Fix    Vid /Aud /IR  /Ser /USB /CEC   MCast Video Mute",
                 f"             {f['video']:03d} /{f['audio']:03d} /{f['ir']:03d} /{f['serial']:03d} "

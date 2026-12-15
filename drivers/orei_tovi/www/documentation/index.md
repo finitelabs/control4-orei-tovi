@@ -560,7 +560,9 @@ Sets how often the driver reads the system status, which picks up route changes
 made outside Control4 and endpoint health. A decoder switched as a whole shows
 after the next poll; one signal switched on its own shows once the driver reads
 that decoder's details again, which it does for one endpoint each poll. An
-endpoint is reported offline after two polls in a row find it offline.
+endpoint is reported offline after two polls in a row find it offline. When
+every endpoint drops at once, as when the controller's own network comes back,
+the driver waits at least 15 seconds before it reports them.
 
 ##### Offline Alert (Minutes) \[ 1 - 1440, default: **_5_** \]
 
