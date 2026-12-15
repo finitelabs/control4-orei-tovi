@@ -82,10 +82,13 @@
 -- come (`bannerDelayMs`; 75 to 340 ms was seen), how long an answer takes
 -- (`answerDelayMs`, `statusDelayMs`, and `longIrDelayMs` for an IR code of more
 -- than 16 burst pairs, which firmware 1.10.01 took 3 s over), how long the prompt
--- trails the block it follows (`promptDelayMs`; 300 ms was seen), and whether a
+-- trails the block it follows (`promptDelayMs`; 300 ms was seen), whether a
 -- rebooted endpoint drops offline and returns by itself (`rebootMs`;
--- `Fixtures.REBOOT_MS` is when a decoder on firmware 1.10.01 did). Output is never
--- reordered: what takes longer holds back what was asked after it.
+-- `Fixtures.REBOOT_MS` is when a decoder on firmware 1.10.01 did), and how long a
+-- controller whose network was down lists every endpoint offline once it is back
+-- (`networkReturnMs`, started by `emu:networkReturned()`; `Fixtures.NETWORK_RETURN_MS`
+-- by default, as firmware 1.10.01 did). Output is never reordered: what takes longer
+-- holds back what was asked after it.
 --
 -- `firmware` is what TOV GET STATUS gives as the controller's firmware, and the
 -- greeting and the other blocks print its version. Firmware 1.10.01 ("1.10.01(L)")
@@ -108,7 +111,8 @@
 -- `echo = "fragments"`, --reference-wording `wording = "reference"`,
 -- --no-cr-prompt `answerBlank = false`, --no-blank-line
 -- `blankBeforePrompt = false`, --no-sendguest `sendGuest = "reject"`, --long-ir-delay 3
--- `longIrDelayMs = 3000`, --firmware 1.10.01 `firmware = "1.10.01(L)"`,
+-- `longIrDelayMs = 3000`, --network-return 10 `networkReturnMs = 10000`,
+-- --firmware 1.10.01 `firmware = "1.10.01(L)"`,
 -- --guest-per-session `guestScope = "session"`, and --banner welcome|prompt|none
 -- `banner = true | "prompt" | false`. Every other option is at its default there,
 -- except that a rebooted endpoint drops offline and returns there as with
@@ -117,7 +121,9 @@
 -- is `emu:switch(2, 3, "ALL")`, `guestport dec 2 off` is `guestPortDown = true`,
 -- `wall dec 2 1` is `wall = 1`, and `device dec 2 echo` is `device = "echo"`
 -- (--device-echo sets it on every port). `serial dec 2 ...` there is
--- `emu:fromPort("DEC", 2, ...)`.
+-- `emu:fromPort("DEC", 2, ...)`, `network off` drops every client and refuses new
+-- ones, as `net.refuse = true` and `client:drop()` do here, and `network on` is
+-- `net.refuse = false` and `emu:networkReturned()`.
 
 local Local = require("c4_local")
 
@@ -195,6 +201,10 @@ local GPIO_DIRECTIONS = { IN = "In", OUT = "Out" }
 --- back, in ms from the command.
 Fixtures.REBOOT_MS = { offline = 12000, online = 44000 }
 
+--- How long a controller whose network came back lists every endpoint offline. One
+--- on firmware 1.10.01 still did 5 s after it answered again, and no longer at 15 s.
+Fixtures.NETWORK_RETURN_MS = 10000
+
 --- Pads every IPv4 octet to three digits, as the controller prints them.
 local function padIp(ip)
   return (ip:gsub("%d+", function(octet)
@@ -255,7 +265,8 @@ Emulator.__index = Emulator
 ---   exitAtPrompt = "close" | "success" | "error" | "silent", exitInGuest = "success" | "close" | "refuse",
 ---   promptAfterExit = bool, answerBlank = bool, blankPrefix = string, executes = bool,
 ---   answerDelayMs = integer, statusDelayMs = integer, longIrDelayMs = integer, promptDelayMs = integer,
----   deviceDelayMs = integer, rebootMs = { offline = integer, online = integer } }
+---   deviceDelayMs = integer, rebootMs = { offline = integer, online = integer },
+---   networkReturnMs = integer }
 ---   Each encoder and decoder can also take `device = "echo" | fun(bytes): string|nil`, and
 ---   a decoder `wall = n` for the video wall it is assigned to.
 function Fixtures.emulator(opts)
@@ -329,6 +340,9 @@ function Fixtures.emulator(opts)
   -- When a rebooted endpoint goes offline and is back, in ms after REBOOT; nil
   -- for one that stays as a test sets it.
   emu.rebootMs = opts.rebootMs
+  -- How long networkReturned() lists every endpoint offline, and when that ends.
+  emu.networkReturnMs = opts.networkReturnMs or Fixtures.NETWORK_RETURN_MS
+  emu.endpointsBackAt = 0
   -- False for the short text where the command list would be.
   if opts.help ~= false then
     emu.help = opts.help or readHelp()
@@ -456,7 +470,7 @@ function Emulator:statusBlock()
       e.type,
       e.edid,
       padIp(e.ip),
-      onOff(e.online),
+      onOff(self:_reaches(e)),
       onOff(e.signal)
     )
   end
@@ -464,7 +478,7 @@ function Emulator:statusBlock()
   lines[#lines + 1] = "DEC     Type            From    IP               NET/HDMI  Res  Mode"
   for _, id in ipairs(sortedIds(self.decoders)) do
     local d = self.decoders[id]
-    local pair = string.format("%-3s/%s", onOff(d.online), onOff(d.hdmi))
+    local pair = string.format("%-3s/%s", onOff(self:_reaches(d)), onOff(d.hdmi))
     lines[#lines + 1] = string.format(
       "%03d     %-16s%03d     %-17s%-10s%02d   %s",
       id,
@@ -534,7 +548,7 @@ function Emulator:_detailRows(kind, id, lines)
         "%03d   %-16s%-7s%-6s%-9s%-7s%-6sOn      %s",
         id,
         e.type,
-        onOff(e.online),
+        onOff(self:_reaches(e)),
         onOff(e.signal),
         e.version,
         e.edid,
@@ -557,7 +571,7 @@ function Emulator:_detailRows(kind, id, lines)
         "%03d   %-16s%-7s%-6s%-9s%-7s%02d    0       %s",
         id,
         d.type,
-        onOff(d.online),
+        onOff(self:_reaches(d)),
         onOff(d.hdmi),
         d.version,
         d.mode,
@@ -1153,7 +1167,7 @@ function Emulator:_setEndpoint(kind, id, args, text, length)
   end
   local function offline()
     for _, targetId in ipairs(targets) do
-      if not endpoints[targetId].online then
+      if not self:_reaches(endpoints[targetId]) then
         return string.format("[ERROR]%s %03d is offline.", title, targetId)
       end
     end
@@ -1308,6 +1322,10 @@ function Emulator:_setEndpoint(kind, id, args, text, length)
     if not dataBits or dataBits < 5 or dataBits > 8 then
       return "[ERROR]Data bits: 5~8."
     end
+    local err = offline()
+    if err then
+      return err
+    end
     for _, targetId in ipairs(targets) do
       endpoints[targetId].guest = { enabled = state == "ON", baudIndex = tonumber(baud), bits = bits:lower() }
       endpoints[targetId].listenerBackAt = Local.now() + 1000
@@ -1425,6 +1443,21 @@ function Emulator:setOnline(kind, id, online)
   if endpoint then
     endpoint.online = online
   end
+end
+
+--- The controller's network is back after being down: it lists every endpoint
+--- offline, and refuses what it refuses for an offline one, until it has found them.
+--- @param ms number|nil How long from now; `networkReturnMs` by default.
+function Emulator:networkReturned(ms)
+  self.endpointsBackAt = Local.now() + (ms or self.networkReturnMs)
+end
+
+--- Whether the controller reaches an endpoint.
+--- @private
+--- @param endpoint table The endpoint.
+--- @return boolean reached
+function Emulator:_reaches(endpoint)
+  return endpoint.online and Local.now() >= self.endpointsBackAt
 end
 
 --- Removes an endpoint from the system (as TOV SET ... DELETE would).

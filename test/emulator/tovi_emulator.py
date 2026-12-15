@@ -19,8 +19,9 @@ taken offline.
 As on 1.10.01: a tab separates words like a space and is left out of the echo;
 a line holds 1999 bytes, and what is typed past them is dropped unechoed; an
 endpoint told to REBOOT goes offline 12 s later and is back 44 s after the
-command; a decoder refuses a switch while it is offline, and video-wall mode
-unless it is assigned to a wall; a new output resolution shows in the status
+command; a decoder refuses a switch while it is offline, an offline endpoint
+refuses new serial settings, and a decoder video-wall mode unless it is assigned
+to a wall; a new output resolution shows in the status
 blocks a second after the reply; and an IR SEND line longer than 1984
 characters is refused half a second late.
 
@@ -38,6 +39,13 @@ reference instead says guest mode belongs to the session that asked for it, and
 --guest-per-session does that: only that client's input goes to the port, only
 it sees what the port sends, the other clients keep the command line, and guest
 mode also ends when that client disconnects.
+
+A controller whose network was down lists every endpoint offline for a while once
+it is back, though none of them went anywhere. `network off` on the console drops
+every client and turns new ones away, and `network on` lets them in again, with
+the endpoints offline for --network-return seconds (10 unless it says otherwise).
+On 1.10.01 they were still offline 5 s after the controller answered again, and
+online at 15 s.
 
 At a normal prompt EXITGUEST is not harmless: the controller prints an empty
 line and a prompt and closes that client's connection. --exit-succeeds answers
@@ -77,10 +85,12 @@ Usage:
         [--exit-succeeds] [--prompt-after-exit] [--no-echo] [--echo-fragments]
         [--reference-wording] [--no-cr-prompt] [--no-blank-line] [--no-sendguest]
         [--guest-per-session] [--banner welcome|prompt|none] [--device-echo]
-        [--long-ir-delay SECONDS] [--firmware 1.10.03|1.10.01]
+        [--long-ir-delay SECONDS] [--network-return SECONDS]
+        [--firmware 1.10.03|1.10.01]
 
 While it runs, type on stdin:
     offline dec 2 | online dec 2 | signal enc 1 off | hdmi dec 1 off
+    network off | network on     (the controller's own network goes down, and comes back)
     route dec 1 enc 3            (a switch made "elsewhere", e.g. the web GUI: the decoder's
                                   whole route, which TOV GET STATUS prints in its From column;
                                   route dec 1 enc 3 video switches that signal alone)
@@ -304,6 +314,7 @@ class Controller:
         banner="welcome",
         device_echo=False,
         long_ir_delay=0,
+        network_return=10,
         firmware="1.10.03",
     ):
         self.firmware = firmware
@@ -319,6 +330,11 @@ class Controller:
         self.guest_per_session = guest_per_session
         self.banner = banner
         self.long_ir_delay = long_ir_delay
+        # Whether the controller is on the network, and when it has found its
+        # endpoints again after coming back (time.monotonic()).
+        self.network = True
+        self.network_return = network_return
+        self.endpoints_back_at = 0
         # While a long IR code is being answered the command line takes in
         # nothing: what arrives, and new clients' greetings, wait here.
         self.busy = False
@@ -510,6 +526,18 @@ class Controller:
                 f"{endpoint.kind} {endpoint.id:03d} {'online' if online else 'offline'}"
             )
 
+    def set_network(self, up):
+        """Takes the controller off the network, or puts it back with its endpoints yet to be found."""
+        self.network = up
+        if up:
+            self.endpoints_back_at = time.monotonic() + self.network_return
+        else:
+            for session in list(self.sessions):
+                session.transport.abort()
+
+    def reaches(self, endpoint):
+        return endpoint.online and time.monotonic() >= self.endpoints_back_at
+
     def gpio_row(self, port):
         gpio = self.gpio[port]
         level = gpio["level"] if gpio["direction"] == "Out" else "-"
@@ -526,7 +554,7 @@ class Controller:
             e = self.encoders[eid]
             rows.append(
                 f"{eid:03d}     {e.type:<16}{e.edid:<8}{pad_ip(e.ip):<17}"
-                f"{on_off(e.online):<3}/{on_off(e.signal):<3}"
+                f"{on_off(self.reaches(e)):<3}/{on_off(e.signal):<3}"
             )
         rows += [
             "",
@@ -534,7 +562,7 @@ class Controller:
         ]
         for did in sorted(self.decoders):
             d = self.decoders[did]
-            pair = f"{on_off(d.online):<3}/{on_off(d.hdmi)}"
+            pair = f"{on_off(self.reaches(d)):<3}/{on_off(d.hdmi)}"
             rows.append(
                 f"{did:03d}     {d.type:<16}{d.route:03d}     {pad_ip(d.ip):<17}{pair:<10}"
                 f"{d.resolution:02d}   {d.mode}"
@@ -559,7 +587,7 @@ class Controller:
         if kind == "ENC":
             rows = [
                 "ID    Type            Net    Sig   Ver      EDID   Aud   MCast   Name",
-                f"{eid:03d}   {e.type:<16}{on_off(e.online):<7}{on_off(e.signal):<6}1.10.02  {e.edid:<7}"
+                f"{eid:03d}   {e.type:<16}{on_off(self.reaches(e)):<7}{on_off(e.signal):<6}1.10.02  {e.edid:<7}"
                 f"{e.audio:<6}On      {e.name}",
                 "    >>Fix    Arc ",
                 "             000 ",
@@ -572,7 +600,7 @@ class Controller:
             f, r = e.fixed, e.routes
             rows = [
                 "ID    Type            Net    HPD   Ver      Mode   Res   Rotate  Name",
-                f"{eid:03d}   {e.type:<16}{on_off(e.online):<7}{on_off(e.hdmi):<6}1.10.02  {e.mode:<7}"
+                f"{eid:03d}   {e.type:<16}{on_off(self.reaches(e)):<7}{on_off(e.hdmi):<6}1.10.02  {e.mode:<7}"
                 f"{e.resolution:02d}    0       {e.name}",
                 "    >>Fix    Vid /Aud /IR  /Ser /USB /CEC   MCast Video Mute",
                 f"             {f['video']:03d} /{f['audio']:03d} /{f['ir']:03d} /{f['serial']:03d} "
@@ -754,7 +782,7 @@ class Controller:
             return f"[ERROR]{noun.capitalize()} {eid:03d} does not exist."
         # What a reply calls the endpoints it was for.
         target = f"all {noun}s" if eid == 0 else f"{noun} {eid:03d}"
-        offline = [t for t in targets if not endpoints[t].online]
+        offline = [t for t in targets if not self.reaches(endpoints[t])]
         m = match(r"^SWITCH (\d+) (\w+)$", args)
         if kind == "DEC" and m:
             encoder, signal = int(m.group(1)), m.group(2)
@@ -873,6 +901,8 @@ class Controller:
                 return "[ERROR]Baudrate value error."
             if bits[0] not in "5678":
                 return "[ERROR]Data bits: 5~8."
+            if offline:
+                return f"[ERROR]{noun.capitalize()} {offline[0]:03d} is offline."
             for t in targets:
                 endpoints[t].guest_on = m.group(1) == "ON"
                 endpoints[t].guest_baud = baud
@@ -938,6 +968,9 @@ class Session(asyncio.Protocol):
 
     def connection_made(self, transport):
         self.transport = transport
+        if not self.controller.network:
+            transport.abort()
+            return
         self.controller.sessions.add(self)
         log(f"connect {transport.get_extra_info('peername')}")
         if self.controller.busy:
@@ -1043,6 +1076,8 @@ async def console(controller):
                 controller.table(words[1].upper())[int(words[2])].online = (
                     verb == "online"
                 )
+            elif verb == "network":
+                controller.set_network({"on": True, "off": False}[words[1].lower()])
             elif verb == "signal":
                 controller.encoders[int(words[2])].signal = words[3].lower() == "on"
             elif verb == "hdmi":
@@ -1176,6 +1211,14 @@ def parse_args(argv=None):
         " nothing meanwhile, from any client, as firmware 1.10.01 did for 3 s",
     )
     parser.add_argument(
+        "--network-return",
+        type=float,
+        default=10,
+        metavar="SECONDS",
+        help="how long `network on` lists every endpoint offline, as firmware 1.10.01"
+        " did for 5 to 15 s",
+    )
+    parser.add_argument(
         "--firmware",
         choices=FIRMWARES,
         default=FIRMWARES[0],
@@ -1201,6 +1244,7 @@ def build(args):
         banner=args.banner,
         device_echo=args.device_echo,
         long_ir_delay=args.long_ir_delay,
+        network_return=args.network_return,
         firmware=args.firmware,
     )
 

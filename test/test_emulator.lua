@@ -949,6 +949,48 @@ do
   b.close()
 end
 
+T.section("A controller whose network came back lists its endpoints offline for a while")
+do
+  local b = bench({ networkReturnMs = 9000, decoders = { [1] = {}, [2] = { online = false } } })
+  local function online()
+    local status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
+    return { status.encoders[1].online, status.decoders[1].online, status.decoders[2].online }
+  end
+  T.eq("online before", online(), { true, true, false })
+  b.emu:networkReturned()
+  T.eq("every one is offline once it is back", online(), { false, false, false })
+  T.contains("with the signal it had", b.ask("TOV GET STATUS"), "  Off/On \r\n")
+  T.eq(
+    "in its detail block too",
+    Protocol.parseEndpointStatus("DEC", b.lines("TOV GET DEC 001 STATUS"))[1].online,
+    false
+  )
+  T.eq(
+    "and refuses new serial settings",
+    b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1"),
+    line("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1", "[ERROR]Decoder 001 is offline.")
+  )
+  T.falsy("which it does not keep", b.emu.decoders[1].guest.enabled)
+  Local.advance(8000)
+  T.eq("still 8 s on", online(), { false, false, false })
+  Local.advance(1000)
+  T.eq("and online again after 9 s, except one that is gone", online(), { true, true, false })
+  T.eq(
+    "when it takes the settings",
+    b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1"),
+    line("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1", "[SUCCESS]Set serial guest mode config done.")
+  )
+  b.close()
+
+  b = bench()
+  b.emu:networkReturned()
+  Local.advance(Fixtures.NETWORK_RETURN_MS - 1000)
+  T.contains("by default as long as on firmware 1.10.01", b.ask("TOV GET STATUS"), "  Off/On \r\n")
+  Local.advance(1000)
+  T.contains("and no longer", b.ask("TOV GET STATUS"), "  On /On \r\n")
+  b.close()
+end
+
 T.section("Firmware 1.10.01")
 do
   local b = bench({ firmware = "1.10.01(L)" })
