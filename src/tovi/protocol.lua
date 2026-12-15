@@ -559,6 +559,13 @@ function Protocol.responseError(lines)
   return nil
 end
 
+--- Whether a refusal says that the endpoint is offline ("Decoder 001 is offline.").
+--- @param err any What a request was rejected with.
+--- @return boolean offline
+function Protocol.isOfflineRefusal(err)
+  return type(err) == "string" and err:find(" is offline", 1, true) ~= nil
+end
+
 --- Finds the controller's verdict on a command: the first [SUCCESS] or [ERROR] in
 --- a response, with the rest of its line. The verdict need not start the line: a
 --- prompt has no newline after it, so one that was already waiting in the receive

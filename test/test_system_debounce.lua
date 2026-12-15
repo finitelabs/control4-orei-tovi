@@ -1,6 +1,7 @@
 -- Pins how the system model turns offline readings into outages: two polls in a
 -- row make one, whether the endpoint reads offline or is gone from the table. A
--- reading taken between polls makes none, but an outage is timed from it.
+-- reading taken between polls makes none, but an outage is timed from it, and the
+-- endpoint is out of reach from it until a reading finds it.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_system_debounce.lua)
 
@@ -56,6 +57,23 @@ for label, rows in pairs({ ["reads offline"] = { [1] = { online = false } }, ["i
     T.eq("to be offline", outages(system:applyStatus(status, now + 30)), 1)
     T.eq("from the first of them", system:get(ENC, 1).offlineSince, now + 20)
   end
+end
+
+T.section("An endpoint is reachable only while the last status listed it online")
+do
+  local system = newSystem()
+  T.eq("online", system:isReachable(ENC, 1), true)
+  system:applyStatus({ encoders = {}, decoders = {} }, now + 10)
+  T.eq(
+    "missed once, and still reported online",
+    { system:get(ENC, 1).online, system:isReachable(ENC, 1) },
+    { true, false }
+  )
+  system:applyStatus({ encoders = {}, decoders = {} }, now + 20)
+  T.eq("reported offline", system:isReachable(ENC, 1), false)
+  system:applyStatus({ encoders = { [1] = { online = true } }, decoders = {} }, now + 30)
+  T.eq("back", system:isReachable(ENC, 1), true)
+  T.eq("never seen", system:isReachable(ENC, 2), false)
 end
 
 T.finish()

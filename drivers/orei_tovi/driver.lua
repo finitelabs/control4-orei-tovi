@@ -752,6 +752,14 @@ local function syncSerialBinding(bindingId, deviceId)
   end
 end
 
+--- Sends again the serial settings that endpoints refused while they were offline,
+--- to those that are back.
+local function retrySerialSettings()
+  for _, port in pairs(serialPorts) do
+    port:retrySettings()
+  end
+end
+
 --- Re-applies serial settings for every bound RS_232 binding (after a reconnect).
 local function syncAllSerialBindings()
   for bindingId, _ in pairs(serialPorts) do
@@ -811,6 +819,12 @@ local function attachEndpointBindings(kind, id)
         twoWay = serialTwoWay,
         replyWaitMs = function()
           return tointeger(Properties["Serial Reply Wait (Milliseconds)"]) or 1000
+        end,
+        reachable = function()
+          return system:isReachable(kind, id)
+        end,
+        reapply = function()
+          syncSerialBinding(bindingId, nil)
         end,
         configured = function()
           system:noteGuest(kind, id)
@@ -1120,6 +1134,7 @@ local function poll(timed)
         return
       end
       handleChanges(system:applyStatus(status, os.time(), extra))
+      retrySerialSettings()
       updateSummary()
       checkHealth()
       saveState()

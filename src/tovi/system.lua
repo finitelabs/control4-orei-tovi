@@ -189,6 +189,16 @@ function System:get(kind, id)
   return self._endpoints[System.key(kind, id)]
 end
 
+--- Whether the last status listed an endpoint online. One that read offline too few
+--- times to be reported so is not reachable.
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+--- @return boolean reachable
+function System:isReachable(kind, id)
+  local endpoint = self:get(kind, id)
+  return endpoint ~= nil and endpoint.online and endpoint.missedSince == nil
+end
+
 --- Lists endpoints of one kind, ordered by id.
 --- @param kind EndpointKind The endpoint kind.
 --- @return Endpoint[] endpoints The endpoints.

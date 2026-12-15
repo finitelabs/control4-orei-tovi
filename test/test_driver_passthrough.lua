@@ -12,7 +12,8 @@
 --     go out as SENDGUEST HEX. Send Only, the default, they always do, and the
 --     controller is never put in guest mode; the driver takes it back out if
 --     another client does, from a new connection. The bound driver's
---     <serialsettings> configure the port either way. On controller firmware
+--     <serialsettings> configure the port either way, once the endpoint is there
+--     to take them. On controller firmware
 --     1.10.01 serial is always Two-Way and on 1.10.03 always Send Only, with the
 --     property hidden; on any other firmware the property decides. Send Serial
 --     goes out the same way, through the endpoint's port;
@@ -777,6 +778,80 @@ do
   T.eq("on firmware with no entry, the property is shown again", Local.attribs["Serial Pass-Through"], 0)
   T.eq("and decides", Local.attribs["Serial Reply Wait (Milliseconds)"], 0)
   emu.decoders[1].device = nil
+end
+
+T.section("Serial settings refused while the endpoint was offline go out once it is back")
+do
+  --- The serial settings sent since a point in the log, and the writes after each.
+  local function portLines(from)
+    local lines = {}
+    for index = from + 1, #emu.log do
+      local said = emu.log[index]:match("^TOV SET DEC 001 (GUEST ON BR.*)$")
+      if said then
+        lines[#lines + 1] = said
+      end
+    end
+    return lines
+  end
+  local NINE_SIX = "GUEST ON BR 5 BIT 8n1"
+  --- Drops the connection, and waits for the next to find every endpoint offline.
+  local function reconnect(ms)
+    emu.decoders[1].guest = { enabled = false, baudIndex = 9, bits = "8n1" }
+    emu:networkReturned(math.huge)
+    h.net.current():drop()
+    Local.advance(4000)
+    emu:networkReturned(ms)
+  end
+
+  Local.resetRecords()
+  local from = #emu.log
+  reconnect(5000)
+  T.eq("the connect's are refused", { portLines(from), emu.decoders[1].guest.enabled }, { { NINE_SIX }, false })
+  Local.advance(30 * 1000)
+  T.eq("sent again once the endpoint is back, and once only", portLines(from), { NINE_SIX, NINE_SIX })
+  T.eq("so the port has them", emu.decoders[1].guest, { enabled = true, baudIndex = 5, bits = "8n1" })
+  T.falsy("with no outage reported", Local.fired("Endpoint Offline"))
+
+  from = #emu.log
+  emu:setOnline("DEC", 1, false)
+  Local.advance(30 * 1000)
+  emu:setOnline("DEC", 1, true)
+  Local.advance(30 * 1000)
+  T.truthy("an outage later", Local.fired("Endpoint Online"))
+  T.eq("needs none, as the port still has them", portLines(from), {})
+
+  reconnect(0)
+  local sends = #emu.serialSends
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("FIRST\r") })
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("SECOND\r") })
+  Local.advance(1000)
+  T.eq("a write before the next poll sends them first", emu.decoders[1].guest.enabled, true)
+  T.eq("and waits", #emu.serialSends, sends)
+  Local.advance(3000)
+  T.eq("then both writes go out, in order", {
+    emu.serialSends[sends + 1],
+    emu.serialSends[sends + 2],
+  }, {
+    { kind = "DEC", id = 1, data = "FIRST\r", guest = true },
+    { kind = "DEC", id = 1, data = "SECOND\r", guest = true },
+  })
+  Local.advance(30 * 1000)
+
+  -- Bound while the decoder is offline, and unbound before it is back.
+  emu:setOnline("DEC", 1, false)
+  emu.decoders[1].guest = { enabled = false, baudIndex = 9, bits = "8n1" }
+  from = #emu.log
+  OnBindingChanged(decoderSerial, "RS_232", true, 900, 1)
+  Local.advance(1000)
+  T.eq("a new binding's are refused too", { #portLines(from), emu.decoders[1].guest.enabled }, { 1, false })
+  C4:Unbind(900, 1)
+  OnBindingChanged(decoderSerial, "RS_232", false, 900, 1)
+  emu:setOnline("DEC", 1, true)
+  Local.advance(30 * 1000)
+  T.eq("and not sent again for a device that is gone", #portLines(from), 1)
+  C4:Bind(C4:GetDeviceID(), decoderSerial, 900, 1, "RS_232")
+  OnBindingChanged(decoderSerial, "RS_232", true, 900, 1)
+  Local.advance(3000)
 end
 
 T.section("Unbinding")

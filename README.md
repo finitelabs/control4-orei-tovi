@@ -290,7 +290,7 @@ waits its turn.
 
 For serial, the driver applies the device driver's serial settings (baud rate,
 data bits, parity, and stop bits) to the endpoint's RS-232 port when you bind
-it.
+it, or once the endpoint is back online if it was offline then.
 
 With [`Serial Pass-Through`](#serial-pass-through--two-way--send-only-) set to
 `Send Only`, the default, each command the device driver sends goes out of the

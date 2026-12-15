@@ -225,5 +225,12 @@ Seen on firmware 1.10.01, with the controller and its endpoints on one switch:
   Endpoint Offline and Endpoint Online each time.
 - With IGMP snooping and a querier on the endpoints' network, no video reached a
   port that had not asked for it, and the endpoints stayed online.
+- When the controller's own network came back after six minutes, it answered
+  Telnet before it had found its endpoints. Every one was still listed `Off` five
+  seconds later, and all were `On` at 15 seconds. Meanwhile
+  `TOV SET DEC 001 GUEST ON BR 5 BIT 8n1` answered
+  `[ERROR]Decoder 001 is offline.` So after a connect the driver waits two whole
+  polls before it reports an endpoint offline, and sends refused serial settings
+  again once the endpoint is back.
 - Telnet on the control LAN port (`02_CTRL`) answered throughout the flood.
   Telnet on `01_POE` did not.
