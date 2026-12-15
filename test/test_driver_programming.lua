@@ -770,6 +770,37 @@ do
     Local.advance(2 * POLL_MS)
   end
 
+  T.section("A bad poll, one with no answer, and another bad one")
+  do
+    local polls = 0
+    local handle = emu.handle
+    emu.handle = function(self, line, ...)
+      polls = polls + (line == "TOV GET STATUS" and 1 or 0)
+      return handle(self, line, ...)
+    end
+    Fixtures.clearFires()
+    emu:setOnline("DEC", 2, false)
+    Local.advance(POLL_MS)
+    T.eq("one bad poll", polls, 1)
+    -- Past the unanswered poll and the status the session then asks for, so that
+    -- the next one answered is a poll.
+    emu.unresponsive = true
+    Local.advance(POLL_MS + 23 * 1000)
+    emu.unresponsive = false
+    polls = 0
+    for _ = 1, 400 do
+      if polls == 0 then
+        Local.advance(100)
+      end
+    end
+    Local.advance(1000)
+    T.eq("another", polls, 1)
+    emu:setOnline("DEC", 2, true)
+    emu.handle = handle
+    Local.advance(3 * POLL_MS)
+    T.eq("are not two in a row", endpointFires(), {})
+  end
+
   T.section("The controller's network returns, and an endpoint does not")
   do
     Fixtures.clearFires()
