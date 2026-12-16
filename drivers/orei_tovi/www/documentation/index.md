@@ -188,7 +188,7 @@ use a larger size.
 <!-- #ifdef DRIVERCENTRAL -->
 
 1. Download the latest `control4-orei-tovi.zip` from
-   [DriverCentral](https://drivercentral.io).
+   [DriverCentral](https://drivercentral.io/platforms/control4-drivers/audio-video/orei-tovi).
 
 1. Extract and
    [install](https://www.control4.com/help/c4/software/cpro/dealer-composer-help/content/composerpro_userguide/adding_drivers_manually.htm)
@@ -900,7 +900,7 @@ by U.S. and Foreign Patents, patents in process, and are protected by trade
 secret or copyright law. Dissemination of this information or reproduction of
 this material is strictly forbidden unless prior written permission is obtained
 from Finite Labs LLC. For the latest information, please visit
-https://drivercentral.io
+https://drivercentral.io/platforms/control4-drivers/audio-video/orei-tovi
 
 <!-- #endif -->
 

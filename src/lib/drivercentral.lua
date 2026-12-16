@@ -11,7 +11,7 @@ require("drivers-common-public.global.timer")
 local DriverCentral = { _licensed = true, _zeros = 0 }
 
 --- The product's id in DriverCentral's vendor panel, from the repo's `dc_pid` answer; 0 until the product exists.
-DriverCentral.PRODUCT_ID = 962
+DriverCentral.PRODUCT_ID = 1049
 
 --- The Driver Status a driver shows while the gate holds it stopped.
 DriverCentral.UNLICENSED_STATUS = "No active license"
