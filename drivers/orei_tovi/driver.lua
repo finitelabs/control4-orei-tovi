@@ -186,8 +186,6 @@ local heldErrors = {}
 local SERIAL_PASS_THROUGH_BY_FIRMWARE = {
   -- There is no SENDGUEST; guest mode carries bytes both ways.
   ["1.10.01"] = "Two-Way",
-  -- Guest mode has returned no reply, and source changes stopped while it was in use.
-  ["1.10.03"] = "Send Only",
 }
 
 --- The serial pass-through the controller's firmware leaves, if it leaves only one.
@@ -1221,8 +1219,14 @@ local function routeSignal(decoder, encoder, signal)
     local audio = signal == Protocol.Signal.AUDIO or signal == Protocol.Signal.ALL
     local decoders = {}
     if decoder == 0 then
+      -- An offline decoder is refused, and still takes the route once it is back.
       for _, endpoint in ipairs(system:list(DEC)) do
         decoders[#decoders + 1] = endpoint.id
+      end
+      for _, line in ipairs(lines) do
+        if line:find("[ERROR]", 1, true) then
+          log:info("'%s': %s", command, line)
+        end
       end
     else
       decoders[1] = decoder

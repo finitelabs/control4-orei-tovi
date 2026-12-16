@@ -296,12 +296,11 @@ code until it is released, for up to 15 seconds. A code that cannot be sent, for
 example one of more than 390 Pronto words or one for an endpoint that is
 offline, is logged as a warning with the name of the connection.
 
-On firmware 1.10.01 the controller answers a short IR code at once, but takes
-three seconds over a code of more than 16 on/off pairs, which includes most TVs'
-codes and most codes that repeat, and runs no other command meanwhile. The code
-itself leaves the emitter right away. A held button on such a code repeats about
-every three seconds, and a source change or another code asked meanwhile waits
-its turn.
+The controller answers a short IR code at once, but takes three seconds over a
+code of more than 16 on/off pairs, which includes most TVs' codes and most codes
+that repeat, and runs no other command meanwhile. The code itself leaves the
+emitter right away. A held button on such a code repeats about every three
+seconds, and a source change or another code asked meanwhile waits its turn.
 
 For serial, the driver applies the device driver's serial settings (baud rate,
 data bits, parity, and stop bits) to the endpoint's RS-232 port when you bind
@@ -325,25 +324,20 @@ sends on its own, such as a TV turned on with its own remote, is not returned.
 If the controller refuses guest mode for an endpoint, its commands go out with
 no reply, and the Lua output says so once.
 
-Where the controller's firmware leaves only one of the two working, the driver
-uses that one and hides `Serial Pass-Through`, whatever it was set to:
+The controller also sends the end of each turn, the word `EXITGUEST`, out of the
+port. The driver ends that line before a command that ends in a carriage return
+or a line feed, and drops what the device says to it. A device whose commands
+end in neither reads `EXITGUEST` in front of the first command of the next turn.
 
-- On controller firmware 1.10.01, serial is always `Two-Way`. That firmware has
-  no command for `Send Only`, and on a system with the controller and its
-  endpoints all on 1.10.01, commands and replies both came through. The
-  controller also sends the end of each turn, the word `EXITGUEST`, out of the
-  port. The driver ends that line before a command that ends in a carriage
-  return or a line feed, and drops what the device says to it. A device whose
-  commands end in neither reads `EXITGUEST` in front of the first command of the
-  next turn.
-- On controller firmware 1.10.03, serial is always `Send Only`. No reply has
-  been seen to come back in guest mode there, and source changes have stopped
-  working while `Two-Way` was in use.
+Controller firmware 1.10.01 has no command for `Send Only`. On it, serial is
+always `Two-Way`, whatever `Serial Pass-Through` was set to, and the property is
+hidden. On any other firmware the property decides. `Two-Way` has been tested on
+1.10.01 and 1.10.03. The controller's firmware is under
+[`Controller Firmware`](#controller-firmware-read-only).
 
-On any other firmware, `Serial Pass-Through` is shown and decides. The
-controller's firmware is under
-[`Controller Firmware`](#controller-firmware-read-only). The
-[Send Serial](#commands) command goes out the same way.
+The [Send Serial](#commands) command goes out the same way. The controller
+refuses it, and the Lua output says so, for an endpoint whose RS-232 port has
+not been set up, which binding a serial device driver to it does.
 
 ## Driver Setup
 

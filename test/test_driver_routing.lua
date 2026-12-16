@@ -17,6 +17,7 @@
 --   * routes are read from each decoder's detail block: the From column is its
 --     whole route, which a signal pinned on its own does not follow, and a change
 --     there has the decoder's detail read;
+--   * a route to every decoder that an offline one refuses is made for the others;
 --   * No Source clears the whole route too, once the signals that stay are pinned
 --     where the detail block has them, and All Signals routes the whole decoder;
 --   * an endpoint's detail is read whatever its name is.
@@ -411,6 +412,26 @@ do
     "Encoder 2 - Cable",
     "Encoder 3 - TX3",
   })
+end
+
+T.section("A route to every decoder while one is offline")
+do
+  emu:setOnline("DEC", 2, false)
+  Local.resetRecords()
+  log:setLogMode("Print")
+  local _, _, output = T.capture(function()
+    ExecuteCommand("Route", { Decoder = "All Decoders", Encoder = "Encoder 3 - TX3", Signal = "Video" })
+    Local.advance(500)
+  end)
+  log:setLogMode("")
+  T.eq("reaches the others", { emu.decoders[1].routes.video, emu.decoders[4].routes.video }, { 3, 3 })
+  T.contains("and Control4 hears of it at once", ioc(), "1002>2000 V")
+  T.contains("as for the one that takes it when it is back", ioc(), "1002>2001 V")
+  T.excludes("it is no failure", output, "failed")
+  T.contains("and the log names the offline one", output, "Decoder 002 is offline.")
+  emu:setOnline("DEC", 2, true)
+  ExecuteCommand("Route", { Decoder = "All Decoders", Encoder = "No Source", Signal = "Video" })
+  Local.advance(1000)
 end
 
 T.section("Routing presets")

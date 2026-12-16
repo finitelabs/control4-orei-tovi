@@ -13,8 +13,8 @@
 
 local Protocol = {}
 
---- The longest command the API reference allows, without its CR. Firmware 1.10.01
---- refused an IR SEND line of over 1984 characters, which MAX_IR_WORDS stays within.
+--- The longest command the API reference allows, without its CR. A controller
+--- refuses an IR SEND line of over 1984 characters, which MAX_IR_WORDS stays within.
 --- @type integer
 Protocol.MAX_COMMAND_LENGTH = 1998
 
@@ -22,10 +22,10 @@ Protocol.MAX_COMMAND_LENGTH = 1998
 --- @type integer
 Protocol.MAX_IR_WORDS = 390
 
---- Bytes per SENDGUEST HEX command: 30 characters of prefix plus 3 per byte must
---- stay under the command buffer, with headroom.
+--- Bytes per SENDGUEST HEX command. Firmware 1.10.03 refuses more than 200
+--- characters of hex, spaces included, which is 67 bytes.
 --- @type integer
-Protocol.MAX_SERIAL_CHUNK = 512
+Protocol.MAX_SERIAL_CHUNK = 64
 
 --- Endpoint kinds as the API spells them.
 --- @enum EndpointKind
@@ -555,17 +555,21 @@ function Protocol.isGreeting(lines)
   return false
 end
 
---- Finds the first [ERROR] line of a response.
+--- Finds the first [ERROR] line of a response. A command for id 000 prints one for
+--- each endpoint that refused it and then a [SUCCESS] for the others: it succeeded.
 --- @param lines string[] The response lines.
 --- @return string|nil message The error text after "[ERROR]", or nil when the command succeeded.
 function Protocol.responseError(lines)
+  local first
   for _, line in ipairs(lines or {}) do
     local message = line:match("^%s*%[ERROR%]%s*(.-)%s*$")
     if message then
-      return message ~= "" and message or "Unknown error"
+      first = first or (message ~= "" and message or "Unknown error")
+    elseif line:match("^%s*%[SUCCESS%]") then
+      return nil
     end
   end
-  return nil
+  return first
 end
 
 --- Whether a refusal says that the endpoint is offline ("Decoder 001 is offline.").

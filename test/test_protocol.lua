@@ -397,6 +397,16 @@ do
   T.eq("error text", Protocol.responseError({ "[ERROR]Decoder 999 does not exist." }), "Decoder 999 does not exist.")
   T.eq("success", Protocol.responseError({ "[SUCCESS]Set decoder 001 video from encoder 001." }), nil)
   T.eq("data block", Protocol.responseError(fixture("get_status.txt")), nil)
+  T.eq(
+    "refused by one endpoint of all, done by the others",
+    Protocol.responseError({ "[ERROR]Decoder 002 is offline.", "[SUCCESS]Set all decoders from encoder 002." }),
+    nil
+  )
+  T.eq(
+    "refused by every one",
+    Protocol.responseError({ "[ERROR]Decoder 001 is offline.", "[ERROR]Decoder 002 is offline." }),
+    "Decoder 001 is offline."
+  )
   -- As a controller sent them: the echo of the command, the reply, an empty line.
   T.eq(
     "an error behind its echo",
@@ -793,11 +803,16 @@ do
   T.eq("status", Protocol.getEndpointStatus(Protocol.Kind.DECODER, 3), "TOV GET DEC 003 STATUS")
   local hex = Protocol.sendGuestHex(Protocol.Kind.DECODER, 1, "Hi\r")
   T.eq("send guest hex", hex, { "TOV SET DEC 001 SENDGUEST HEX 48 69 0D" })
-  local long = Protocol.sendGuestHex(Protocol.Kind.DECODER, 1, string.rep("A", Protocol.MAX_SERIAL_CHUNK + 1))
-  T.eq("send guest hex chunks", #long, 2)
+  -- A controller refuses more than 200 characters of hex, spaces included.
+  local long = Protocol.sendGuestHex(Protocol.Kind.DECODER, 1, string.rep("0123456789", 20))
+  T.eq("200 bytes go out in four commands", #long, 4)
+  local sent = {}
   for i, command in ipairs(long) do
-    T.check("chunk " .. i .. " fits the buffer", #command <= Protocol.MAX_COMMAND_LENGTH, #command)
+    local message = command:match("^TOV SET DEC 001 SENDGUEST HEX (.+)$")
+    T.check("command " .. i .. " is one a controller takes", #message <= 200, #message)
+    sent[i] = Protocol.fromHex(message)
   end
+  T.eq("with every byte, in order", table.concat(sent), string.rep("0123456789", 20))
 end
 
 T.section("Raw command guard")
