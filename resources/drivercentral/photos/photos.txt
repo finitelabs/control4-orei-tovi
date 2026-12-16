@@ -1,2 +1,6 @@
 # <output name>|<query>: one listing photo per line, in upload order. README.md lists the fields.
-# 1-overview|img=overview.png&fit=1&t=Title%20of%20the%20photo&s=One%20sentence%20on%20what%20it%20shows.
+01-connections|img=composer-connections.png&fit=1&t=One%20AV%20switch&s=Each%20encoder%20is%20an%20input%20and%20each%20decoder%20an%20output%20of%20one%20Control4%20AV%20switch.
+02-programming|img=composer-programming.png&fit=1&t=Programming&s=Switch%20a%20room%20when%20a%20source%20turns%20on%2C%20and%20turn%20on%20its%20display%2C%20with%20every%20endpoint%20by%20name.
+03-pass-through|img=composer-pass-through.png&fit=1&t=IR%20and%20RS-232%20pass-through&s=Control4%20drivers%20control%20the%20equipment%20at%20each%20endpoint%20through%20the%20matrix.
+04-follows-video|img=composer-follows-video.png&fit=1&t=Follows%20video&s=Audio%2C%20USB%2C%20IR%2C%20RS-232%20and%20CEC%20follow%20video%2C%20or%20switch%20on%20their%20own.
+05-monitoring|img=composer-monitoring.png&fit=1&t=Monitoring&s=An%20alert%20when%20an%20encoder%20or%20decoder%20stays%20offline%2C%20repeated%20until%20it%20is%20back.
