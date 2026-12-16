@@ -62,10 +62,6 @@ local LOW = Session.Priority.LOW
 --- Status blocks grow with the endpoint count; give them room.
 local STATUS_TIMEOUT_MS = 15 * ONE_SECOND
 
---- IR sends are short single commands; failing fast keeps a lost send from
---- holding up the rest of that emitter's queue.
-local IR_SEND_TIMEOUT_MS = 3 * ONE_SECOND
-
 --- Shortest status poll interval, matching the property's minimum in driver.xml.
 local MIN_POLL_INTERVAL_S = 5
 
@@ -774,10 +770,8 @@ local function attachEndpointBindings(kind, id)
       or IrEmitter:new({
         name = label .. " IR",
         send = function(words)
-          return controller:request(
-            Protocol.irSend(kind, id, words),
-            { priority = HIGH, timeoutMs = IR_SEND_TIMEOUT_MS }
-          )
+          -- Answered once the code has gone out, about three seconds later.
+          return controller:request(Protocol.irSend(kind, id, words), { priority = HIGH, slow = true })
         end,
         honorRepeat = function()
           return Properties["Honor IR Repeat Count"] ~= "No"
@@ -1775,9 +1769,10 @@ end
 --- Sends a command for programming and logs the outcome.
 --- @param command string The command.
 --- @param priority SessionPriority|nil The queue priority.
+--- @param slow boolean|nil Whether the controller answers it once it has run (see Session:request()).
 --- @return Deferred result The reply.
-local function sendCommand(command, priority)
-  return controller:request(command, { priority = priority or NORMAL }):next(function(lines)
+local function sendCommand(command, priority, slow)
+  return controller:request(command, { priority = priority or NORMAL, slow = slow }):next(function(lines)
     log:debug("'%s' -> %s", command, lines)
     return lines
   end, function(err)
@@ -1962,7 +1957,7 @@ function EC.Send_IR(tParams)
     log:warn("Send IR: %s", err)
     return
   end
-  sendCommand(Protocol.irSend(kind, id, words), HIGH)
+  sendCommand(Protocol.irSend(kind, id, words), HIGH, true)
 end
 
 function EC.Send_Serial(tParams)
