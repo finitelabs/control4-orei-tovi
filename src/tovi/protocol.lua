@@ -80,9 +80,10 @@ Protocol.RESOLUTIONS = {
 --- @type integer[]
 Protocol.BAUD_RATES = { 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200 }
 
---- Prefixes of commands that reset, re-address, or disconnect the system. The raw
---- command passthrough refuses them: a stray one can wipe the endpoint map or drop
---- the session the driver depends on.
+--- Prefixes of commands that reset, re-address, or disconnect the system, or that
+--- enter or leave serial guest mode. The raw command passthrough refuses them: a
+--- stray one can wipe the endpoint map, or drop the session the driver depends on
+--- or take the command line from under it.
 --- @type string[]
 local DENIED_PATTERNS = {
   "^TOV%s+SET%s+RESET",
@@ -391,7 +392,8 @@ function Protocol.applyWallPreset(wall, preset)
   return string.format("TOV APPLY WALL %02d PRESET %02d", wall, preset)
 end
 
---- Whether a raw command would reset, re-address, or disconnect the system.
+--- Whether a raw command would reset, re-address, or disconnect the system, or enter
+--- or leave serial guest mode.
 --- @param command string The raw command.
 --- @return boolean denied True if the passthrough must refuse it.
 function Protocol.isDenied(command)

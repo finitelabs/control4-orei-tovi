@@ -2261,7 +2261,10 @@ function EC.Send_Raw_Command(tParams)
     return
   end
   if Protocol.isDenied(command) then
-    log:warn("Refusing '%s': it resets, re-addresses, or disconnects the system", command)
+    log:warn(
+      "Refusing '%s': it resets, re-addresses, or disconnects the system, or enters or leaves serial guest mode",
+      command
+    )
     return
   end
   controller:request(command, { priority = NORMAL }):next(function(lines)

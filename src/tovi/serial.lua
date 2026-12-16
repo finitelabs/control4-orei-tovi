@@ -112,7 +112,6 @@ function SerialPort:applySettings(settings)
     :next(function()
       log:info("%s set to %d baud %s", self._name, settings.baud, bits)
       self._settingsFailure = nil
-      -- Only the newest settings' answer releases the writes.
       if self._settling == settling then
         self._settling = nil
         self._heldUntil = C4:GetTime() + LISTENER_RESTART_MS
