@@ -9,14 +9,13 @@
 --     the bound driver as SERIAL_DATA; sends queued meanwhile share the stay, a
 --     route waits only until the device has answered, and the command line is
 --     given back. Where guest mode is refused, or the bytes hold EXITGUEST, they
---     go out as SENDGUEST HEX. Send Only, the default, they always do, and the
---     controller is never put in guest mode; the driver takes it back out if
---     another client does, from a new connection. The bound driver's
---     <serialsettings> configure the port either way, once the endpoint is there
---     to take them. On controller firmware 1.10.01 serial is always Two-Way, with
---     the property hidden; on any other firmware the
---     property decides. Send Serial goes out the same way, through the endpoint's
---     port. A status poll waits for its turn behind a stay, and is not skipped;
+--     go out as SENDGUEST HEX. Send Only, they always do, and the controller is
+--     never put in guest mode; the driver takes it back out if another client
+--     does, from a new connection. The bound driver's <serialsettings> configure
+--     the port either way, once the endpoint is there to take them. On controller
+--     firmware 1.10.01 serial is always Two-Way, with the property hidden; on any
+--     other firmware the property decides. Send Serial goes out the same way,
+--     through the endpoint's port. A status poll waits for its turn behind a stay, and is not skipped;
 --   * RS-232 Follows Video skips a decoder whose port is set up for a bound
 --     driver, which the controller would refuse, and says so once;
 --   * what a controller refuses is logged and costs nothing else: SENDGUEST on
@@ -30,16 +29,15 @@ local Fixtures = require("tovi_fixtures")
 local Local = Fixtures.Local
 local log = require("lib.logging")
 
-T.section("Serial Pass-Through defaults to Send Only")
+T.section("Serial Pass-Through defaults to Two-Way")
 do
   Fixtures.loadProperties()
-  T.eq("driver.xml default", Properties["Serial Pass-Through"], "Send Only")
+  T.eq("driver.xml default", Properties["Serial Pass-Through"], "Two-Way")
 end
 
--- Most serial sections here are about Two-Way, which is not the default, on
--- controller firmware the driver has no entry for, where the property decides.
+-- Controller firmware the driver has no entry for, where the property decides.
 local h = Fixtures.boot({
-  properties = { ["IP Address"] = "192.168.6.100", ["Serial Pass-Through"] = "Two-Way" },
+  properties = { ["IP Address"] = "192.168.6.100" },
   emulator = {
     firmware = "1.11.00(L)",
     encoders = { [1] = {}, [2] = {}, [3] = {} },
