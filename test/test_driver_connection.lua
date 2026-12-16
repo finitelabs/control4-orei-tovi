@@ -125,6 +125,20 @@ do
   T.eq("conditional", TC.CONTROLLER_CONNECTED("CONTROLLER_CONNECTED", { VALUE = "Connected" }), true)
 end
 
+T.section("An address nothing answers on")
+do
+  h.net.silent = true
+  h.net.current():drop()
+  Local.advance(20 * 1000)
+  T.contains("is given up", Properties["Driver Status"], "Connection timed out")
+  local attempts = #h.net.clients
+  Local.advance(60 * 1000)
+  T.check("and tried again", #h.net.clients > attempts, #h.net.clients - attempts .. " more")
+  h.net.silent = false
+  Local.advance(60 * 1000)
+  T.eq("until something does", Properties["Driver Status"], "Connected")
+end
+
 T.section("Controller drops the connection")
 do
   Local.resetRecords()

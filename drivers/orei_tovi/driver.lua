@@ -14,8 +14,8 @@
 --   * gives every discovered encoder and decoder an IR_OUT and an RS_232 provider
 --     binding, so ordinary Control4 IR and serial device drivers (TVs, Apple TV,
 --     receivers) bind straight to the endpoint the device is wired to.
--- The controller pushes nothing, so everything it does not report on its own
--- comes from polling; the API reference this is built against is FW 1.10.03.
+-- The controller reports no change of its own, so state comes from polling; the API
+-- reference this is built against is FW 1.10.03.
 
 --#ifndef DRIVERCENTRAL
 DRIVER_GITHUB_REPO = "finitelabs/control4-orei-tovi"
@@ -790,7 +790,8 @@ local function attachEndpointBindings(kind, id)
       or IrEmitter:new({
         name = label .. " IR",
         send = function(words)
-          -- Answered once the code has gone out, about three seconds later.
+          -- A code of more than 16 burst pairs is answered three seconds after it goes
+          -- out, which `slow` keeps out of the measured answer time.
           return controller:request(Protocol.irSend(kind, id, words), { priority = HIGH, slow = true })
         end,
         honorRepeat = function()

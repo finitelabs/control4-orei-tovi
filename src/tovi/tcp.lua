@@ -137,11 +137,13 @@ function TcpTransport:connect(host, port)
 end
 
 --- Writes bytes to the socket. A 0xFF data byte goes out doubled, as Telnet
---- requires; only bytes for an RS-232 port in guest mode can hold one.
+--- requires; only bytes for an RS-232 port in guest mode can hold one. With the
+--- socket down, as when it drops during guest mode, the bytes are dropped.
 --- @param data string The bytes.
 function TcpTransport:write(data)
   if not self._client or not self._connected then
-    error("not connected")
+    log:debug("TcpTransport(%s) is not connected; nothing written", self._name)
+    return
   end
   self._client:Write((data:gsub("\255", "\255\255")))
 end

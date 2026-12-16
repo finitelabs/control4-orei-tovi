@@ -1002,11 +1002,23 @@ function Session:_send(data)
     self._owed[OWED_KEEP + 1] = nil
   end
   self._typed, self._typedEchoed, self._typedAnswered = data, false, false
-  local ok, err = pcall(self._write, data .. "\r")
+  self:_writeOrLose(data .. "\r")
+end
+
+--- Writes to the transport. A write that raises is reported and ends the session.
+--- @private
+--- @param data string The bytes.
+--- @return boolean written False when the session is lost.
+function Session:_writeOrLose(data)
+  local ok, err = pcall(self._write, data)
   if not ok then
     log:error("Failed to write to the controller: %s", err)
+    --#ifdef DRIVERCENTRAL
+    diagnostics:captureError(tostring(err), nil, "ToviSession.Write")
+    --#endif
     self:_lost("Write failed")
   end
+  return ok
 end
 
 --- @private
@@ -1223,10 +1235,7 @@ function Session:_guestEndLine(lineEnd)
   local guest = self._guest
   guest.phase = "line"
   log:ultra("Session(%s) guest -> %s", self._name, Protocol.toHexBytes(lineEnd))
-  local ok, err = pcall(self._write, lineEnd)
-  if not ok then
-    log:error("Failed to write to the controller: %s", err)
-    self:_lost("Write failed")
+  if not self:_writeOrLose(lineEnd) then
     return
   end
   local generation = self._generation
@@ -1282,10 +1291,7 @@ function Session:_guestWrite(exchange)
   guest.answered = false
   guest.quiet = false
   log:ultra("Session(%s) guest -> %s", self._name, Protocol.toHexBytes(exchange.bytes))
-  local ok, err = pcall(self._write, exchange.bytes)
-  if not ok then
-    log:error("Failed to write to the controller: %s", err)
-    self:_lost("Write failed")
+  if not self:_writeOrLose(exchange.bytes) then
     return "Write failed"
   end
   local generation = self._generation
@@ -1429,11 +1435,7 @@ function Session:_guestLeave()
   -- No CR: guest mode answers the token alone, and the CR that brings the prompt
   -- back goes out only behind the verdict.
   log:ultra("Session(%s) guest -> %s", self._name, Protocol.guestExit())
-  local ok, err = pcall(self._write, Protocol.guestExit())
-  if not ok then
-    log:error("Failed to write to the controller: %s", err)
-    self:_lost("Write failed")
-  end
+  self:_writeOrLose(Protocol.guestExit())
 end
 
 --- Guest mode is over: a bare CR, its prompt and the quiet after it bring the command line back.
@@ -1503,12 +1505,7 @@ end
 --- @return boolean written False when the write failed and the session is lost.
 function Session:_syncWrite(data)
   log:ultra("Session(%s) sync -> %s", self._name, (data:gsub("\r", "<CR>")))
-  local ok, err = pcall(self._write, data)
-  if not ok then
-    log:error("Failed to write to the controller: %s", err)
-    self:_lost("Write failed")
-  end
-  return ok
+  return self:_writeOrLose(data)
 end
 
 --- Records how long the controller took to answer something in this attempt.

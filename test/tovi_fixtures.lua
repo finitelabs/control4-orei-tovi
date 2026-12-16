@@ -1588,7 +1588,8 @@ end
 --- arrive through the virtual clock after `latencyMs`.
 --- @param emu table The emulator.
 --- @param opts table|nil { latencyMs = 5, refuse = false, separateReads = false }
---- @return table net { clients = {...}, restore = fn, refuse = bool, separateReads = bool, connect = fn }
+--- @return table net { clients = {...}, restore = fn, refuse = bool, separateReads = bool, connect = fn },
+---   and `silent` to set for an address nothing answers on.
 function Fixtures.network(emu, opts)
   opts = opts or {}
   local net = {
@@ -1699,6 +1700,9 @@ function Fixtures.network(emu, opts)
     function client:ReadUpTo() end
     function client:Connect(host, port)
       self.host, self.port = host, port
+      if net.silent then
+        return self
+      end
       C4:SetTimer(net.latencyMs, function()
         if net.refuse then
           if self.onError then

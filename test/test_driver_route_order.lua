@@ -200,7 +200,11 @@ do
     h.net.current():drop()
     Local.advance(1000)
   end)
-  T.contains("but stops with the connection, and says so", output, "Routing stopped: the connection was lost with 1 decoder(s) to go")
+  T.contains(
+    "but stops with the connection, and says so",
+    output,
+    "Routing stopped: the connection was lost with 1 decoder(s) to go"
+  )
   Local.advance(30000)
 end
 

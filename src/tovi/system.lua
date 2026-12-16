@@ -1,8 +1,8 @@
 -- What the driver knows about the ToVi system: every registered encoder and
 -- decoder, their health, and their routes, built from polled status blocks.
 --
--- The controller pushes nothing, so health comes from TOV GET STATUS: NET for
--- reachability, Sig for an encoder's input, HDMI for a decoder's display. Each
+-- The controller reports no change of its own, so health comes from TOV GET STATUS:
+-- NET for reachability, Sig for an encoder's input, HDMI for a decoder's display. Each
 -- apply*() call returns the transitions it saw, and the driver turns those into
 -- events and proxy notifications. Rules that keep programming sane:
 --

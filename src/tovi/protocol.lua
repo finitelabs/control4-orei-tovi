@@ -3,7 +3,8 @@
 -- The controller speaks an ASCII CLI over Telnet or its rear RS-232 port. Every
 -- user command starts with "TOV", ends with CR, and is answered with either a
 -- [SUCCESS]/[ERROR] line or a data block framed by rows of "=", followed by the
--- "X4UH-CB>" prompt. Nothing is pushed unsolicited, so state comes from polling.
+-- "X4UH-CB>" prompt. The controller reports no change of its own, so state comes
+-- from polling; the output of other clients' commands does arrive.
 --
 -- Everything here is pure (no C4 calls, no I/O) so it can be pinned by tests
 -- against the literal responses in the vendor API reference and against the
@@ -13,12 +14,8 @@
 
 local Protocol = {}
 
---- The longest command the API reference allows, without its CR. A controller
---- refuses an IR SEND line of over 1984 characters, which MAX_IR_WORDS stays within.
---- @type integer
-Protocol.MAX_COMMAND_LENGTH = 1998
-
---- Pronto words that fit one IR SEND after the "TOV SET DEC 001 IR SEND " prefix.
+--- Pronto words that fit one IR SEND after the "TOV SET DEC 001 IR SEND " prefix. A
+--- controller refuses a line of over 1984 characters.
 --- @type integer
 Protocol.MAX_IR_WORDS = 390
 

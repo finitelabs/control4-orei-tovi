@@ -641,6 +641,27 @@ do
   T.excludes("and the polls do not report the whole route back", ioc(), "1000>2000")
 end
 
+T.section("No Source on a decoder whose port is set up for serial pass-through")
+do
+  emu.decoders[1].guest.enabled = true
+  wholeRoute(1, 3)
+  local before = #emu.log
+  log:setLogMode("Print")
+  local _, _, output = T.capture(function()
+    ExecuteCommand("Route", { Decoder = "Decoder 1 - Living Room", Encoder = "No Source", Signal = "Video" })
+    Local.advance(1000)
+  end)
+  log:setLogMode("")
+  T.excludes(
+    "asks for no RS-232 route, which the controller refuses",
+    table.concat(switchesSince(before), "|"),
+    "RS232"
+  )
+  T.excludes("so none fails", output, "failed")
+  emu.decoders[1].guest.enabled = false
+  wholeRoute(1, 1)
+end
+
 T.section("No Source on a decoder with a whole route")
 do
   wholeRoute(1, 3)

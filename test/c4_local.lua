@@ -5,6 +5,8 @@
 --    all at once (ShimFireTimers); the driver's room-off delay, offline debounce,
 --    IR hold cap, and session timeouts need time that moves on command.
 --    Local.advance(ms) fires due timers in order; os.time() follows the clock.
+--  * A list of the Lua errors the driver caught and logged, which ends a suite in
+--    a failure.
 --  * Recording for proxy notifies, serial writes, fired events, and property
 --    writes (written through to Properties, as Director would), and the route
 --    the proxy was last told of for each output, which outlives resetRecords as
@@ -98,6 +100,30 @@ os.time = function(t)
     return realTime(t)
   end
   return math.floor(nowMs / 1000)
+end
+
+--------------------------------------------------------------------------------
+-- Unseen errors
+--------------------------------------------------------------------------------
+
+--- Lua errors that the driver's handlers, timers and promises caught. The driver
+--- only logs them, so T.finish fails on any.
+Local.errors = {}
+
+local function record(_, err)
+  Local.errors[#Local.errors + 1] = tostring(err)
+end
+ON_HANDLER_ERROR = record
+ON_TIMER_ERROR = record
+ON_UNHANDLED_REJECTION = function(err)
+  record(nil, err)
+end
+
+local T = require("testlib")
+local finish = T.finish
+function T.finish(...)
+  T.eq("no Lua error went unseen", Local.errors, {})
+  return finish(...)
 end
 
 --------------------------------------------------------------------------------

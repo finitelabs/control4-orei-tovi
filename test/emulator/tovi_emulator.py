@@ -440,7 +440,7 @@ class Controller:
         return reply.encode("latin-1") + PROMPT
 
     def from_port(self, kind, eid, data):
-        """Bytes from the device on a port; they pass only in guest mode for it."""
+        """Bytes from the device on a port, 0xFF undoubled; they pass only in guest mode for it."""
         if self.guest_per_session:
             hearers = [s for s in self.sessions if s.guest == (kind, eid)]
             in_guest = bool(hearers)
@@ -451,7 +451,6 @@ class Controller:
             log(f"PORT {kind} {eid:03d} -> {data!r} (dropped: not in guest mode)")
             return
         log(f"GUEST {kind} {eid:03d} -> {data!r}")
-        data = data.replace(b"\xff", b"\xff\xff")
         for session in hearers:
             session.send(data)
         self.flush()
