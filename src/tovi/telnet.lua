@@ -88,4 +88,13 @@ function TelnetFilter:filter(data)
   return table.concat(out), table.concat(replies)
 end
 
+--- Passes received bytes through unchanged, for guest mode.
+--- @param data string The received bytes.
+--- @return string text The bytes, after any carried over from the last read.
+function TelnetFilter:pass(data)
+  data = self._pending .. (data or "")
+  self._pending = ""
+  return data
+end
+
 return TelnetFilter

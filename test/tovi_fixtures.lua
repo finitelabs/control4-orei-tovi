@@ -17,7 +17,9 @@
 --   * TOV SET DEC|ENC n GUEST is refused until the port has been set GUEST ON,
 --     and a decoder whose port is set GUEST ON refuses an RS-232 route from any
 --     encoder but 000. An endpoint made with `guestPortDown = true` refuses it
---     as a controller did for a decoder whose guest port it could not connect to.
+--     as a controller did for a decoder whose guest port it could not connect to,
+--     and so does any endpoint for a second after GUEST ON or OFF, while it
+--     restarts its guest listener, as endpoints on firmware 1.10.01 did.
 -- It keeps routing, health and the settings the status blocks print, so what
 -- the driver sets shows up in the next status query. A decoder routes as an
 -- X4UH-CB on firmware 1.10.01 did. It has a whole route (`source = n`), which the
@@ -45,11 +47,11 @@
 -- a port with TX wired to RX would, and a function of the bytes returns its
 -- answer, or nil for none. `emu:fromPort(kind, id, bytes)` sends bytes from a
 -- port at any time. They reach a client only in guest mode for that port, every
--- client in the command line's and only that client in its own, with a 0xFF
--- doubled over Telnet; anywhere else they are dropped, as nothing a device sent
--- back after SENDGUEST appeared on a controller. `portReplies` records each, and
--- whether a client heard it. Whether a controller passes them on at all is not
--- established: with TX wired to RX on endpoint firmware 1.10.01 it did not.
+-- client in the command line's and only that client in its own, as they are,
+-- 0xFF undoubled, as an X4UH-CB on firmware 1.10.01 sent them; anywhere else
+-- they are dropped, as nothing a device sent back after SENDGUEST appeared on a
+-- controller, and nothing a device sent at a normal prompt appeared on one.
+-- `portReplies` records each, and whether a client heard it.
 --
 -- What the vendor's API reference describes and the controller does differently
 -- is an option:
@@ -78,7 +80,8 @@
 -- executes anything at all (`executes`), firmware older than 1.10.03 that does
 -- not know SENDGUEST (`sendGuest = "reject"`), how long the greeting takes to
 -- come (`bannerDelayMs`; 75 to 340 ms was seen), how long an answer takes
--- (`answerDelayMs`, `statusDelayMs`), and how long the prompt trails the block
+-- (`answerDelayMs`, `statusDelayMs`, and `longIrDelayMs` for an IR code of more
+-- than 16 burst pairs, which firmware 1.10.01 took 3 s over), and how long the prompt trails the block
 -- it follows (`promptDelayMs`; 300 ms was seen). Output is never reordered: what
 -- takes longer holds back what was asked after it.
 --
@@ -88,7 +91,8 @@
 -- `promptAfterExit = true`, --no-echo `echo = false`, --echo-fragments
 -- `echo = "fragments"`, --reference-wording `wording = "reference"`,
 -- --no-cr-prompt `answerBlank = false`, --no-blank-line
--- `blankBeforePrompt = false`, --no-sendguest `sendGuest = "reject"`,
+-- `blankBeforePrompt = false`, --no-sendguest `sendGuest = "reject"`, --long-ir-delay 3
+-- `longIrDelayMs = 3000`,
 -- --guest-per-session `guestScope = "session"`, and --banner welcome|prompt|none
 -- `banner = true | "prompt" | false`. Every other option is at its default there.
 -- Three endpoint settings are typed on its stdin while it runs: `route dec 2 enc 3`
@@ -213,11 +217,12 @@ Emulator.__index = Emulator
 ---   lan = {...}, macs = {...}, hostname = string, searchOrder = {...}, help = string | false,
 ---   banner = true | "prompt" | false, bannerDelayMs = integer, echo = true | false | "fragments",
 ---   blankBeforePrompt = bool, wording = "hardware" | "reference",
----   sendGuest = "accept" | "reject", guestScope = "line" | "session",
+---   firmware = string, sendGuest = "accept" | "reject", guestScope = "line" | "session",
 ---   exitMatch = "anywhere" | "write" | "line" | "never",
 ---   exitAtPrompt = "close" | "success" | "error" | "silent", exitInGuest = "success" | "close" | "refuse",
 ---   promptAfterExit = bool, answerBlank = bool, blankPrefix = string, executes = bool,
----   answerDelayMs = integer, statusDelayMs = integer, promptDelayMs = integer, deviceDelayMs = integer }
+---   answerDelayMs = integer, statusDelayMs = integer, longIrDelayMs = integer, promptDelayMs = integer,
+---   deviceDelayMs = integer }
 ---   Each encoder and decoder can also take `device = "echo" | fun(bytes): string|nil`.
 function Fixtures.emulator(opts)
   opts = opts or {}
@@ -229,7 +234,8 @@ function Fixtures.emulator(opts)
   -- Whether what is typed at the prompt is echoed: in one piece, not at all
   -- (false), or in pieces that each arrive alone ("fragments").
   emu.echo = opts.echo == nil or opts.echo
-  emu.firmware = "1.10.03(L)"
+  -- What TOV GET STATUS gives as the controller's firmware.
+  emu.firmware = opts.firmware or "1.10.03(L)"
   emu.encoders = {}
   emu.decoders = {}
   emu.log = {}
@@ -280,6 +286,9 @@ function Fixtures.emulator(opts)
   emu.answerDelayMs = opts.answerDelayMs or 0
   -- How long TOV GET STATUS takes, when that differs from everything else.
   emu.statusDelayMs = opts.statusDelayMs
+  -- How long IR SEND takes for a code of more than 16 burst pairs, when that
+  -- differs from everything else.
+  emu.longIrDelayMs = opts.longIrDelayMs
   -- How long the prompt trails the block it follows.
   emu.promptDelayMs = opts.promptDelayMs or 0
   -- False for the short text where the command list would be.
@@ -823,6 +832,11 @@ function Emulator:_type(conn, data)
   if self.statusDelayMs and line:upper():match("^%s*TOV GET STATUS") then
     delay = self.statusDelayMs
   end
+  local irWords = self.longIrDelayMs and line:upper():match("^%s*TOV SET %u+ %d+ IR SEND (.+)$")
+  -- 16 burst pairs are 32 words, behind the Pronto header's 4.
+  if irWords and select(2, irWords:gsub("%S+", "")) > 36 then
+    delay = self.longIrDelayMs
+  end
   if block and self.promptDelayMs > 0 then
     self:_print(body, { delayMs = delay })
     self:_print(prompt, { delayMs = delay + self.promptDelayMs, after = after })
@@ -1162,6 +1176,7 @@ function Emulator:_setEndpoint(kind, id, args, text)
   if state == "ON" or state == "OFF" then
     for _, targetId in ipairs(targets) do
       endpoints[targetId].guest = { enabled = state == "ON", baudIndex = tonumber(baud), bits = bits:lower() }
+      endpoints[targetId].listenerBackAt = Local.now() + 1000
     end
     return "[SUCCESS]Set serial guest mode config done."
   end
@@ -1177,7 +1192,7 @@ function Emulator:_setEndpoint(kind, id, args, text)
           kind:lower()
         )
       end
-      if endpoints[targetId].guestPortDown then
+      if endpoints[targetId].guestPortDown or Local.now() < (endpoints[targetId].listenerBackAt or 0) then
         return string.format("[ERROR]Connect to %s %03d guest port 6752 failed.", noun, targetId)
       end
     end
@@ -1345,9 +1360,9 @@ function Fixtures.network(emu, opts)
     return table.concat(out)
   end
 
-  --- Frames output as a Telnet server sends it: a 0xFF data byte is doubled.
+  --- Frames output as an X4UH-CB sends it: as it is.
   local function telnet(text)
-    return (text:gsub("\255", "\255\255"))
+    return text
   end
 
   C4.CreateTCPClient = function()

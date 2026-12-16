@@ -806,6 +806,7 @@ do
   Local.advance(100)
   local sends = #h.emu.serialSends
   other:Write("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1\r")
+  Local.advance(1100)
   other:Write("TOV SET DEC 001 GUEST\r")
   other:Write("PWR ON\r")
   T.truthy("the other client is in guest mode", other.guest)

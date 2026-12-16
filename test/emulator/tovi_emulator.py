@@ -64,6 +64,7 @@ Usage:
         [--exit-succeeds] [--prompt-after-exit] [--no-echo] [--echo-fragments]
         [--reference-wording] [--no-cr-prompt] [--no-blank-line] [--no-sendguest]
         [--guest-per-session] [--banner welcome|prompt|none] [--device-echo]
+        [--long-ir-delay SECONDS]
 
 While it runs, type on stdin:
     offline dec 2 | online dec 2 | signal enc 1 off | hdmi dec 1 off
@@ -269,6 +270,7 @@ class Controller:
         guest_per_session=False,
         banner="welcome",
         device_echo=False,
+        long_ir_delay=0,
     ):
         self.exit_succeeds = exit_succeeds
         self.prompt_after_exit = prompt_after_exit
@@ -280,6 +282,12 @@ class Controller:
         self.sendguest = sendguest
         self.guest_per_session = guest_per_session
         self.banner = banner
+        self.long_ir_delay = long_ir_delay
+        # While a long IR code is being answered the command line takes in
+        # nothing: what arrives, and new clients' greetings, wait here.
+        self.busy = False
+        self.backlog = collections.deque()
+        self.hold = 0
         self.help = load_help()
         self.encoders = {
             i: Endpoint("ENC", i, f"TX{i}") for i in range(1, encoders + 1)
@@ -303,9 +311,9 @@ class Controller:
         self.pending_reset = False
         self.guest = None
 
-    def emit(self, data, pause=False):
+    def emit(self, data, pause=False, to=None):
         """Queues command-line output for every client that is at the command line."""
-        for session in self.sessions:
+        for session in self.sessions if to is None else self.sessions & to:
             if data and not (self.guest_per_session and session.guest):
                 session.send(data)
                 if pause:
@@ -365,6 +373,9 @@ class Controller:
 
     def receive(self, session, data):
         """Input from one client: typing at the prompt, or in guest mode bytes for the port."""
+        if self.busy:
+            self.backlog.append((session, data))
+            return
         owner = session if self.guest_per_session else self
         while data and not session.closing:
             if owner.guest:
@@ -386,11 +397,36 @@ class Controller:
             if self.echo:
                 self.emit(b"\r\n")
             reply = self.handle(line, session)
+            if self.hold:
+                delay, self.hold = self.hold, 0
+                self.busy = True
+                if data:
+                    self.backlog.append((session, data))
+                # The answer goes to the clients there when the code was sent.
+                audience = set(self.sessions)
+                asyncio.get_running_loop().call_later(
+                    delay, self.release, reply, audience
+                )
+                break
             if reply is not None:
                 self.emit(self.frame(reply))
             if session.closing:
                 session.hang_up()
         self.flush()
+
+    def release(self, reply, audience):
+        """Answers the command that held the command line, then takes in what waited."""
+        self.emit(self.frame(reply), to=audience)
+        self.busy = False
+        self.flush()
+        while self.backlog and not self.busy:
+            session, data = self.backlog.popleft()
+            if session not in self.sessions:
+                continue
+            if data is None:
+                session.greet()
+            else:
+                self.receive(session, data)
 
     def to_port(self, owner, session, data):
         """Sends guest-mode bytes to the port. Returns what follows an EXITGUEST in them."""
@@ -701,6 +737,10 @@ class Controller:
             log(
                 f"IR -> {kind} {eid:03d}: {len(words)} words: {' '.join(words[:6])} ..."
             )
+            # Firmware 1.10.01 answered a code of more than 16 burst pairs (32
+            # words behind the 4-word header) 3 s late, and ran nothing else meanwhile.
+            if len(words) > 36:
+                self.hold = self.long_ir_delay
             return f"[SUCCESS]Send IR data to {noun} {eid:03d} done."
         m = match(r"^SENDGUEST (HEX|ASCII) (.+)$", args)
         if m and self.sendguest:
@@ -785,6 +825,12 @@ class Session(asyncio.Protocol):
         self.transport = transport
         self.controller.sessions.add(self)
         log(f"connect {transport.get_extra_info('peername')}")
+        if self.controller.busy:
+            self.controller.backlog.append((self, None))
+        else:
+            self.greet()
+
+    def greet(self):
         if self.controller.banner == "none":
             return
         if self.controller.banner == "welcome":
@@ -1001,6 +1047,14 @@ def parse_args(argv=None):
         help="put a device on every port that answers what leaves the port with the"
         " same bytes, as TX wired to RX would",
     )
+    parser.add_argument(
+        "--long-ir-delay",
+        type=float,
+        default=0,
+        metavar="SECONDS",
+        help="answer an IR code of more than 16 burst pairs this late and take in"
+        " nothing meanwhile, from any client, as firmware 1.10.01 did for 3 s",
+    )
     return parser.parse_args(argv)
 
 
@@ -1019,6 +1073,7 @@ def build(args):
         guest_per_session=args.guest_per_session,
         banner=args.banner,
         device_echo=args.device_echo,
+        long_ir_delay=args.long_ir_delay,
     )
 
 

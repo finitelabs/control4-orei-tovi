@@ -1,10 +1,10 @@
 -- A Telnet byte transport to the ToVi controller over a Control4 TCP client.
 --
 -- Wraps C4:CreateTCPClient (no driver.xml network binding, so nothing touches the
--- controller's shared network-binding pool) and runs every read through the
--- Telnet filter. Callbacks from a socket this transport has since replaced are
--- ignored by identity, so a late disconnect from an old socket can never tear
--- down the new one.
+-- controller's shared network-binding pool) and runs every read but those in
+-- guest mode through the Telnet filter. Callbacks from a socket this transport
+-- has since replaced are ignored by identity, so a late disconnect from an old
+-- socket can never tear down the new one.
 
 local log = require("lib.logging")
 local TelnetFilter = require("tovi.telnet")
@@ -27,6 +27,7 @@ local READ_SIZE = 4096
 --- @field onConnect fun() Called once the socket is up.
 --- @field onData fun(text: string) Called with Telnet-filtered text.
 --- @field onClose fun(reason: string) Called when the socket goes down (not after close()).
+--- @field raw (fun(): boolean)|nil Whether reads pass unfiltered (the command line is in guest mode).
 
 --- @class TcpTransport
 --- @field _name string Transport name.
@@ -36,6 +37,7 @@ local READ_SIZE = 4096
 --- @field _client table|nil The live C4 TCP client.
 --- @field _connected boolean Whether the socket is up.
 --- @field _telnet TelnetFilter Telnet filter for this socket.
+--- @field _raw (fun(): boolean)|nil Whether reads pass unfiltered.
 local TcpTransport = {}
 TcpTransport.__index = TcpTransport
 
@@ -51,6 +53,7 @@ function TcpTransport:new(opts)
   instance._client = nil
   instance._connected = false
   instance._telnet = TelnetFilter:new()
+  instance._raw = opts.raw
   return instance
 end
 
@@ -81,7 +84,13 @@ function TcpTransport:connect(host, port)
     if socket ~= self._client then
       return
     end
-    local text, replies = self._telnet:filter(data)
+    local text, replies
+    if self._raw and self._raw() then
+      -- In guest mode the controller sends an endpoint port's bytes as they are, 0xFF undoubled.
+      text, replies = self._telnet:pass(data), ""
+    else
+      text, replies = self._telnet:filter(data)
+    end
     if replies ~= "" then
       socket:Write(replies)
     end

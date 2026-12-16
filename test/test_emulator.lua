@@ -950,6 +950,12 @@ do
   T.eq("and the command line goes on", b.ask(""), "\r\n" .. PROMPT)
 
   b.ask("TOV SET DEC 003 GUEST ON BR 5 BIT 8n1")
+  T.eq(
+    "and so is an entry within a second of GUEST ON, while the decoder restarts its guest listener",
+    enter(),
+    line("TOV SET DEC 003 GUEST", "[ERROR]Connect to decoder 003 guest port 6752 failed.")
+  )
+  Local.advance(1100)
   local other = b.connect()
   T.eq("entering it prints the echo and no prompt", enter(), "TOV SET DEC 003 GUEST\r\n")
   T.truthy("the command line is in guest mode", emu.console.guest)
@@ -1007,6 +1013,7 @@ do
   -- The reference shows a prompt after the verdict.
   b = bench({ promptAfterExit = true })
   b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1")
+  Local.advance(1100)
   b.ask("TOV SET DEC 001 GUEST")
   T.eq("with a prompt after the verdict", b.send("EXITGUEST"), "[SUCCESS]Exit guest.\r\n\r\n" .. PROMPT)
   b.close()
@@ -1017,6 +1024,7 @@ do
   local function inGuest(exitMatch)
     local b = bench({ exitMatch = exitMatch })
     b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1")
+    Local.advance(1100)
     b.ask("TOV SET DEC 001 GUEST")
     return b
   end
@@ -1041,6 +1049,7 @@ do
   local function ported(exitMatch)
     local b = bench({ guestScope = "session", exitMatch = exitMatch })
     b.ask("TOV SET DEC 000 GUEST ON BR 5 BIT 8n1")
+    Local.advance(1100)
     return b
   end
   local b = ported()
@@ -1110,6 +1119,7 @@ do
   local emu = b.emu
   local other = b.connect()
   b.ask("TOV SET DEC 000 GUEST ON BR 5 BIT 8n1")
+  Local.advance(1100)
   local verdict = line("TOV SET DEC 001 SENDGUEST HEX 48 65", "[SUCCESS]Set decoder 001 serial guest message success.")
   T.eq("SENDGUEST prints its verdict", b.ask("TOV SET DEC 001 SENDGUEST HEX 48 65"), verdict)
   Local.advance(1000)
@@ -1127,7 +1137,7 @@ do
   T.eq("another port's bytes are dropped", b.client.received, "")
   emu:fromPort("DEC", 1, "\255\0A")
   Local.advance(20)
-  T.eq("a 0xFF from the port arrives doubled over Telnet", b.client.received, "\255\255\0A")
+  T.eq("a 0xFF from the port arrives as it is, not doubled", b.client.received, "\255\0A")
   T.eq("EXITGUEST ends guest mode as before", b.send("EXITGUEST"), EXITED)
   Local.advance(1000)
   T.eq("and nothing comes after it", b.client.received, EXITED)
@@ -1146,6 +1156,7 @@ do
   b = bench({ guestScope = "session", decoders = { [1] = { device = "echo" } } })
   other = b.connect()
   b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1")
+  Local.advance(1100)
   b.ask("TOV SET DEC 001 GUEST")
   other.received = ""
   b.send("PING\r")
@@ -1187,6 +1198,23 @@ do
     block("TOV GET STATUS", b.emu:statusBlock())
       .. line("TOV GET GPIO 1 LEVEL", "[SUCCESS]Get GPIO 01 real input level 1.")
   )
+  b.close()
+
+  -- Firmware 1.10.01 answered an IR code of 17 burst pairs or more 3 s late, and
+  -- one of 16 or fewer at once.
+  b = bench({ longIrDelayMs = 3000 })
+  local pairs16 = "TOV SET DEC 001 IR SEND 0000 006D 0000 0010" .. string.rep(" 0016 0016", 16)
+  local pairs17 = "TOV SET DEC 001 IR SEND 0000 006D 0000 0011" .. string.rep(" 0016 0016", 17)
+  T.eq(
+    "16 burst pairs are answered at once",
+    b.reads(pairs16 .. "\r"),
+    { line(pairs16, "[SUCCESS]Send IR data to decoder 001 done.") }
+  )
+  T.eq("17 are not", b.ask(pairs17), pairs17 .. "\r\n")
+  Local.advance(2900)
+  T.eq("not for close to 3 s", b.client.received, pairs17 .. "\r\n")
+  Local.advance(200)
+  T.eq("and then are", b.client.received, line(pairs17, "[SUCCESS]Send IR data to decoder 001 done."))
   b.close()
 
   b = bench({ answerDelayMs = 200 })
