@@ -22,7 +22,9 @@ Control4's IR and serial drivers reach the equipment behind it.
 - IR and RS-232 connections for every encoder and decoder, with a serial
   device's replies returned to its driver
 - Endpoint health monitoring with offline, online and alert events
-- Programming commands for routing, presets, CEC, relays and endpoint control
+- Events when a source's signal or a display comes or goes
+- Programming commands for routing, display power, CEC, relays, and routing and
+  video wall presets
 - Route changes made in OREI's app or web interface shown in Control4
 
 ## System requirements
