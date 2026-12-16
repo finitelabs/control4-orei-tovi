@@ -249,6 +249,7 @@ end
 --- Forgets everything.
 function System:reset()
   self._endpoints = {}
+  self.firmware, self.hostname = nil, nil
   self:save()
 end
 
@@ -555,7 +556,12 @@ end
 function System:dueAlerts(now, thresholdS, repeatS, held)
   local due = {}
   for _, endpoint in pairs(self._endpoints) do
-    if not endpoint.online and endpoint.offlineSince and not (held and held(endpoint)) then
+    if
+      endpoint.misses >= OFFLINE_POLLS
+      and not endpoint.online
+      and endpoint.offlineSince
+      and not (held and held(endpoint))
+    then
       local offlineFor = now - endpoint.offlineSince
       if endpoint.alerts == 0 then
         if offlineFor >= thresholdS then

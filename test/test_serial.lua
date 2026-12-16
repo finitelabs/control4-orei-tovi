@@ -3,7 +3,9 @@
 --     the endpoint takes guest mode again after the newest of them, whichever
 --     answer comes first;
 --   * settings an offline endpoint refused are sent again once it is back, ahead
---     of anything the bound driver sends, until the endpoint has taken them.
+--     of anything the bound driver sends, until the endpoint has taken them;
+--   * so are settings whose answer was lost, and those of a port that is found off;
+--   * the wait is not stretched by a controller's clock that is set back.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_serial.lua)
 
@@ -12,6 +14,7 @@ local Local = require("c4_local")
 local deferred = require("deferred")
 local log = require("lib.logging")
 local SerialPort = require("tovi.serial")
+local Session = require("tovi.session")
 
 local NINE_SIX = { baud = 9600, dataBits = 8, parity = "n", stopBits = 1 }
 
@@ -184,6 +187,94 @@ do
   T.eq("the refusal is warned of once", warnings, 1)
   T.eq("it is tried, and fails as it would have", port.exchanges, { "PWR?\r" })
   T.eq("after one more try at the settings", #port.requests, 2)
+end
+
+T.section("Settings whose answer was lost, or found no room in the queue, are sent again")
+do
+  for _, failure in ipairs({ Session.TIMED_OUT, Session.QUEUE_FULL }) do
+    local port = newPort()
+    port.reachable = true
+    port.serial:applySettings(NINE_SIX)
+    port.requests[1].answer:reject(failure)
+    port.serial:retrySettings()
+    T.eq(failure, #port.requests, 2)
+    port.requests[2].answer:resolve({})
+    port.serial:retrySettings()
+    T.eq("once the endpoint has them, no more", #port.requests, 2)
+  end
+end
+
+T.section("A port that had the settings and turns out to be off")
+do
+  local port = newPort()
+  port.reachable = true
+  port.serial:noteDisabled()
+  port.serial:retrySettings()
+  T.eq("has none to send before the first", #port.requests, 0)
+  port.serial:applySettings(NINE_SIX)
+  port.serial:noteDisabled()
+  port.serial:retrySettings()
+  T.eq("nor while they are on their way", #port.requests, 1)
+  port.requests[1].answer:resolve({})
+  port.serial:noteDisabled()
+  port.serial:retrySettings()
+  T.eq("gets them again", #port.requests, 2)
+
+  port.serial:applySettings(nil)
+  port.serial:noteDisabled()
+  port.serial:retrySettings()
+  T.eq("but not for a device that declares none", #port.requests, 2)
+end
+
+T.section("The wait for the endpoint's listener does not follow the controller's clock")
+do
+  local realGetTime = C4.GetTime
+  local HOUR_MS = 3600 * 1000
+  local port = newPort()
+  port.serial:applySettings(NINE_SIX)
+  port.requests[1].answer:resolve({})
+  function C4:GetTime()
+    return realGetTime(self) - HOUR_MS
+  end
+  port.serial:send("ONE\r")
+  Local.advance(1600)
+  T.eq("set back during the wait", port.exchanges, { "ONE\r" })
+  C4.GetTime = realGetTime
+
+  port.serial:applySettings(NINE_SIX)
+  port.requests[2].answer:resolve({})
+  Local.advance(60 * 1000)
+  function C4:GetTime()
+    return realGetTime(self) - HOUR_MS
+  end
+  port.serial:send("TWO\r")
+  C4.GetTime = realGetTime
+  T.eq("or long after it", port.exchanges, { "ONE\r", "TWO\r" })
+end
+
+T.section("Newer settings that fail during that wait")
+do
+  local port = newPort()
+  port.serial:applySettings(NINE_SIX)
+  port.requests[1].answer:resolve({})
+  Local.advance(200)
+  port.serial:send("PWR?\r")
+  port.serial:applySettings(NINE_SIX)
+  port.requests[2].answer:reject("no")
+  T.eq("do not send the write early", #port.exchanges, 0)
+  Local.advance(1400)
+  T.eq("it goes out when the wait ends", port.exchanges, { "PWR?\r" })
+end
+
+T.section("A port that is stopped")
+do
+  local port = newPort()
+  port.serial:applySettings(NINE_SIX)
+  port.requests[1].answer:resolve({})
+  port.serial:send("PWR ON\r")
+  port.serial:stop()
+  Local.advance(5000)
+  T.eq("drops the write it held", #port.exchanges, 0)
 end
 
 T.section("Refused settings are forgotten with the device that asked for them")

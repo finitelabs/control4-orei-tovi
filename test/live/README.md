@@ -57,7 +57,7 @@ hardware. Nothing here ships or runs in CI.
   port at once. `help` lists the other commands.
 - `tovi_probe.py` talks Telnet to a real X4UH-CB (or the emulator) one step at a
   time and logs every byte sent and received with its timing, on one or more
-  connections at once. It is how the behaviour recorded in
+  connections at once. It is how the behavior recorded in
   `docs/hardware-validation.md` was captured. `python3 -I test/live/tovi_probe.py --help`
   lists the steps. Disconnect the driver first (clear its **IP Address**): it
   shares the controller's one command line.

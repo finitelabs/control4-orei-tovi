@@ -137,8 +137,8 @@ local pollDue = false
 --- Whether the controller was connected at the last state change (edge detection).
 local wasConnected = false
 --#ifdef DRIVERCENTRAL
---- Set while a restored license restarts the connection the license gate stopped. The gate froze the connection
---- state, so the restart's CONNECTING is no edge; what it ends in is.
+--- Set while a restored license restarts the connection the license gate stopped. The gate left wasConnected as it
+--- was, so the restart's CONNECTING is no edge; what it ends in is.
 local resuming = false
 --#endif
 --- "output:leg" -> input connection last reported to the proxy.
@@ -170,7 +170,7 @@ local heldOffline = {}
 --- endpoint key -> os.time() until which its outage events are held back.
 --- @type table<string, integer>
 local quietUntil = {}
---- Whether at least one endpoint was offline at the last count (for All Endpoints Online).
+--- Whether an outage that was announced is still open (for All Endpoints Online).
 local anyOffline = false
 --- Encoder inputs and decoder outputs this size of the driver declares.
 local encoderSlots, decoderSlots = 0, 0
@@ -654,7 +654,8 @@ local function updateSummary()
     withdraw("All Endpoints Online")
     announce("All Endpoints Online")
   end
-  anyOffline = offline > 0
+  -- An outage held back after a reboot was not announced, so its end is not either.
+  anyOffline = offline > 0 and (anyOffline or offline > TableLength(heldOffline))
 end
 
 --------------------------------------------------------------------------------
@@ -849,10 +850,32 @@ local function attachEndpointBindings(kind, id)
       end
     end
     OBC[bindingId] = function(_idBinding, _strClass, bIsBound, otherDeviceId)
-      if bIsBound then
+      -- Without a connection, as when Director calls this at start-up, the settings
+      -- go out on connect.
+      if bIsBound and controller and controller:getState() == Controller.State.CONNECTED then
         syncSerialBinding(bindingId, otherDeviceId)
       end
     end
+  end
+end
+
+--- An endpoint's serial port, once its bindings are there.
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+--- @return SerialPort|nil port
+local function serialPortOf(kind, id)
+  local binding = bindings:getDynamicBinding(constants.NS_SERIAL, System.key(kind, id))
+  return binding and serialPorts[binding.bindingId]
+end
+
+--- Stops every IR emitter and serial port. After the controller's stop, which
+--- rejects what they have on its way.
+local function stopWorkers()
+  for _, emitter in pairs(irEmitters) do
+    emitter:stop()
+  end
+  for _, port in pairs(serialPorts) do
+    port:stop()
   end
 end
 
@@ -868,6 +891,7 @@ local function detachEndpointBindings(kind, id)
   end
   local serialBinding = bindings:getDynamicBinding(constants.NS_SERIAL, key)
   if serialBinding and serialPorts[serialBinding.bindingId] then
+    serialPorts[serialBinding.bindingId]:stop()
     serialPorts[serialBinding.bindingId] = nil
   end
   bindings:deleteBinding(constants.NS_IR, key)
@@ -935,6 +959,7 @@ local function checkHealth()
       heldOffline[key] = nil
       log:warn("%s did not come back after its reboot", endpointLabel(held.kind, held.id))
       announce("Endpoint Offline", held.kind, held.id)
+      anyOffline = true
     end
   end
   local thresholdS = (tointeger(Properties["Offline Alert (Minutes)"]) or 5) * 60
@@ -1051,6 +1076,11 @@ local function fetchWantedDetails()
   controller:request(Protocol.getEndpointStatus(kind, id), { priority = LOW }):next(function(lines)
     detailFetching = false
     handleChanges(system:applyDetail(kind, Protocol.parseEndpointStatus(kind, lines)))
+    local endpoint = system:get(kind, id)
+    local port = endpoint and endpoint.guestEnabled == false and serialPortOf(kind, id)
+    if port then
+      port:noteDisabled()
+    end
     fetchWantedDetails()
   end, function(err)
     detailFetching = false
@@ -1703,9 +1733,10 @@ end
 --- @param detail string|nil Extra detail.
 local function onControllerState(state, detail)
   --#ifdef DRIVERCENTRAL
-  -- Stopped by the license: no connection state to show, and no event for a controller that has not gone anywhere.
+  -- Stopped by the license: no event for a controller that has not gone anywhere.
   if stopped() then
     setStatus(drivercentral.UNLICENSED_STATUS)
+    values:update("Controller Online", false, "BOOL")
     return
   end
   if state == Controller.State.CONNECTING and resuming then
@@ -1738,7 +1769,7 @@ local function onControllerState(state, detail)
 end
 
 function TC.CONTROLLER_CONNECTED(_strConditionName, tParams)
-  return boolTest(tParams, "Connected", wasConnected)
+  return boolTest(tParams, "Connected", wasConnected and not stopped())
 end
 
 --- Data from the controller's rear RS-232 port, when the control method is
@@ -1906,9 +1937,7 @@ function OnDriverLateInit()
       CancelTimer("StatusPoll")
       CancelTimer("HealthCheck")
       controller:stop()
-      for _, emitter in pairs(irEmitters) do
-        emitter:stop()
-      end
+      stopWorkers()
       setStatus(drivercentral.UNLICENSED_STATUS)
     end
   end, "LicenseGate"))
@@ -1924,29 +1953,11 @@ OnDriverLateInit = diagnostics:wrapLateInit(OnDriverLateInit)
 function OnDriverDestroyed()
   log:trace("OnDriverDestroyed()")
   gInitialized = false
-  CancelTimer("Registration")
-  CancelTimer("Announce")
-  CancelTimer("RefreshConditionals")
-  CancelTimer("RefreshConditionalsLatest")
-  CancelTimer("StatusPoll")
-  CancelTimer("HealthCheck")
-  --#ifndef DRIVERCENTRAL
-  CancelTimer("UpdateCheck")
-  --#endif
-  CancelTimer("LogMode")
-  for decoder in pairs(pendingRoomOff) do
-    cancelRoomOff(decoder)
-  end
-  for decoder in pairs(recentSelection) do
-    CancelTimer("Selection:" .. decoder)
-    recentSelection[decoder] = nil
-  end
   if controller then
     controller:stop()
   end
-  for _, emitter in pairs(irEmitters) do
-    emitter:stop()
-  end
+  stopWorkers()
+  KillAllTimers()
 end
 
 --------------------------------------------------------------------------------
@@ -2273,8 +2284,7 @@ function EC.Send_Serial(tParams)
     log:warn("Send Serial: nothing to send from '%s'", text)
     return
   end
-  local serialBinding = bindings:getDynamicBinding(constants.NS_SERIAL, System.key(kind, id))
-  local port = serialBinding and serialPorts[serialBinding.bindingId]
+  local port = serialPortOf(kind, id)
   if port then
     -- The port's own turns, so a driver bound to it keeps getting what its device sends.
     port:send(bytes)
@@ -2524,9 +2534,7 @@ function EC.Reset_Driver(tParams)
   -- Before the stop, so a stopped driver's state callback writes why it stays down over it.
   setStatus("Reset - Reconnecting...")
   controller:stop()
-  for _, emitter in pairs(irEmitters) do
-    emitter:stop()
-  end
+  stopWorkers()
   irEmitters, serialPorts = {}, {}
   CancelTimer("Registration")
   registrationQueue, registrationQueued = {}, {}
@@ -2542,6 +2550,7 @@ function EC.Reset_Driver(tParams)
   detailWanted, detailWantedKeys, detailFetching = {}, {}, false
   heldOffline = {}
   anyOffline = false
+  wasConnected = false
   values:update("Controller Online", false, "BOOL")
   values:update("Offline Endpoints", 0, "NUMBER")
   refreshConditionals()
@@ -2549,6 +2558,7 @@ function EC.Reset_Driver(tParams)
     UpdateProperty(name, value, true)
   end
   UpdateProperty("Controller Firmware", "--")
+  showSerialProperties()
   UpdateProperty("Endpoints", "--")
   restartController()
 end

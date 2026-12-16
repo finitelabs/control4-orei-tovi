@@ -39,6 +39,7 @@ local Method = {
 --- @enum ControllerState
 local State = {
   NOT_CONFIGURED = "not_configured",
+  STOPPED = "stopped",
   WAITING_BINDING = "waiting_binding",
   CONNECTING = "connecting",
   CONNECTED = "connected",
@@ -197,7 +198,7 @@ function Controller:stop()
   log:trace("Controller:stop()")
   self._stopped = true
   self:_teardown("Stopped")
-  self:_setState(State.NOT_CONFIGURED)
+  self:_setState(State.STOPPED)
 end
 
 --- Feeds bytes received on the RS_232 binding (from ReceivedFromSerial).

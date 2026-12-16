@@ -1,7 +1,8 @@
 -- Pins the order the system model reports several endpoints in at once, which is
 -- the order their events fire: encoders, then decoders, each by number, the way
 -- a status block lists them. Decoder 2 comes before Decoder 10 whether the
--- endpoints went offline, vanished from the table, or came due for an alert.
+-- endpoints went offline, vanished from the table, or came due for an alert. An
+-- alert for an outage restored after a reload waits until it is read again.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_system_order.lua)
 
@@ -82,6 +83,24 @@ do
     names(system:dueAlerts(now + 3600, 60, 0)),
     { "ENC 3", "ENC 12", "DEC 3", "DEC 12" }
   )
+end
+
+T.section("An outage from before a reload")
+do
+  local system = System:new()
+  system:reset()
+  system:applyStatus(status(2, true), now)
+  local gone = { [2] = true }
+  system:applyStatus(status(2, true, gone), now + 10)
+  system:applyStatus(status(2, true, gone), now + 20)
+  system:save()
+
+  local again = System:new()
+  T.eq("is no alert until it is read again", names(again:dueAlerts(now + 3600, 60, 0)), {})
+  again:applyStatus(status(2, true, gone), now + 3610)
+  T.eq("nor after one reading", names(again:dueAlerts(now + 3610, 60, 0)), {})
+  again:applyStatus(status(2, true, gone), now + 3620)
+  T.eq("but after two", names(again:dueAlerts(now + 3620, 60, 0)), { "ENC 2", "DEC 2" })
 end
 
 T.finish()

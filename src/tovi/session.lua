@@ -315,6 +315,11 @@ Session.__index = Session
 
 Session.Priority = Priority
 
+--- What a command is rejected with when the controller does not answer it.
+Session.TIMED_OUT = "Timed out waiting for the controller"
+--- What a command is rejected with when too many are waiting.
+Session.QUEUE_FULL = "Command queue is full"
+
 --- Creates a new session. It starts closed; call open() once the transport connects.
 --- @param opts SessionOptions The session options.
 --- @return Session session A new session.
@@ -578,11 +583,11 @@ function Session:_enqueue(request)
     end
     if not dropIndex then
       log:warn("Controller command queue is full; dropping '%s'", request.command)
-      return d:reject("Command queue is full")
+      return d:reject(Session.QUEUE_FULL)
     end
     local dropped = table.remove(self._queue, dropIndex)
     log:warn("Controller command queue is full; dropping '%s'", dropped.command)
-    self:_settle(dropped, nil, "Command queue is full")
+    self:_settle(dropped, nil, Session.QUEUE_FULL)
   end
   self._queue[#self._queue + 1] = request
   self:_pump()
@@ -1067,7 +1072,7 @@ function Session:_onTimeout(request)
   self._echoes = self._echoProved
   log:warn("Controller did not answer '%s' (%d in a row)", request.command:sub(1, 80), self._timeouts)
   local generation = self._generation
-  self:_settle(request, nil, "Timed out waiting for the controller")
+  self:_settle(request, nil, Session.TIMED_OUT)
   if generation ~= self._generation then
     -- A waiter closed or reopened the session.
     return

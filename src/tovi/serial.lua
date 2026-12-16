@@ -5,7 +5,8 @@
 -- { data = <base64> }). The port's baud and framing come from the bound driver's
 -- own <serialsettings>, pushed to the endpoint with GUEST ON BR/BIT. An offline
 -- endpoint refuses them, so they are sent again once it is back, and before any
--- write goes out of a port that still lacks them.
+-- write goes out of a port that still lacks them. They are also sent again when
+-- their answer was lost, and when a port that had them turns out to be off.
 --
 -- Two-way, the bytes go out in guest mode, which turns the controller's one
 -- command line into a pipe to this port for a moment (Session:exchange), and
@@ -18,11 +19,14 @@ local log = require("lib.logging")
 local Protocol = require("tovi.protocol")
 local Session = require("tovi.session")
 
-require("drivers-common-public.global.timer")
+require("lib.utils")
 
 --- How long an endpoint takes to accept guest mode again after GUEST ON: it
 --- restarts its guest listener, and refuses an entry meanwhile (about a second).
-local LISTENER_RESTART_MS = 1500
+local LISTENER_RESTART_MS = 1.5 * ONE_SECOND
+
+--- What the controller says of a port that is not set GUEST ON, in its refusal.
+local PORT_OFF = "serial guest mode first"
 
 --- @class SerialPortOptions
 --- @field name string Name used for logs.
@@ -51,10 +55,11 @@ local LISTENER_RESTART_MS = 1500
 --- @field _configured fun()|nil Settings callback.
 --- @field _refusalNoted boolean Whether a refused guest mode has been logged since one was entered.
 --- @field _hexFailure string|nil The SENDGUEST HEX failure last logged as a warning, until a write goes out.
---- @field _owed boolean Whether the endpoint refused the newest settings because it was offline.
+--- @field _owed boolean Whether the endpoint still lacks the newest settings, and they are to be sent again.
+--- @field _applied boolean Whether the endpoint has taken the settings of the device bound now.
 --- @field _settingsFailure string|nil The settings failure last logged as a warning, until the endpoint takes some.
 --- @field _settling table|nil The newest settings on their way to the endpoint, if any.
---- @field _heldUntil integer When the endpoint accepts guest mode again after new settings (C4:GetTime ms).
+--- @field _restarting table|nil The newest wait for the endpoint to take guest mode again after new settings, if any.
 --- @field _held string[] Writes held until then, in order.
 local SerialPort = {}
 SerialPort.__index = SerialPort
@@ -75,9 +80,9 @@ function SerialPort:new(opts)
   instance._reachable = opts.reachable
   instance._reapply = opts.reapply
   instance._configured = opts.configured
-  instance._heldUntil = 0
   instance._held = {}
   instance._owed = false
+  instance._applied = false
   instance._refusalNoted = false
   return instance
 end
@@ -86,6 +91,7 @@ end
 --- @param settings SerialSettings|nil The settings; nil leaves the port as configured.
 function SerialPort:applySettings(settings)
   self._owed = false
+  self._applied = false
   if not settings then
     log:info("%s: the bound device declares no serial settings; leaving the port as configured", self._name)
     return
@@ -114,8 +120,15 @@ function SerialPort:applySettings(settings)
       self._settingsFailure = nil
       if self._settling == settling then
         self._settling = nil
-        self._heldUntil = C4:GetTime() + LISTENER_RESTART_MS
-        self:_release()
+        self._applied = true
+        local restarting = {}
+        self._restarting = restarting
+        delay(LISTENER_RESTART_MS):next(function()
+          if self._restarting == restarting then
+            self._restarting = nil
+            self:_release()
+          end
+        end)
         if self._configured then
           self._configured()
         end
@@ -129,31 +142,41 @@ function SerialPort:applySettings(settings)
       end
       if self._settling == settling then
         self._settling = nil
-        self._owed = Protocol.isOfflineRefusal(err)
+        self._owed = Protocol.isOfflineRefusal(err) or err == Session.TIMED_OUT or err == Session.QUEUE_FULL
         self:_release()
       end
     end)
 end
 
---- Sends the settings the endpoint refused while it was offline, if it is back.
+--- Sends the settings the endpoint still lacks, if it is reachable.
 function SerialPort:retrySettings()
   if self._owed and self._reachable() then
     self._reapply()
   end
 end
 
+--- Notes that the endpoint's port is off. One that had taken the settings has lost
+--- them, as a decoder replaced under the same number has, so they are sent again.
+function SerialPort:noteDisabled()
+  if self._applied and not self._settling then
+    self._owed = true
+  end
+end
+
+--- Drops the writes held for new settings, and the settings still to be sent.
+function SerialPort:stop()
+  self._settling = nil
+  self._restarting = nil
+  self._owed = false
+  self._held = {}
+end
+
 --- Sends the writes held for new settings once the endpoint takes guest mode again.
 --- @private
 function SerialPort:_release()
-  if self._settling then
-    -- Newer settings are on their way: their answer releases the writes.
-    return
-  end
-  local wait = self._heldUntil - C4:GetTime()
-  if wait > 0 then
-    SetTimer("ToviSerialHeld:" .. self._name, wait, function()
-      self:_release()
-    end)
+  if self._settling or self._restarting then
+    -- Newer settings are on their way, or have just arrived: what ends that releases
+    -- the writes.
     return
   end
   local held = self._held
@@ -173,11 +196,8 @@ function SerialPort:send(bytes)
     -- The endpoint may be back before a status says so.
     self._reapply()
   end
-  if self._settling or #self._held > 0 or C4:GetTime() < self._heldUntil then
+  if self._settling or self._restarting then
     self._held[#self._held + 1] = bytes
-    if not self._settling and #self._held == 1 then
-      self:_release()
-    end
     return
   end
   self:_write(bytes)
@@ -203,6 +223,7 @@ function SerialPort:_write(bytes)
       self._refusalNoted = false
     end, function(err)
       if type(err) == "table" and err.refused then
+        self:_checkRefusal(err.message)
         if not self._refusalNoted then
           self._refusalNoted = true
           log:warn("%s: not sent in guest mode (%s); sending it with no reply", self._name, err.message)
@@ -212,6 +233,15 @@ function SerialPort:_write(bytes)
         log:warn("%s: serial send failed: %s", self._name, err)
       end
     end)
+end
+
+--- Has the settings sent again if a write was refused because the port is off.
+--- @private
+--- @param message string|nil The refusal.
+function SerialPort:_checkRefusal(message)
+  if tostring(message):find(PORT_OFF, 1, true) then
+    self:noteDisabled()
+  end
 end
 
 --- @private
@@ -231,6 +261,7 @@ function SerialPort:_sendHex(bytes)
     self._request(command, { priority = Session.Priority.HIGH }):next(function()
       self._hexFailure = nil
     end, function(err)
+      self:_checkRefusal(err)
       if err == self._hexFailure then
         log:debug("%s: serial send failed again: %s", self._name, err)
       else
