@@ -8,16 +8,17 @@ and `test/emulator/tovi_emulator.py` for a live Control4 controller) now do by
 default what it did, and `test/fixtures/hardware` holds the blocks it printed
 and, read by read, what it sent a Telnet client at its normal prompt. A second
 X4UH-CB, with the controller and its endpoints all on firmware 1.10.01 and a
-serial terminal on a decoder's RS-232 port, has been probed the same way, and
-sections 5 and 6 have a column for what it did. Where the 1.10.03 controller was
-not asked, the emulators do what the 1.10.01 one did. Where the two differ, the
-emulators take the firmware as a setting: `firmware = "1.10.01(L)"` in
+serial terminal on a decoder's RS-232 port, has been probed the same way.
+Sections 3 to 6 have a column for what it did, and the other sections say so
+where a result is from it. Where the 1.10.03 controller was not asked, the
+emulators do what the 1.10.01 one did. Where the two differ, the emulators take
+the firmware as a setting: `firmware = "1.10.01(L)"` in
 `test/tovi_fixtures.lua`, `--firmware 1.10.01` in `tovi_emulator.py`.
 
 These are the behaviors the reference leaves open, in the order they matter.
 Each item names what to do on a real system and what the driver assumes. The
-last column says what the controller did: **Verified** where it did what the
-driver assumes, **Differs** where it did something else, and **Not checked**
+columns behind that say what the controller did: **Verified** where it did what
+the driver assumes, **Differs** where it did something else, and **Not checked**
 where it was not asked. The probe was a Telnet client: it shows what the
 controller does, not the driver doing its part, so every row is still worth
 running once with the driver.

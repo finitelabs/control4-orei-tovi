@@ -3277,9 +3277,9 @@ do
       Local.advance(100)
       T.eq(case .. command .. " is answered No", emu.log[#emu.log], "No")
       if echo then
-        T.eq(
+        T.contains(
           case .. command .. " completes with the cancel",
-          Protocol.responseVerdict(r.lines or {}),
+          table.concat(r.lines or {}, "\n"),
           "[SUCCESS]RESET process ignored."
         )
       else

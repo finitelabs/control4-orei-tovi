@@ -612,7 +612,10 @@ local function stopped()
   return held
 end
 
---- Refreshes the Endpoints summary and the Driver Status while connected.
+--- Shows what the last status said: the Endpoints summary, the Offline Endpoints
+--- variable, the Driver Status while connected, and a new controller firmware with
+--- the serial properties that depend on it. Queues All Endpoints Online when the last
+--- offline endpoint is back.
 local function updateSummary()
   local encoders, decoders = #system:list(ENC), #system:list(DEC)
   local offline = system:offlineCount()
@@ -950,8 +953,7 @@ local function checkHealth()
   end
 end
 
---- Asks for one endpoint's detail block (name, firmware, per-signal routes, output
---- state). Defined below handleChanges, which both uses it and is used by its reply.
+--- Defined below handleChanges, which both uses it and is used by its reply.
 local wantDetail
 
 --- Turns system changes into events and proxy notifications. A change that
@@ -1056,6 +1058,8 @@ local function fetchWantedDetails()
   queued = true
 end
 
+--- Asks for one endpoint's detail block (name, firmware, per-signal routes, output
+--- state).
 --- @param kind EndpointKind The endpoint kind.
 --- @param id integer The endpoint id.
 --- @param later boolean|nil True to only note it; the caller starts the fetching.
@@ -2257,7 +2261,10 @@ function EC.Send_Raw_Command(tParams)
     return
   end
   if Protocol.isDenied(command) then
-    log:warn("Refusing '%s': it resets, re-addresses, or disconnects the system", command)
+    log:warn(
+      "Refusing '%s': it resets, re-addresses, or disconnects the system, or enters or leaves serial guest mode",
+      command
+    )
     return
   end
   controller:request(command, { priority = NORMAL }):next(function(lines)

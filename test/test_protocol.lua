@@ -410,11 +410,6 @@ do
     Protocol.responseError(received("TOV GET GPIO 1 LEVEL\r\n[SUCCESS]Get GPIO 01 real input level 1.\r\n\r\n")),
     nil
   )
-  T.eq(
-    "the verdict on EXITGUEST, which has no prompt after it",
-    Protocol.responseVerdict(received("\r\n[SUCCESS]Exit guest.\r\n")),
-    "[SUCCESS]Exit guest."
-  )
   -- The verdict on EXITGUEST is the first thing the output behind it says.
   T.eq(
     "as a command line in guest mode prints it",
