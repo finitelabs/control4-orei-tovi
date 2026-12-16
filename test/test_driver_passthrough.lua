@@ -290,6 +290,25 @@ do
   T.eq("port configured", emu.decoders[1].guest, { enabled = true, baudIndex = 5, bits = "8n1" })
 end
 
+T.section("Serial right after new settings waits for the endpoint to take guest mode")
+do
+  local before = #emu.serialSends
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("HELD\r") })
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("NEXT\r") })
+  Local.advance(400)
+  T.eq("nothing goes out while the endpoint restarts its listener", #emu.serialSends, before)
+  Local.advance(1600)
+  T.eq("then the writes go out in guest mode, in order", {
+    emu.serialSends[before + 1],
+    emu.serialSends[before + 2],
+  }, {
+    { kind = "DEC", id = 1, data = "HELD\r", guest = true },
+    { kind = "DEC", id = 1, data = "NEXT\r", guest = true },
+  })
+  Local.advance(2500)
+  T.falsy("and the command line is given back", emu.console.guest)
+end
+
 --- The SERIAL_DATA the bound driver has been sent, decoded and joined.
 local function returned()
   local bytes = {}
@@ -498,6 +517,7 @@ do
   Local.resetRecords()
   local opened = #h.net.clients
   local first = h.net.current()
+  local firstWritten = #first.written
   local other = h.net.connect()
   Local.advance(100)
   other:Write("TOV SET DEC 001 GUEST\r")
@@ -513,13 +533,13 @@ do
       disconnects = disconnects + 1
     end
   end
-  for _, data in ipairs(first.written) do
-    if data:find("EXITGUEST", 1, true) then
+  for i = firstWritten + 1, #first.written do
+    if first.written[i]:find("EXITGUEST", 1, true) then
       asked = asked + 1
     end
   end
   T.eq("by reconnecting once", { connections(), disconnects, first.open }, { 1, 1, false })
-  T.eq("the connection it gave up was never sent EXITGUEST", asked, 0)
+  T.eq("the connection it gave up was not sent EXITGUEST", asked, 0)
   T.eq("the next was, behind one CR", { h.net.current().written[1], h.net.current().written[2] }, {
     "\r",
     "EXITGUEST",
