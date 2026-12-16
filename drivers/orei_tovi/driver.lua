@@ -1761,7 +1761,7 @@ function OnDriverLateInit()
   setStatus("Ready")
   --#ifdef DRIVERCENTRAL
   -- Started before the first poll or connect, so a build without a product sends nothing.
-  drivercentral:startGate(function(licensed)
+  drivercentral:startGate(diagnostics:wrap(function(licensed)
     if licensed then
       log:info("License active; connecting to the controller")
       restartPolling()
@@ -1777,7 +1777,7 @@ function OnDriverLateInit()
       end
       setStatus(drivercentral.UNLICENSED_STATUS)
     end
-  end)
+  end, "LicenseGate"))
   --#endif
   restartPolling()
   restartController()
