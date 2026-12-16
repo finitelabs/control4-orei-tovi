@@ -13,6 +13,13 @@ hardware. Nothing here ships or runs in CI.
   prints three lines of it when that file is missing. To change what it does,
   run it directly, `python3 test/emulator/tovi_emulator.py --port 2323`, with
   any of:
+  - `--firmware 1.10.03|1.10.01`: the controller firmware to print and to answer
+    as. 1.10.03 is the default.
+  - `--encoders N`, `--decoders N`: how many of each there are, four by default.
+  - `--long-ir-delay SECONDS`: how long an IR code of more than 16 on/off pairs
+    takes: three seconds on 1.10.01 and no time on 1.10.03 by default.
+  - `--network-return SECONDS`: how long every endpoint is listed offline after
+    `network on` is typed, ten seconds by default.
   - `--exit-succeeds`: answer `EXITGUEST` at a normal prompt with
     `[SUCCESS]Exit guest.` and keep the connection, as the API reference says.
   - `--prompt-after-exit`: print an empty line and a prompt after the verdict on
@@ -40,15 +47,11 @@ hardware. Nothing here ships or runs in CI.
   An endpoint's port has to be set `GUEST ON` before `... GUEST` enters guest
   mode for it, for example `TOV SET DEC 001 GUEST ON BR 5 BIT 8n1`.
 
-  Two things an X4UH-CB did are states of an endpoint, and are typed into the
-  emulator's terminal while it runs. `guestport dec 2 off` makes
-  `TOV SET DEC 002 GUEST` answer
+  What happens to the endpoints is typed into the emulator's terminal while it
+  runs. `guestport dec 2 off` makes `TOV SET DEC 002 GUEST` answer
   `[ERROR]Connect to decoder 002 guest port 6752 failed.` although the port is
-  set `GUEST ON`, and `guestport dec 2 on` lets it in again. `from dec 2 0`
-  prints `000` in that decoder's `From` column of `TOV GET STATUS` whatever is
-  routed to it, while its detail block goes on showing the route, and
-  `from dec 2 route` prints the route there again. `device dec 2 echo` puts a
-  device that answers with what it receives on that decoder's port,
+  set `GUEST ON`, and `guestport dec 2 on` lets it in again. `device dec 2 echo`
+  puts a device that answers with what it receives on that decoder's port,
   `device dec 2 reply OK\r` one that answers anything with `OK` and a CR, and
   `device dec 2 off` takes it away. `serial dec 2 ...` sends bytes from that
   port at once. `help` lists the other commands.
