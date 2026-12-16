@@ -73,32 +73,32 @@
     <event>
       <id>3</id>
       <name>Endpoint Offline</name>
-      <description>When a NAME encoder or decoder goes offline</description>
+      <description>When NAME reports an encoder or decoder offline</description>
     </event>
     <event>
       <id>4</id>
       <name>All Endpoints Online</name>
-      <description>When every NAME encoder and decoder is back online</description>
+      <description>When NAME reports every encoder and decoder back online</description>
     </event>
     <event>
       <id>5</id>
       <name>Endpoint Online</name>
-      <description>When a NAME encoder or decoder comes back online</description>
+      <description>When NAME reports an encoder or decoder back online</description>
     </event>
     <event>
       <id>6</id>
       <name>Endpoint Offline Alert</name>
-      <description>When a NAME encoder or decoder has been offline for the Offline Alert time, and again at each Offline Alert Repeat</description>
+      <description>When NAME reports an encoder or decoder offline for the Offline Alert time, and again at each Offline Alert Repeat</description>
     </event>
     <event>
       <id>7</id>
       <name>Encoder Signal Changed</name>
-      <description>When a NAME encoder loses or detects its input signal</description>
+      <description>When NAME reports an encoder's input signal lost or detected</description>
     </event>
     <event>
       <id>8</id>
       <name>Decoder Display Changed</name>
-      <description>When a NAME decoder loses or detects its display</description>
+      <description>When NAME reports a decoder's display lost or detected</description>
     </event>
   </events>
   <config>
@@ -208,7 +208,7 @@
           <item>Serial</item>
         </items>
         <default>Network</default>
-        <description>Network for Telnet, or Serial for the controller's rear RS-232 port.</description>
+        <description>'Network' for Telnet, or 'Serial' for the controller's rear RS-232 port.</description>
       </property>
       <property>
         <name>IP Address</name>
@@ -355,7 +355,7 @@
           <item>Send Only</item>
         </items>
         <default>Two-Way</default>
-        <description>Two-Way also returns what a device sends back, pausing other commands briefly.</description>
+        <description>'Two-Way' also returns what a device sends back, pausing other commands briefly.</description>
       </property>
       <property>
         <name>Serial Reply Wait (Milliseconds)</name>
@@ -363,7 +363,7 @@
         <minimum>200</minimum>
         <maximum>5000</maximum>
         <default>1000</default>
-        <description>How long Two-Way listens for a device's reply after each send.</description>
+        <description>How long 'Two-Way' listens for a device's reply after each send.</description>
       </property>
     </properties>
     <actions>

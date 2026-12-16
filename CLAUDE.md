@@ -42,6 +42,6 @@ Start here:
   reference and other drivers' files are never committed.
 - **Pull requests.** Conventional commit subjects, no attribution lines. The
   `svc-finitelabs` bot reviews every push: read and address its findings before
-  pushing again. Never merge or enable auto-merge without Derek's OK.
+  pushing again. Never merge or enable auto-merge without the maintainer's OK.
 - **Live testing** uses only the `development` controller in the c4 MCP
   configuration, never `production`.
