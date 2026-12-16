@@ -109,7 +109,7 @@ when it has been offline for five minutes.
   serial, relays, IO and GPIO outputs, endpoint identify and reboot, EDID copy,
   video-wall presets, and routing presets saved in the driver
 - Route changes made outside Control4 (OREI's web interface, app, or front
-  panel) are picked up by the next status poll and shown in Control4
+  panel) are picked up by the status polls and shown in Control4
 
 # <span style="color:#D03B34">Compatibility</span>
 
@@ -520,17 +520,26 @@ video source. Default is `No`.
 
 Selects what happens to a decoder when the room using it turns off.
 `Turn Off Decoder Output` turns the decoder's HDMI output off until the room
-selects a source again, `Disconnect Source` routes the decoder to no encoder (a
-decoder in video-wall mode keeps its source), and `Leave Connected` changes
-nothing. Default is `Turn Off Decoder Output`.
+selects a source again, `Disconnect Source` takes the decoder's video and audio,
+and the signals that follow video, off their encoder (a decoder in video-wall
+mode keeps its source), and `Leave Connected` changes nothing. Default is
+`Turn Off Decoder Output`.
+
+The controller routes each signal of a decoder from its own encoder, where one
+has been chosen for that signal, and from the decoder's whole route otherwise.
+To take a signal off its encoder, the driver clears the whole route as well,
+after routing each other signal that was on it to that same encoder, so that
+nothing else the decoder carries changes.
 
 #### Monitoring Settings
 
 ##### Poll Interval (Seconds) \[ 5 - 300, default: **_10_** \]
 
 Sets how often the driver reads the system status, which picks up route changes
-made outside Control4 and endpoint health. An endpoint is reported offline after
-two polls in a row find it offline.
+made outside Control4 and endpoint health. A decoder switched as a whole shows
+after the next poll; one signal switched on its own shows once the driver reads
+that decoder's details again, which it does for one endpoint each poll. An
+endpoint is reported offline after two polls in a row find it offline.
 
 ##### Offline Alert (Minutes) \[ 1 - 1440, default: **_5_** \]
 
@@ -782,7 +791,7 @@ Encoder and decoder parameters are lists of the discovered endpoints, shown as
 
 | Command                 | Parameters                              | Description                                                                                                                                                                                                          |
 | ----------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Route                   | Decoder, Encoder, Signal                | Routes an encoder to a decoder. Signal is `Video and Audio`, `Video`, `Audio`, `All Signals`, `USB`, `IR`, `RS-232`, or `CEC`.                                                                                       |
+| Route                   | Decoder, Encoder, Signal                | Routes an encoder to a decoder, or `No Source` to none. Signal is `Video and Audio`, `Video`, `Audio`, `All Signals` (every signal of the decoder), `USB`, `IR`, `RS-232`, or `CEC`.                                 |
 | Decoder Output          | Decoder, State (`On` / `Off`)           | Turns the decoder's HDMI output on or off.                                                                                                                                                                           |
 | Decoder Mute            | Decoder, State (`On` / `Off`)           | Turns the decoder's output mute on or off.                                                                                                                                                                           |
 | Decoder Resolution      | Decoder, Resolution                     | Sets the decoder's output resolution, or `Bypass` to pass the source through.                                                                                                                                        |

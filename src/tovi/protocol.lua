@@ -45,6 +45,17 @@ Protocol.Signal = {
   CEC = "CEC",
 }
 
+--- The EndpointRoutes field each signal is kept in.
+--- @type table<Signal, string>
+Protocol.SignalField = {
+  VIDEO = "video",
+  AUDIO = "audio",
+  IR = "ir",
+  RS232 = "serial",
+  USB = "usb",
+  CEC = "cec",
+}
+
 --- Decoder output resolution codes (TOV SET DEC n OUTPUT RESOLUTION nn), in code order.
 --- @type string[]
 Protocol.RESOLUTIONS = {
@@ -616,7 +627,7 @@ end
 --- @class StatusDecoder
 --- @field id integer Decoder id.
 --- @field type string|nil Product type, e.g. "X4UH-KVM-ERX".
---- @field source integer|nil Encoder id the video comes from; 0 when there is none.
+--- @field source integer|nil The From column: the decoder's whole route, which a signal pinned on its own does not follow; 0 when there is none.
 --- @field ip string|nil Video-LAN IP address, without zero padding.
 --- @field online boolean|nil Whether the controller can reach the decoder.
 --- @field hdmi boolean|nil Whether a display is connected (hot-plug detect).

@@ -68,11 +68,9 @@ Usage:
 
 While it runs, type on stdin:
     offline dec 2 | online dec 2 | signal enc 1 off | hdmi dec 1 off
-    route dec 1 enc 3            (a change made "elsewhere", e.g. the web GUI)
-    from dec 2 0                 (TOV GET STATUS prints 000 in that decoder's From column
-                                  whatever is routed to it, as a real controller did for
-                                  one whose detail block named a source; from dec 2 route
-                                  prints the video route again)
+    route dec 1 enc 3            (a switch made "elsewhere", e.g. the web GUI: the decoder's
+                                  whole route, which TOV GET STATUS prints in its From column;
+                                  route dec 1 enc 3 video switches that signal alone)
     guestport dec 2 off          (TOV SET DEC 002 GUEST is refused although the port is set
                                   GUEST ON, as a real controller refused one it could not
                                   connect to; guestport dec 2 on lets it in again)
@@ -102,12 +100,16 @@ SIGNALS = {
     "USB": "usb",
     "CEC": "cec",
 }
-# What the reply to a switch calls each signal. Only "video", "audio" and "USB"
-# have been seen in one; the other three are guesses.
-SIGNAL_WORDS = {**SIGNALS, "USB": "USB"}
-# Source 000 unlocks a signal, and the reply says so. Seen for these three; for
-# the others the reply keeps the wording of a switch.
-UNLOCKED = ("IR", "RS232", "CEC")
+# What a controller's reply to a switch calls each signal, and the reference's.
+SIGNAL_WORDS = {
+    "VIDEO": "video",
+    "AUDIO": "audio",
+    "IR": "IR",
+    "RS232": "RS232",
+    "USB": "USB",
+    "CEC": "CEC",
+}
+REFERENCE_WORDS = {**SIGNALS, "USB": "usb"}
 IAC, DONT, DO, WILL = 255, 254, 253, 251
 # WILL SUPPRESS-GO-AHEAD, WILL ECHO, DONT ECHO, DO BINARY.
 TELNET_OPTIONS = bytes([IAC, WILL, 3, IAC, WILL, 1, IAC, DONT, 1, IAC, DO, 0])
@@ -223,16 +225,30 @@ class Endpoint:
         self.guest_bits = "8n1"
         # True for a port set GUEST ON that guest mode still cannot be entered for.
         self.guest_port_down = False
-        # What a decoder's From column reads in TOV GET STATUS, where that is
-        # not its video route. No command changes it.
-        self.from_column = None
         # What is on its RS-232 port: None, "echo", or the bytes it answers with.
         self.device = None
         base = 10 if kind == "ENC" else 20
         self.ip = f"169.254.{base}.{eid}"
         self.mac = f"6C:DF:FB:00:{base}:{eid:02X}"
         self.type = "X4UH-UC-ETX" if kind == "ENC" else "X4UH-KVM-ERX"
+        # A decoder routes as an X4UH-CB on firmware 1.10.01 did: each signal from
+        # its pin (the >>Fix row), or from the whole route (the From column of TOV
+        # GET STATUS) where it has none. routes is the >>Sel row.
+        self.route = 0
+        self.fixed = {field: 0 for field in SIGNALS.values()}
         self.routes = {field: 0 for field in SIGNALS.values()}
+
+    def switch(self, encoder, signal):
+        """Pins a signal to an encoder, unpins it for 0, or sets the whole route for ALL."""
+        if signal == "ALL":
+            self.route = encoder
+            for field, pin in self.fixed.items():
+                if not pin:
+                    self.routes[field] = encoder
+        else:
+            field = SIGNALS[signal]
+            self.fixed[field] = encoder
+            self.routes[field] = encoder or self.route
 
     def guest_column(self):
         return f"{on_off(self.guest_on):<4}/{self.guest_baud} /{self.guest_bits}"
@@ -280,8 +296,7 @@ class Controller:
             i: Endpoint("DEC", i, f"RX{i}") for i in range(1, decoders + 1)
         }
         for i, decoder in self.decoders.items():
-            source = i if i in self.encoders else 0
-            decoder.routes = {field: source for field in SIGNALS.values()}
+            decoder.switch(i if i in self.encoders else 0, "ALL")
         if device_echo:
             for endpoint in [*self.encoders.values(), *self.decoders.values()]:
                 endpoint.device = "echo"
@@ -461,9 +476,8 @@ class Controller:
         for did in sorted(self.decoders):
             d = self.decoders[did]
             pair = f"{on_off(d.online)} /{on_off(d.hdmi)}"
-            source = d.routes["video"] if d.from_column is None else d.from_column
             rows.append(
-                f"{did:03d}     {d.type:<16}{source:03d}     {pad_ip(d.ip):<17}{pair:<10}"
+                f"{did:03d}     {d.type:<16}{d.route:03d}     {pad_ip(d.ip):<17}{pair:<10}"
                 f"{d.resolution:02d}   {d.mode}"
             )
         rows += [
@@ -496,13 +510,14 @@ class Controller:
                 f"      ARC    {e.guest_column()}",
             ]
         else:
-            r = e.routes
+            f, r = e.fixed, e.routes
             rows = [
                 "ID    Type            Net    HPD   Ver      Mode   Res   Rotate  Name",
                 f"{eid:03d}   {e.type:<16}{on_off(e.online):<7}{on_off(e.hdmi):<6}1.10.02  {e.mode:<7}"
                 f"{e.resolution:02d}    0       {e.name}",
                 "    >>Fix    Vid /Aud /IR  /Ser /USB /CEC   MCast Video Mute",
-                f"             000 /000 /000 /000 /000 /000   On    {on_off(e.output):<6}{on_off(e.mute)}",
+                f"             {f['video']:03d} /{f['audio']:03d} /{f['ir']:03d} /{f['serial']:03d} "
+                f"/{f['usb']:03d} /{f['cec']:03d}   On    {on_off(e.output):<6}{on_off(e.mute)}",
                 "    >>Sel    Vid /Aud /IR  /Ser /USB /CEC ",
                 f"             {r['video']:03d} /{r['audio']:03d} /{r['ir']:03d} /{r['serial']:03d} "
                 f"/{r['usb']:03d} /{r['cec']:03d} ",
@@ -662,19 +677,24 @@ class Controller:
             if encoder and encoder not in self.encoders:
                 return f"[ERROR]Encoder {encoder:03d} does not exist."
             # A real X4UH-CB refuses a source for RS232 alone, and takes 000 for
-            # it; what ALL does there is not known, so ALL still switches.
+            # it. ALL switches such a decoder, its RS-232 too.
             guests = [t for t in targets if endpoints[t].guest_on]
             if signal == "RS232" and encoder and guests:
                 return f"[ERROR]Decoder {guests[0]:03d} can not change source in guest mode."
             for t in targets:
-                fields = SIGNALS.values() if signal == "ALL" else [SIGNALS[signal]]
-                for field in fields:
-                    endpoints[t].routes[field] = encoder
-            if not encoder and signal in UNLOCKED:
-                return f"[SUCCESS]Set decoder {eid:03d} unlocking {signal} signals."
-            words = SIGNALS if self.reference_wording else SIGNAL_WORDS
-            word = "" if signal == "ALL" else words[signal] + " "
-            return f"[SUCCESS]Set decoder {eid:03d} {word}from encoder {encoder:03d}."
+                endpoints[t].switch(encoder, signal)
+            if self.reference_wording:
+                word = "" if signal == "ALL" else REFERENCE_WORDS[signal] + " "
+                return (
+                    f"[SUCCESS]Set decoder {eid:03d} {word}from encoder {encoder:03d}."
+                )
+            if signal == "ALL" and not encoder:
+                return f"[SUCCESS]Set decoder {eid:03d} VARSUC unselect encoder."
+            if signal == "ALL":
+                return f"[SUCCESS]Set decoder {eid:03d} from encoder {encoder:03d}."
+            if not encoder:
+                return f"[SUCCESS]Set decoder {eid:03d} unlocking {SIGNAL_WORDS[signal]} signals."
+            return f"[SUCCESS]Set decoder {eid:03d} {SIGNAL_WORDS[signal]} from encoder {encoder:03d}."
         m = match(r"^OUTPUT (ON|OFF)$", args)
         if kind == "DEC" and m:
             for t in targets:
@@ -913,10 +933,8 @@ async def console(controller):
             elif verb == "hdmi":
                 controller.decoders[int(words[2])].hdmi = words[3].lower() == "on"
             elif verb == "route":
-                controller.decoders[int(words[2])].routes["video"] = int(words[4])
-            elif verb == "from":
-                shown = None if words[3].lower() == "route" else int(words[3])
-                controller.decoders[int(words[2])].from_column = shown
+                signal = words[5].upper() if len(words) > 5 else "ALL"
+                controller.decoders[int(words[2])].switch(int(words[4]), signal)
             elif verb == "guestport":
                 endpoint = controller.table(words[1].upper())[int(words[2])]
                 endpoint.guest_port_down = words[3].lower() != "on"

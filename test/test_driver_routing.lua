@@ -13,8 +13,11 @@
 --   * decoders in video-wall mode are left alone;
 --   * the programming commands for endpoint settings are ones the controller
 --     accepts;
---   * a decoder whose From column reads 000 while its detail block names a
---     source is reported as the two blocks have it;
+--   * routes are read from each decoder's detail block: the From column is its
+--     whole route, which a signal pinned on its own does not follow, and a change
+--     there has the decoder's detail read;
+--   * No Source clears the whole route too, once the signals that stay are pinned
+--     where the detail block has them, and All Signals routes the whole decoder;
 --   * an endpoint's detail is read whatever its name is.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_routing.lua)
@@ -47,6 +50,36 @@ end
 
 local function setInput(params)
   ReceivedFromProxy(5001, "SET_INPUT", params)
+end
+
+local SIGNALS = { "VIDEO", "AUDIO", "IR", "RS232", "USB", "CEC" }
+
+--- Puts a decoder on a whole route with no pins, as a switch made elsewhere
+--- would, and has the driver read it.
+local function wholeRoute(id, encoder)
+  for _, signal in ipairs(SIGNALS) do
+    emu:switch(id, 0, signal)
+  end
+  emu:switch(id, encoder, "ALL")
+  ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
+  Local.advance(2000)
+end
+
+--- The SWITCH commands the controller has been sent since a point in its log.
+local function switchesSince(from)
+  local sent = {}
+  for i = from + 1, #emu.log do
+    if emu.log[i]:find(" SWITCH ", 1, true) then
+      sent[#sent + 1] = emu.log[i]
+    end
+  end
+  return sent
+end
+
+--- A decoder's sources, in the order of its >>Sel row.
+local function selected(id)
+  local r = emu.decoders[id].routes
+  return { r.video, r.audio, r.ir, r.serial, r.usb, r.cec }
 end
 
 T.section("Discovery")
@@ -262,7 +295,7 @@ do
 
   -- Room off does not take a wall tile's source away either, since no selection
   -- would give it back.
-  emu.decoders[4].routes.video, emu.decoders[4].routes.audio = 2, 2
+  emu:switch(4, 2, "ALL")
   Properties["Room Off Action"] = "Disconnect Source"
   Local.advance(3000)
   ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2003", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
@@ -390,44 +423,54 @@ end
 
 T.section("Polled changes made elsewhere reach the proxy")
 do
+  -- A switch of the whole decoder shows in the status block's From column, and
+  -- the decoder's detail block has the sources in effect.
   Local.resetRecords()
-  emu.decoders[1].routes.video = 3
+  emu:switch(1, 0, "VIDEO")
+  emu:switch(1, 3, "ALL")
   Local.advance(11000)
-  T.contains("web GUI change reported", ioc(), "1002>2000 V")
-  T.eq("source reported follows", Local.source(1), "3")
+  T.contains("a whole-decoder switch is reported at the next poll", ioc(), "1002>2000 V")
+  T.eq("as the detail block has it", Local.source(1), "3")
+  -- A signal pinned on its own changes only the detail block, which the driver
+  -- reads for one endpoint a poll.
+  Local.resetRecords()
+  emu:switch(1, 2, "VIDEO")
+  Local.advance(90 * 1000)
+  T.contains("and a pinned one once its detail is read again", ioc(), "1001>2000 V")
 end
 
 T.section("A From column that reads 000 for a decoder with a source")
 do
-  -- A controller printed 000 there for one decoder in every status block, and an
-  -- encoder for video and audio in its detail block. Which of the two its
-  -- display follows is not known: this is what the driver makes of them.
-  emu.decoders[2].routes.video, emu.decoders[2].routes.audio = 1, 1
-  emu.decoders[2].from = 0
+  -- From is the whole route, which a signal pinned on its own does not follow. A
+  -- controller printed 000 there for a decoder whose detail block named an
+  -- encoder for video and audio in both its >>Fix and its >>Sel row.
+  emu:switch(2, 0, "ALL")
+  emu:switch(2, 1, "VIDEO")
+  emu:switch(2, 1, "AUDIO")
   Local.resetRecords()
   ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
   Local.advance(2000)
-  T.eq("the status block is what the video source is read from", Local.source(2), "0")
-  T.contains("so the proxy is told there is no video input", ioc(), "-1>2001 V")
-  T.contains("and the detail block what the audio source is", ioc(), "1000>2001 A")
+  T.eq("the video source is read from the detail block", Local.source(2), "1")
   local _, _, report = T.capture(function()
     ExecuteCommand("Print Endpoint Report", {})
   end)
-  T.contains("the report shows both", report:match("Decoder 2 [^\n]*"), "video from 0, audio from 1")
-  emu.decoders[2].from = nil
-  Local.advance(11000)
-  T.eq("without it the route is read again", Local.source(2), "1")
+  T.contains("as the audio source is", report:match("Decoder 2 [^\n]*"), "video from 1, audio from 1")
+  emu:switch(2, 0, "VIDEO")
+  ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
+  Local.advance(2000)
+  T.eq("unpinned, video follows the whole route", Local.source(2), "0")
+  T.contains("and the proxy is told there is no video input", ioc(), "-1>2001 V")
 end
 
 T.section("A name that ends like the detail block's title")
 do
   -- The block is headed "X4UH-CB Decoder Info", and a name is free text.
-  emu.decoders[4].routes.audio = 1
+  emu:switch(4, 1, "AUDIO")
   ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
   Local.advance(2000)
   emu.decoders[4].name = "Lobby Info"
   emu.encoders[3].name = "Kiosk Info"
-  emu.decoders[4].routes.audio = 3
+  emu:switch(4, 3, "AUDIO")
   ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
   Local.advance(2000)
   local _, _, report = T.capture(function()
@@ -436,6 +479,93 @@ do
   T.contains("a decoder's is read", report, "Decoder 4 - Lobby Info")
   T.contains("an encoder's is read", report, "Encoder 3 - Kiosk Info")
   T.contains("with the rest of its detail", report:match("Lobby Info[^\n]*"), "audio from 3")
+end
+
+T.section("A route the driver makes stays through the polls after it")
+do
+  wholeRoute(1, 1)
+  Local.resetRecords()
+  setInput({ INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(90 * 1000)
+  T.eq("the From column still names the whole route", emu.decoders[1].route, 1)
+  T.eq("video stays where it was routed", Local.source(1), "2")
+  T.excludes("and the polls do not report the whole route back", ioc(), "1000>2000")
+end
+
+T.section("No Source on a decoder with a whole route")
+do
+  wholeRoute(1, 3)
+  local before = #emu.log
+  Local.resetRecords()
+  ExecuteCommand("Route", { Decoder = "Decoder 1 - Living Room", Encoder = "No Source", Signal = "Video" })
+  Local.advance(1000)
+  T.eq("video has no source, and every other signal stays", selected(1), { 0, 3, 3, 3, 3, 3 })
+  T.eq("as the whole route is cleared", emu.decoders[1].route, 0)
+  T.eq("the proxy is told", ioc(), "-1>2000 V")
+  T.eq("pinning what stays before anything moves", switchesSince(before), {
+    "TOV SET DEC 001 SWITCH 003 AUDIO",
+    "TOV SET DEC 001 SWITCH 003 IR",
+    "TOV SET DEC 001 SWITCH 003 RS232",
+    "TOV SET DEC 001 SWITCH 003 USB",
+    "TOV SET DEC 001 SWITCH 003 CEC",
+    "TOV SET DEC 001 SWITCH 000 ALL",
+    "TOV SET DEC 001 SWITCH 000 VIDEO",
+  })
+  before = #emu.log
+  ExecuteCommand("Route", { Decoder = "Decoder 1 - Living Room", Encoder = "No Source", Signal = "Audio" })
+  Local.advance(1000)
+  T.eq("with no whole route left, unpinning is enough", switchesSince(before), { "TOV SET DEC 001 SWITCH 000 AUDIO" })
+  T.eq("for audio too", selected(1), { 0, 0, 3, 3, 3, 3 })
+end
+
+T.section("No Source keeps signals as the detail block has them")
+do
+  -- Signals with no pin of their own that a controller showed at 000 under a
+  -- whole route of 002: they are left at 000.
+  wholeRoute(2, 2)
+  emu.decoders[2].fixed = { video = 2, audio = 2, ir = 0, serial = 0, usb = 2, cec = 0 }
+  emu.decoders[2].routes = { video = 2, audio = 2, ir = 0, serial = 0, usb = 2, cec = 0 }
+  ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
+  Local.advance(2000)
+  local before = #emu.log
+  ExecuteCommand("Route", { Decoder = "Decoder 2 - Kitchen", Encoder = "No Source", Signal = "Video" })
+  Local.advance(1000)
+  T.eq("only the whole route is cleared, and video unpinned", switchesSince(before), {
+    "TOV SET DEC 002 SWITCH 000 ALL",
+    "TOV SET DEC 002 SWITCH 000 VIDEO",
+  })
+  T.eq("so nothing else moves", selected(2), { 0, 2, 0, 0, 2, 0 })
+end
+
+T.section("Room off: Disconnect Source on a decoder with a whole route")
+do
+  wholeRoute(1, 3)
+  Properties["USB Follows Video"] = "Yes"
+  Properties["Room Off Action"] = "Disconnect Source"
+  Local.advance(3000)
+  ReceivedFromProxy(5001, "DISCONNECT_OUTPUT", { OUTPUT = "2000", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(3000)
+  T.eq("video, audio and the USB that follows video go; the rest stay", selected(1), { 0, 0, 3, 3, 0, 3 })
+  T.eq("with no whole route", emu.decoders[1].route, 0)
+  setInput({ INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(1000)
+  T.eq("the next selection routes them again", selected(1), { 2, 2, 3, 3, 2, 3 })
+  Properties["USB Follows Video"] = "No"
+  Properties["Room Off Action"] = "Turn Off Decoder Output"
+end
+
+T.section("All Signals routes the whole decoder")
+do
+  wholeRoute(1, 1)
+  emu:switch(1, 2, "VIDEO")
+  ExecuteCommand("Route", { Decoder = "Decoder 1 - Living Room", Encoder = "Encoder 3 - TX3", Signal = "All Signals" })
+  Local.advance(1000)
+  T.eq("every signal comes from it", selected(1), { 3, 3, 3, 3, 3, 3 })
+  T.eq("on the whole route", emu.decoders[1].route, 3)
+  T.eq("with no pin left", emu.decoders[1].fixed, { video = 0, audio = 0, ir = 0, serial = 0, usb = 0, cec = 0 })
+  ExecuteCommand("Route", { Decoder = "Decoder 1 - Living Room", Encoder = "No Source", Signal = "All Signals" })
+  Local.advance(1000)
+  T.eq("and from No Source, none does", selected(1), { 0, 0, 0, 0, 0, 0 })
 end
 
 T.section("A selection after a driver reload turns the output back on")
@@ -460,6 +590,26 @@ do
   Local.advance(2000)
   T.eq("the selection is made", emu.decoders[2].routes.video, 2)
   T.eq("and the screen is not left dark", emu.decoders[2].output, true)
+end
+
+T.section("No Source before the routes have been read only unpins")
+do
+  -- Until the decoder's detail has been read, what its whole route carries is
+  -- not known, so it is not cleared.
+  wholeRoute(1, 3)
+  OnDriverDestroyed()
+  Local.clearTimers()
+  T.unload("^lib%.", "^tovi%.", "^constants$")
+  ShimUpdateDriver()
+  h.net.restore()
+  h = Fixtures.boot({ emu = emu, connect = false })
+  Local.advance(200)
+  local before = #emu.log
+  ExecuteCommand("Route", { Decoder = "Decoder 1 - Living Room", Encoder = "No Source", Signal = "Video" })
+  Local.advance(2000)
+  T.eq("so the whole route is left alone", switchesSince(before), { "TOV SET DEC 001 SWITCH 000 VIDEO" })
+  T.eq("and every signal stays on it", selected(1), { 3, 3, 3, 3, 3, 3 })
+  T.eq("which the proxy is told", Local.source(1), "3")
 end
 
 T.section("A selection after Reset Driver turns the output back on")

@@ -75,6 +75,16 @@ local function reconnect()
   Local.resetRecords()
 end
 
+--- Switches a decoder's video from outside the driver, the way the status block
+--- shows it: as the whole route of a decoder with no video pin.
+--- @param emu table The emulator.
+--- @param id integer The decoder id.
+--- @param encoder integer The encoder id.
+local function switchElsewhere(emu, id, encoder)
+  emu:switch(id, 0, "VIDEO")
+  emu:switch(id, encoder, "ALL")
+end
+
 --- Runs fn with logging on and returns what it printed. An error in fn is
 --- raised again: swallowed, it would skip the assertions behind it unseen.
 local function logged(fn)
@@ -147,7 +157,7 @@ end
 
 T.section("The greeting, and the bare CR that follows it")
 do
-  h.emu.decoders[1].routes.video = 1
+  switchElsewhere(h.emu, 1, 1)
   local output = logged(function()
     reconnect()
     Local.advance(2000)
@@ -169,7 +179,7 @@ do
   for _, delay in ipairs({ 250, 400, 1200 }) do
     local case = delay .. " ms: "
     h.emu.bannerDelayMs = delay
-    h.emu.decoders[1].routes.video = delay == 400 and 1 or 2
+    switchElsewhere(h.emu, 1, delay == 400 and 1 or 2)
     output = logged(function()
       reconnect()
       Local.advance(4000)
@@ -193,7 +203,7 @@ do
   -- with the start of the reply, and the prompt 300 ms after a block.
   h.emu.echo = "fragments"
   h.emu.promptDelayMs = 300
-  h.emu.decoders[1].routes.video = 1
+  switchElsewhere(h.emu, 1, 1)
   local output = logged(function()
     reconnect()
     Local.advance(4000)
@@ -203,7 +213,7 @@ do
     Local.advance(500)
     T.eq("a route is made", h.emu.decoders[1].routes.video, 2)
     T.eq("and its success is taken for one", Local.source(1), "2")
-    h.emu.decoders[1].routes.video = 1
+    switchElsewhere(h.emu, 1, 1)
     Local.advance(60 * 1000)
     T.eq("polls go on reading", Local.source(1), "1")
   end)
@@ -248,7 +258,7 @@ do
     other:Write("TOV GET DEC 002 STATUS\r")
     other:Write("TOV GET GPIO 1 LEVEL\r")
   end, true)
-  h.emu.decoders[1].routes.video = 2
+  switchElsewhere(h.emu, 1, 2)
   local output = logged(function()
     Local.advance(60 * 1000)
   end)
@@ -284,7 +294,7 @@ do
   ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
   Local.advance(500)
   T.eq("the route is made all the same", h.emu.decoders[1].routes.video, 2)
-  h.emu.decoders[2].routes.video = 1
+  switchElsewhere(h.emu, 2, 1)
   Local.advance(30 * 1000)
   T.eq("the driver is still connected", { Properties["Driver Status"], Local.fired("Controller Disconnected") }, {
     "Connected",
@@ -293,7 +303,7 @@ do
   T.eq("and its polls are read again", { Local.source(1), Local.source(2) }, { "2", "1" })
   h.net.separateReads = false
   other:Close()
-  h.emu.decoders[2].routes.video = 0
+  switchElsewhere(h.emu, 2, 0)
   Local.advance(11 * 1000)
 end
 
@@ -305,10 +315,10 @@ do
   ExecuteCommand("LUA_ACTION", { ACTION = "Reconnect" })
   Local.advance(3000)
   T.eq("connected", Properties["Driver Status"], "Connected")
-  h.emu.decoders[1].routes.video = 1
+  switchElsewhere(h.emu, 1, 1)
   Local.advance(11 * 1000)
   T.eq("the status is read without an echo in front of it", Local.source(1), "1")
-  h.emu.decoders[1].routes.video = 2
+  switchElsewhere(h.emu, 1, 2)
   Local.advance(11 * 1000)
   T.eq("still parses status", Local.source(1), "2")
   h.emu.echo = true
@@ -322,14 +332,14 @@ do
   local before = exitsSent(h.net)
   for _, exitAtPrompt in ipairs({ "close", "success", "error", "silent" }) do
     h.emu.exitAtPrompt = exitAtPrompt
-    h.emu.decoders[1].routes.video = 1
+    switchElsewhere(h.emu, 1, 1)
     reconnect()
     Local.advance(2000)
     T.eq(exitAtPrompt .. ": connected", Properties["Driver Status"], "Connected")
     T.truthy(exitAtPrompt .. ": and says so", Local.fired("Controller Connected"))
     T.eq(exitAtPrompt .. ": opens with a bare CR", h.net.current().written[1], "\r")
     T.eq(exitAtPrompt .. ": commands are executed", Local.source(1), "1")
-    h.emu.decoders[1].routes.video = 2
+    switchElsewhere(h.emu, 1, 2)
     Local.advance(60 * 1000)
     T.eq(exitAtPrompt .. ": and keep being", Local.source(1), "2")
     T.falsy(exitAtPrompt .. ": on the same connection", Local.fired("Controller Disconnected"))
@@ -346,7 +356,7 @@ do
   -- line follows, prints an empty line and a prompt and closes the connection.
   local atPrompt = exitsAtPrompt(h.emu)
   local before = exitsSent(h.net)
-  h.emu.decoders[1].routes.video = 1
+  switchElsewhere(h.emu, 1, 1)
   h.emu.unresponsive = true
   local clients, client
   local output = logged(function()
@@ -375,7 +385,7 @@ do
   T.eq("to a command line that works", Local.source(1), "1")
   T.eq("having sent EXITGUEST once", exitsSent(h.net) - before, 1)
   Local.resetRecords()
-  h.emu.decoders[1].routes.video = 2
+  switchElsewhere(h.emu, 1, 2)
   Local.advance(60 * 1000)
   T.eq("and not again", { exitsSent(h.net) - before, Local.source(1) }, { 1, "2" })
   T.falsy("on a connection that stays up", Local.fired("Controller Disconnected"))
@@ -413,7 +423,7 @@ do
     end
     return receive(self, data)
   end
-  h.emu.decoders[1].routes.video = 1
+  switchElsewhere(h.emu, 1, 1)
   local began = Local.now()
   local clients = #h.net.clients
   reconnect()
@@ -433,7 +443,7 @@ do
   other:Write("TOV SET DEC 001 GUEST\r")
   other:Close()
   T.truthy("a minute in, the command line is left in guest mode", h.emu.console.guest)
-  h.emu.decoders[1].routes.video = 2
+  switchElsewhere(h.emu, 1, 2)
   Local.advance(began + 240 * 1000 - Local.now())
   T.eq("which the driver leaves from its next connection, after two rounds and a CR", {
     h.emu.console.guest == nil,
@@ -445,7 +455,7 @@ do
   }, { true, 2, 1, "TOV GET STATUS\r", "Connected", "2" })
   h.emu.decoders[1].guest = { enabled = false, baudIndex = 9, bits = "8n1" }
   Local.advance(began + 300 * 1000 - Local.now())
-  h.emu.decoders[1].routes.video = 1
+  switchElsewhere(h.emu, 1, 1)
   h.net.current():drop()
   Local.advance(20 * 1000)
   T.eq("five minutes in, a connection that loses its CR again is asked for its status, not sent EXITGUEST", {
@@ -474,7 +484,7 @@ end
 T.section("A command line that prints another CR LF before the prompt for a CR")
 do
   h.emu.blankPrefix = "\r\n"
-  h.emu.decoders[1].routes.video = 1
+  switchElsewhere(h.emu, 1, 1)
   local output = logged(function()
     reconnect()
     Local.advance(2000)
@@ -489,7 +499,7 @@ T.section("A greeting that is only a prompt")
 do
   -- All the API reference has a connection start with.
   h.emu.banner = "prompt"
-  h.emu.decoders[1].routes.video = 2
+  switchElsewhere(h.emu, 1, 2)
   local before = exitsSent(h.net)
   local output = logged(function()
     reconnect()
@@ -510,7 +520,7 @@ do
   for _, blank in ipairs({ true, false }) do
     local case = blank and "an empty line" or "no empty line"
     h.emu.blankBeforePrompt = blank
-    h.emu.decoders[1].routes.video = 1
+    switchElsewhere(h.emu, 1, 1)
     reconnect()
     Local.advance(2000)
     T.eq(case .. ": connected", Properties["Driver Status"], "Connected")
@@ -539,7 +549,7 @@ T.section("A controller that answers commands but not a bare CR")
 do
   -- An X4UH-CB answers one. Firmware that does not must still connect.
   h.emu.answerBlank = false
-  h.emu.decoders[1].routes.video = 1
+  switchElsewhere(h.emu, 1, 1)
   local before = exitsSent(h.net)
   reconnect()
   Local.advance(10 * 1000)
@@ -547,14 +557,14 @@ do
   Local.advance(2000)
   T.eq("but connects", Properties["Driver Status"], "Connected")
   T.eq("commands are executed", Local.source(1), "1")
-  h.emu.decoders[1].routes.video = 2
+  switchElsewhere(h.emu, 1, 2)
   Local.advance(60 * 1000)
   T.eq("and keep being", Local.source(1), "2")
   T.falsy("on the same connection", Local.fired("Controller Disconnected"))
 
   -- And takes seven seconds over its status, as a large system might.
   h.emu.statusDelayMs = 7000
-  h.emu.decoders[1].routes.video = 1
+  switchElsewhere(h.emu, 1, 1)
   reconnect()
   Local.advance(45 * 1000)
   T.eq("a slow status reply is waited for", Properties["Driver Status"], "Connected")
@@ -601,7 +611,7 @@ do
   other:Write("TOV SET DEC 001 GUEST\r")
   other:Close()
   T.truthy("the command line is in guest mode", h.emu.console.guest)
-  h.emu.decoders[1].routes.video = 2
+  switchElsewhere(h.emu, 1, 2)
   local sent = exitsSent(h.net)
   local sends = #h.emu.serialSends
   local output = logged(function()
@@ -647,7 +657,7 @@ do
   --- @param typed string|nil A half-typed line some earlier client left behind.
   local function leave(case, early, wait, typed)
     h.emu.console.guest = { kind = "DEC", id = 1, line = typed }
-    h.emu.decoders[1].routes.video = 1
+    switchElsewhere(h.emu, 1, 1)
     local before = exitsSent(h.net)
     reconnect()
     Local.advance(5500)
@@ -665,7 +675,7 @@ do
     T.falsy(case .. ": the driver leaves guest mode", h.emu.console.guest)
     T.eq(case .. ": connected", Properties["Driver Status"], "Connected")
     T.eq(case .. ": commands are executed", Local.source(1), "1")
-    h.emu.decoders[1].routes.video = 2
+    switchElsewhere(h.emu, 1, 2)
     Local.advance(11 * 1000)
     T.eq(case .. ": and keep being", Local.source(1), "2")
     T.falsy(case .. ": on the same connection", Local.fired("Controller Disconnected"))
@@ -767,7 +777,7 @@ do
   local client = h.net.current()
   local written = #client.written
   h.emu.console.guest = { kind = "DEC", id = 1 }
-  h.emu.decoders[1].routes.video = 1
+  switchElsewhere(h.emu, 1, 1)
   Local.resetRecords()
   Local.advance(150 * 1000)
   T.falsy("the driver leaves it", h.emu.console.guest)
@@ -803,7 +813,7 @@ do
   T.falsy("and the command line is not", h.emu.console.guest)
   local before = exitsSent(h.net)
   Local.resetRecords()
-  h.emu.decoders[1].routes.video = 2
+  switchElsewhere(h.emu, 1, 2)
   Local.advance(60 * 1000)
   T.eq("the driver's commands are executed all along", Local.source(1), "2")
   T.falsy("on the same connection", Local.fired("Controller Disconnected"))
@@ -811,7 +821,7 @@ do
     #h.emu.serialSends - sends,
     h.emu.serialSends[#h.emu.serialSends].data,
   }, { 1, "PWR ON\r" })
-  h.emu.decoders[1].routes.video = 1
+  switchElsewhere(h.emu, 1, 1)
   reconnect()
   Local.advance(2000)
   T.eq("a new connection finds a working command line", Properties["Driver Status"], "Connected")
@@ -836,7 +846,7 @@ do
     Local.advance(4000)
     h.emu.answerDelayMs = delay
     h.emu.console.guest = guest and { kind = "DEC", id = 1 } or nil
-    h.emu.decoders[1].routes.video = 1
+    switchElsewhere(h.emu, 1, 1)
     local before = exitsSent(h.net)
     local output = logged(function()
       reconnect()
@@ -850,7 +860,7 @@ do
     T.falsy(case .. ": on the one connection", Local.fired("Controller Disconnected"))
     T.eq(case .. ": EXITGUEST only to leave guest mode", exitsSent(h.net) - before, guest and 1 or 0)
     T.eq(case .. ": and never at a normal prompt", exitsAtPrompt(h.emu), atPrompt)
-    h.emu.decoders[1].routes.video = 2
+    switchElsewhere(h.emu, 1, 2)
     Local.advance(11 * 1000)
   end
   h.emu.answerDelayMs = 900
@@ -978,13 +988,13 @@ do
   Local.advance(3000)
   T.eq("connected over serial", Properties["Driver Status"], "Connected")
   T.eq("opens with a bare CR", Local.serial[1].data, "\r")
-  h.emu.decoders[2].routes.video = 1
+  switchElsewhere(h.emu, 2, 1)
   Local.advance(11 * 1000)
   T.eq("polls over serial", Local.source(2), "1")
   -- A slow controller, in guest mode: its late answers are not taken for replies.
   h.emu.answerDelayMs = 1500
   h.emu.console.guest = { kind = "DEC", id = 1 }
-  h.emu.decoders[2].routes.video = 2
+  switchElsewhere(h.emu, 2, 2)
   local output = logged(function()
     ExecuteCommand("LUA_ACTION", { ACTION = "Reconnect" })
     Local.advance(90 * 1000)
@@ -1060,7 +1070,7 @@ do
   -- It leaves guest mode, and closes the connection that asked.
   h.emu.exitInGuest = "close"
   h.emu.console.guest = { kind = "DEC", id = 1 }
-  h.emu.decoders[1].routes.video = 1
+  switchElsewhere(h.emu, 1, 1)
   local before = exitsSent(h.net)
   local output = logged(function()
     reconnect()
@@ -1072,7 +1082,7 @@ do
   T.eq("having asked once", exitsSent(h.net) - before, 1)
   -- Guest mode again. The controller has answered commands since.
   h.emu.console.guest = { kind = "DEC", id = 1 }
-  h.emu.decoders[1].routes.video = 2
+  switchElsewhere(h.emu, 1, 2)
   Local.advance(3 * 60 * 1000)
   T.eq("once it has answered commands again, it is asked again", exitsSent(h.net) - before, 2)
   T.falsy("and leaves guest mode", h.emu.console.guest)
