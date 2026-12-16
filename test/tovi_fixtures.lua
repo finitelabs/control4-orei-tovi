@@ -357,8 +357,7 @@ function Fixtures.emulator(opts)
   emu.answerDelayMs = opts.answerDelayMs or 0
   -- How long TOV GET STATUS takes, when that differs from everything else.
   emu.statusDelayMs = opts.statusDelayMs
-  -- How long IR SEND takes for a code of more than 16 burst pairs: nil for as long
-  -- as the firmware does.
+  -- How long IR SEND takes for a code of more than 16 burst pairs.
   emu.longIrDelayMs = opts.longIrDelayMs or LONG_IR_MS
   -- How long the prompt trails the block it follows.
   emu.promptDelayMs = opts.promptDelayMs or 0

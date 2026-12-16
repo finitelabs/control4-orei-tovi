@@ -533,6 +533,7 @@ do
   -- IR SEND's answer comes when the code has gone out, not when the line has
   -- carried it, so it is no measure of how long guest entry takes to settle.
   emu.decoders[1].device = "echo"
+  local usual = emu.longIrDelayMs
   emu.longIrDelayMs = 3500
   for _, case in ipairs({
     {
@@ -567,7 +568,7 @@ do
     T.check(case[1] .. ": within a second of the IR answer", Local.now() - asked < 3500, Local.now() - asked .. " ms")
     Local.advance(3000)
   end
-  emu.longIrDelayMs = nil
+  emu.longIrDelayMs = usual
 end
 
 T.section("Serial, Two-Way: what guest mode cannot carry goes out as SENDGUEST HEX")

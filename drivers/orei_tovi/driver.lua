@@ -181,8 +181,8 @@ local guestRouteNoted = {}
 local heldErrors = {}
 --#endif
 
---- The one serial pass-through that works on each controller firmware an X4UH-CB
---- has been seen on. On any other, Serial Pass-Through decides.
+--- The serial pass-through for controller firmware on which only one works. On any
+--- other, Serial Pass-Through decides.
 local SERIAL_PASS_THROUGH_BY_FIRMWARE = {
   -- There is no SENDGUEST; guest mode carries bytes both ways.
   ["1.10.01"] = "Two-Way",
@@ -1199,6 +1199,15 @@ local function followSignals()
   return signals
 end
 
+--- Whether the controller refuses to route a signal to a decoder from an encoder.
+--- @param endpoint Endpoint|nil The decoder.
+--- @param signal Signal The signal.
+--- @return boolean refused
+local function routeRefused(endpoint, signal)
+  -- The controller refuses an RS-232 route to a port set up for serial pass-through.
+  return signal == Protocol.Signal.RS232 and endpoint ~= nil and endpoint.guestEnabled == true
+end
+
 --- Routes one signal and reports the result to the proxy.
 --- @param decoder integer The decoder id (0 for every decoder).
 --- @param encoder integer The encoder id (0 for no source).
@@ -1221,7 +1230,9 @@ local function routeSignal(decoder, encoder, signal)
     if decoder == 0 then
       -- An offline decoder is refused, and still takes the route once it is back.
       for _, endpoint in ipairs(system:list(DEC)) do
-        decoders[#decoders + 1] = endpoint.id
+        if encoder == 0 or not routeRefused(endpoint, signal) then
+          decoders[#decoders + 1] = endpoint.id
+        end
       end
       for _, line in ipairs(lines) do
         if line:find("[ERROR]", 1, true) then
@@ -1257,15 +1268,6 @@ local SIGNALS = {
   Protocol.Signal.USB,
   Protocol.Signal.CEC,
 }
-
---- Whether the controller refuses to route a signal to a decoder from an encoder.
---- @param endpoint Endpoint|nil The decoder.
---- @param signal Signal The signal.
---- @return boolean refused
-local function routeRefused(endpoint, signal)
-  -- The controller refuses an RS-232 route to a port set up for serial pass-through.
-  return signal == Protocol.Signal.RS232 and endpoint ~= nil and endpoint.guestEnabled == true
-end
 
 --- Calls fn for each item once the reply to the last call's commands is in, so
 --- that routing many decoders cannot fill the command queue.
