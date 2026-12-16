@@ -1445,7 +1445,8 @@ end
 
 --- Routes several decoders one after another, each once the last one's commands have
 --- been answered, so that many decoders cannot fill the command queue. A signal that
---- a newer request has routed meanwhile is left as that one has it.
+--- a newer request has routed meanwhile is left as that one has it, and a decoder in a
+--- video wall is left out.
 --- @param jobs { decoder: integer, routes: table<Signal, integer> }[] The decoders and their routes.
 local function routeInTurn(jobs)
   routeClaimCount = routeClaimCount + 1
@@ -1459,6 +1460,11 @@ local function routeInTurn(jobs)
     local job = jobs[index]
     if not job then
       return
+    end
+    local endpoint = system:get(DEC, job.decoder)
+    if endpoint and endpoint.mode == "VW" then
+      log:info("Decoder %d is in video wall mode; not switching it", job.decoder)
+      return nextJob()
     end
     local routes = {}
     for signal, encoder in pairs(job.routes) do

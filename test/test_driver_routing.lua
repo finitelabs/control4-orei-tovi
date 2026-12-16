@@ -465,8 +465,25 @@ do
   T.excludes("it is no failure", output, "failed")
   T.contains("and the log names the offline one", output, "Decoder 002 is offline.")
   emu:setOnline("DEC", 2, true)
-  ExecuteCommand("Route", { Decoder = "All Decoders", Encoder = "No Source", Signal = "Video" })
   Local.advance(1000)
+
+  -- Decoder 4 is in a video wall, which refuses every route.
+  local from = #emu.log
+  log:setLogMode("Print")
+  _, _, output = T.capture(function()
+    ExecuteCommand("Save Routing Preset", { Preset = "5" })
+    ExecuteCommand("Route", { Decoder = "All Decoders", Encoder = "No Source", Signal = "Video" })
+    Local.advance(2000)
+    ExecuteCommand("Recall Routing Preset", { Preset = "5" })
+    Local.advance(2000)
+    ExecuteCommand("Route", { Decoder = "All Decoders", Encoder = "No Source", Signal = "Video" })
+    Local.advance(2000)
+  end)
+  log:setLogMode("")
+  T.excludes("No Source and a preset leave a wall decoder out", table.concat(emu.log, "|", from + 1), "DEC 004 SWITCH")
+  T.contains("and say so", output, "Decoder 4 is in video wall mode; not switching it")
+  T.excludes("with nothing refused", output, "failed")
+  T.eq("while the others follow", emu.decoders[1].routes.video, 0)
 end
 
 T.section("Routing presets")
