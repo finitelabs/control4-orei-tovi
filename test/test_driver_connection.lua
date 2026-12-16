@@ -1032,7 +1032,7 @@ do
   T.truthy("needs confirmation", Fixtures.bindingId("Decoder 1 IR"))
   Properties["Cloud Monitoring"] = "Disabled"
   Properties["Room Off Action"] = "Leave Connected"
-  Properties["Serial Pass-Through"] = "Two-Way"
+  Properties["Serial Pass-Through"] = "Send Only"
   Properties["Poll Interval (Seconds)"] = "30"
   Properties["Log Mode"] = "Print"
   Properties["Audio Follows Video"] = "No"
@@ -1049,7 +1049,7 @@ do
     Properties["Serial Pass-Through"],
     Properties["Poll Interval (Seconds)"],
     Properties["Log Mode"],
-  }, { "Turn Off Decoder Output", "Send Only", "10", "Off" })
+  }, { "Turn Off Decoder Output", "Two-Way", "10", "Off" })
   T.eq("only audio follows video again", {
     Properties["Audio Follows Video"],
     Properties["USB Follows Video"],

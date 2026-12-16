@@ -556,13 +556,10 @@ do
     { "TOV SET DEC 001 IR SEND 0000 0000", "[SUCCESS]Send IR data to decoder 001 done." },
     { "TOV SET DEC 001 REBOOT", "[SUCCESS]Set decoder 001 reboot and apply all the new config." },
     { "TOV SET DEC 001 GUEST OFF BR 9 BIT 8n1", "[SUCCESS]Set serial guest mode config done." },
-    { "TOV SET DEC 001 SENDGUEST ASCII Hello", "[SUCCESS]Set decoder 001 serial guest message success." },
     { "TOV SET ENC 001 EDID COPY 001", "[SUCCESS]Copy decoder 001 edid to encoder 001." },
     { "TOV SET ENC 001 IO 1 OUT 0", "[SUCCESS]Set encoder 001 IO 1 output level 0." },
     { "TOV SET ENC 001 RELAY 1 OPEN", "[SUCCESS]Set encoder 001 Relay 1 open." },
     { "TOV SET ENC 001 GUEST OFF BR 9 BIT 8n1", "[SUCCESS]Set serial guest mode config done." },
-    { "TOV SET ENC 001 SENDGUEST HEX 48 65", "[SUCCESS]Set encoder 001 serial guest message success." },
-    { "TOV SET ENC 001 SENDGUEST ASCII Hello", "[SUCCESS]Set encoder 001 serial guest message success." },
     { "TOV SET GPIO 01 LEVEL Low", "[SUCCESS]Set GPIO 01 output level 0." },
     { "TOV GET ENC 999 STATUS", "[ERROR]Encoder 999 does not exist." },
     { "TOV SET DEC 999 SWITCH 001 RS232", "[ERROR]Decoder 999 does not exist." },
@@ -580,7 +577,7 @@ do
     { "TOV SET RESET ALL BAD", "[ERROR]HELP" .. UNKNOWN },
     {
       "TOV SET DEC 001 GUEST",
-      '[ERROR]Enable decoder 001 serial guest mode first by "SET DEC [dec] GUEST ON BR [br] BIT [bit]".',
+      '[ERROR]Enable decoder 001 serial guest mode first by "SET DEC [dec] ON GUEST BR [br] BIT [bit]".',
     },
   }) do
     T.eq(case[1], b.ask(case[1]), line(case[1], case[2]))
@@ -692,7 +689,7 @@ do
   T.eq(
     "id 000 sets the mode of every decoder",
     b.ask("TOV SET DEC 000 MODE VW"),
-    line("TOV SET DEC 000 MODE VW", "[SUCCESS]Set decoder 000 to video wall mode.")
+    line("TOV SET DEC 000 MODE VW", "[SUCCESS]Set all decoders to video wall mode.")
   )
   T.eq("each of them", { b.emu.decoders[1].mode, b.emu.decoders[2].mode }, { "VW", "VW" })
   status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
@@ -951,7 +948,9 @@ do
     return text .. string.rep("1", length - #text)
   end
   local longest, over = irLine(1984), irLine(1985)
-  T.eq("1984 characters are sent, at once", b.ask(longest), line(longest, "[SUCCESS]Send IR data to decoder 001 done."))
+  T.eq("1984 characters are sent, over 3 s", b.ask(longest), longest .. "\r\n")
+  Local.advance(3000)
+  T.eq("and taken", b.client.received, line(longest, "[SUCCESS]Send IR data to decoder 001 done."))
   T.eq("1985 are not answered at once", b.ask(over), over .. "\r\n")
   Local.advance(460)
   T.eq("nor for close to half a second", b.client.received, over .. "\r\n")
@@ -961,13 +960,30 @@ do
   b.close()
 end
 
+T.section("Commands for every endpoint, word for word")
+do
+  local b = bench()
+  for _, case in ipairs({
+    { "TOV SET DEC 000 OUTPUT ON", "[SUCCESS]Set all decoders output on." },
+    { "TOV SET DEC 000 OUTPUT OSD OFF", "[SUCCESS]Hide OSD on all decoders." },
+    { "TOV SET DEC 000 OUTPUT RESOLUTION 00", "[SUCCESS]Set all decoders resolution to Bypass." },
+    { "TOV SET DEC 000 MODE VW", "[ERROR]No decoder assigned to video wall." },
+    { "TOV SET DEC 000 SWITCH 000 RS232", "[SUCCESS]Set all decoders unlocking RS232 signals." },
+    { "TOV SET DEC 000 SWITCH 000 ALL", "[SUCCESS]Set all decoders VARSUC unselect encoder." },
+    { "TOV SET DEC 000 GUEST", "[ERROR]Command does not support setting all decoders." },
+    { "TOV SET ENC 000 AUDIO INPUT HDMI", "[SUCCESS]Set all encoders audio select hdmi." },
+  }) do
+    T.eq(case[1], b.ask(case[1]), line(case[1], case[2]))
+  end
+  b.close()
+end
+
 T.section("An offline decoder takes no route, and a rebooted endpoint goes offline and returns")
 do
-  -- No display or source was attached when a decoder was rebooted on the bench.
   local b = bench({
     rebootMs = Fixtures.REBOOT_MS,
     encoders = { [1] = { signal = false }, [2] = { signal = false } },
-    decoders = { [1] = {}, [2] = { hdmi = false } },
+    decoders = { [1] = { hdmi = false }, [2] = {} },
   })
   T.eq(
     "REBOOT is answered at once",
@@ -979,7 +995,7 @@ do
   Local.advance(1000)
   T.falsy("and offline at 12 s", b.emu.decoders[2].online)
   local status = b.ask("TOV GET STATUS")
-  T.contains("its NET/HDMI reads Off/Off", status, "  Off/Off   00   MX\r\n")
+  T.contains("with the display it had", status, "  Off/On    00   MX\r\n")
   T.contains("where an encoder online with no signal reads On /Off", status, "  On /Off\r\n")
   T.eq(
     "a route to it is refused",
@@ -988,9 +1004,34 @@ do
   )
   T.eq("and not made", b.emu.decoders[2].route, 0)
   T.eq(
-    "so is one to every decoder, for the first one offline",
+    "one to every decoder is refused for it and made for the others",
     b.ask("TOV SET DEC 000 SWITCH 001 VIDEO"),
-    line("TOV SET DEC 000 SWITCH 001 VIDEO", "[ERROR]Decoder 002 is offline.")
+    line(
+      "TOV SET DEC 000 SWITCH 001 VIDEO",
+      "[ERROR]Decoder 002 is offline.\r\n[SUCCESS]Set all decoders video from encoder 001."
+    )
+  )
+  T.eq("and kept for it too", { b.emu.decoders[1].fixed.video, b.emu.decoders[2].fixed.video }, { 1, 1 })
+  b.ask("TOV SET DEC 000 SWITCH 000 VIDEO")
+  for _, args in ipairs({
+    "OUTPUT MUTE OFF",
+    "OUTPUT RESOLUTION 00",
+    "CEC SEND 40 04",
+    "IR SEND 0000 006D",
+    "LED ON 1",
+    "RELAY 1 OPEN",
+    "GUEST ON BR 5 BIT 8n1",
+    "SENDGUEST HEX 41",
+    "GUEST",
+    "REBOOT",
+  }) do
+    local command = "TOV SET DEC 002 " .. args
+    T.eq("it refuses " .. args, b.ask(command), line(command, "[ERROR]Decoder 002 is offline."))
+  end
+  T.eq(
+    "its EDID cannot be copied",
+    b.ask("TOV SET ENC 001 EDID COPY 002"),
+    line("TOV SET ENC 001 EDID COPY 002", "[ERROR]Decoder 002 is offline.")
   )
   T.eq(
     "while its output is still set",
@@ -1015,7 +1056,7 @@ do
     { false, false }
   )
   T.truthy("and no other", b.emu.decoders[1].online)
-  T.contains("an encoder's NET/Sig reads Off/Off too", b.ask("TOV GET STATUS"), "  Off/Off\r\n")
+  T.contains("an encoder that had no signal reads Off/Off", b.ask("TOV GET STATUS"), "  Off/Off\r\n")
   Local.advance(32000)
   T.eq("until they are back", { b.emu.encoders[1].online, b.emu.encoders[2].online }, { true, true })
   b.close()
@@ -1039,7 +1080,6 @@ do
   T.eq("every one is offline once it is back", online(), { false, false, false })
   T.contains("with the signal it had", b.ask("TOV GET STATUS"), "  Off/On \r\n")
   T.contains("and the display", b.ask("TOV GET STATUS"), "  Off/On    00   MX\r\n")
-  T.contains("but one that is gone has none", b.ask("TOV GET STATUS"), "  Off/Off   00   MX\r\n")
   T.eq(
     "in its detail block too",
     Protocol.parseEndpointStatus("DEC", b.lines("TOV GET DEC 001 STATUS"))[1].online,
@@ -1088,24 +1128,10 @@ do
     b.ask("TOV SET DEC 001 SENDGUEST HEX 41"),
     line("TOV SET DEC 001 SENDGUEST HEX 41", "[ERROR]DEC" .. UNKNOWN)
   )
-  T.eq(
-    "and words the refusal of GUEST before GUEST ON its own way",
-    b.ask("TOV SET DEC 001 GUEST"),
-    line(
-      "TOV SET DEC 001 GUEST",
-      '[ERROR]Enable decoder 001 serial guest mode first by "SET DEC [dec] ON GUEST BR [br] BIT [bit]".'
-    )
-  )
-  b.emu.firmware = "1.10.03(L)"
-  T.contains(
-    "a firmware set later is answered as",
-    b.ask("TOV SET ENC 001 GUEST"),
-    '"SET ENC [enc] GUEST ON BR [br] BIT [bit]".'
-  )
   b.close()
 
   b = bench({ firmware = "1.10.01(L)", sendGuest = "accept" })
-  T.contains("SENDGUEST as the options say", b.ask("TOV SET DEC 001 SENDGUEST HEX 41"), "[SUCCESS]")
+  T.contains("or does, as the options say", b.ask("TOV SET DEC 001 SENDGUEST HEX 41"), "[ERROR]Enable decoder 001")
   b.close()
 end
 
@@ -1200,13 +1226,12 @@ do
     b.ask("TOV SET DEC 002 SWITCH 002 RS232"),
     line("TOV SET DEC 002 SWITCH 002 RS232", "[SUCCESS]Set decoder 002 RS232 from encoder 002.")
   )
-  -- Not seen on a controller.
   T.eq(
-    "id 000 is refused for the one that would not",
+    "id 000 is refused for the one that would not, and taken by the other",
     b.ask("TOV SET DEC 000 SWITCH 001 RS232"),
-    line("TOV SET DEC 000 SWITCH 001 RS232", refused)
+    line("TOV SET DEC 000 SWITCH 001 RS232", refused .. "\r\n[SUCCESS]Set all decoders RS232 from encoder 001.")
   )
-  T.eq("with no route changed", { b.emu.decoders[1].routes.serial, b.emu.decoders[2].routes.serial }, { 0, 2 })
+  T.eq("whose route changes", { b.emu.decoders[1].routes.serial, b.emu.decoders[2].routes.serial }, { 0, 1 })
   T.eq(
     "the other signals still switch",
     b.ask("TOV SET DEC 001 SWITCH 002 VIDEO"),
@@ -1239,6 +1264,25 @@ end
 T.section("SENDGUEST")
 do
   local b = bench()
+  for _, case in ipairs({ { "DEC", "decoder" }, { "ENC", "encoder" } }) do
+    local command = "TOV SET " .. case[1] .. " 002 SENDGUEST HEX 41"
+    T.eq(
+      "refused for a port that is not set GUEST ON: " .. case[2],
+      b.ask(command),
+      line(
+        command,
+        ('[ERROR]Enable %s 002 serial guest mode first by "SET %s [%s] ON GUEST BR [br] BIT [bit]".'):format(
+          case[2],
+          case[1],
+          case[1]:lower()
+        )
+      )
+    )
+  end
+  T.eq("and nothing sent", #b.emu.serialSends, 0)
+  b.ask("TOV SET DEC 000 GUEST ON BR 5 BIT 8n1")
+  b.ask("TOV SET ENC 000 GUEST ON BR 5 BIT 8n1")
+
   local other = b.connect()
   other.received = ""
   local verdict =
@@ -1252,6 +1296,30 @@ do
   T.eq("and text as it was typed", b.emu.serialSends[2], { kind = "ENC", id = 2, data = "Hello there" })
   T.falsy("without guest mode", b.emu.console.guest)
 
+  local DONE = "[SUCCESS]Set decoder 001 serial guest message success."
+  local TOO_LONG = "[ERROR]The data length exceeds 200 bytes."
+  --- What a SENDGUEST to decoder 1 is answered, and what leaves its port.
+  local function send(message)
+    b.emu.serialSends = {}
+    local said = b.ask("TOV SET DEC 001 SENDGUEST " .. message):match("(%[%u+%][^\r]*)")
+    local sent = b.emu.serialSends[1]
+    return { said, sent and sent.data }
+  end
+  local function hex(count, between)
+    return "HEX " .. string.rep("41", count, between)
+  end
+  T.eq("67 bytes with spaces between them fit", send(hex(67, " ")), { DONE, string.rep("A", 67) })
+  T.eq("68 do not", send(hex(68, " ")), { TOO_LONG })
+  T.eq("100 fit with none", send(hex(100, "")), { DONE, string.rep("A", 100) })
+  T.eq("101 do not", send(hex(101, "")), { TOO_LONG })
+  T.eq("200 characters of text fit", send("ASCII " .. string.rep("b", 200)), { DONE, string.rep("b", 200) })
+  T.eq("201 do not", send("ASCII " .. string.rep("b", 201)), { TOO_LONG })
+  T.eq("text keeps its spaces", send("ASCII a  b C"), { DONE, "a  b C" })
+  T.eq("a lone digit is a byte", send("HEX 4"), { DONE, "\4" })
+  T.eq("what is not hex is taken and sends nothing", send("HEX ZZ"), { DONE })
+  T.eq("so is nothing at all", send("HEX"), { DONE })
+
+  b.emu.serialSends = {}
   -- Firmware older than 1.10.03, as a real controller answered.
   b.emu.sendGuest = "reject"
   T.eq(
@@ -1264,7 +1332,7 @@ do
     b.ask("TOV SET ENC 001 SENDGUEST ASCII Hello"),
     line("TOV SET ENC 001 SENDGUEST ASCII Hello", "[ERROR]ENC" .. UNKNOWN)
   )
-  T.eq("and nothing reaches a port", #b.emu.serialSends, 2)
+  T.eq("and nothing reaches a port", #b.emu.serialSends, 0)
   T.eq(
     "the port can still be configured",
     b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1"),
@@ -1328,7 +1396,7 @@ do
     enter(),
     line(
       "TOV SET DEC 003 GUEST",
-      '[ERROR]Enable decoder 003 serial guest mode first by "SET DEC [dec] GUEST ON BR [br] BIT [bit]".'
+      '[ERROR]Enable decoder 003 serial guest mode first by "SET DEC [dec] ON GUEST BR [br] BIT [bit]".'
     )
   )
   emu.decoders[2].guest = { enabled = true, baudIndex = 5, bits = "8n1" }
@@ -1618,9 +1686,7 @@ do
   )
   b.close()
 
-  -- Firmware 1.10.01 answered an IR code of 17 burst pairs or more 3 s late, and
-  -- one of 16 or fewer at once.
-  b = bench({ firmware = "1.10.01(L)" })
+  b = bench()
   local pairs16 = "TOV SET DEC 001 IR SEND 0000 006D 0000 0010" .. string.rep(" 0016 0016", 16)
   local pairs17 = "TOV SET DEC 001 IR SEND 0000 006D 0000 0011" .. string.rep(" 0016 0016", 17)
   T.eq(
@@ -1633,14 +1699,6 @@ do
   T.eq("not for close to 3 s", b.client.received, pairs17 .. "\r\n")
   Local.advance(200)
   T.eq("and then are", b.client.received, line(pairs17, "[SUCCESS]Send IR data to decoder 001 done."))
-  b.close()
-
-  b = bench()
-  T.eq(
-    "on firmware 1.10.03, where no long code was timed, they are answered at once",
-    b.ask(pairs17),
-    line(pairs17, "[SUCCESS]Send IR data to decoder 001 done.")
-  )
   b.close()
 
   b = bench({ longIrDelayMs = 500 })

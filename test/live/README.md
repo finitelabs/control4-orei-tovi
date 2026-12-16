@@ -17,7 +17,7 @@ hardware. Nothing here ships or runs in CI.
     as. 1.10.03 is the default.
   - `--encoders N`, `--decoders N`: how many of each there are, four by default.
   - `--long-ir-delay SECONDS`: how long an IR code of more than 16 on/off pairs
-    takes: three seconds on 1.10.01 and no time on 1.10.03 by default.
+    takes, three seconds by default.
   - `--network-return SECONDS`: how long every endpoint is listed offline after
     `network on` is typed, ten seconds by default.
   - `--exit-succeeds`: answer `EXITGUEST` at a normal prompt with

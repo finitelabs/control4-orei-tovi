@@ -13,8 +13,8 @@
 --  * Every endpoint that was online going offline in one reading is the controller's
 --    own network going away, or coming back: it lists them all offline until it has
 --    found them again. None is reported offline until ALL_DROPPED_HOLD_S has passed.
---  * A rebooting endpoint's row says it has no signal and no display, whatever is
---    plugged in, so those are read only while an endpoint is online.
+--  * An offline endpoint's row keeps the signal or display it last had, or says
+--    none after the controller restarts, so those are read only while it is online.
 --  * The first sighting of an endpoint seeds its state silently. Health survives
 --    driver reloads in persistent storage, so a reload neither announces devices
 --    that never went anywhere nor restarts an offline timer.

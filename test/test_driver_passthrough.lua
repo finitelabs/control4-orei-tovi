@@ -9,14 +9,13 @@
 --     the bound driver as SERIAL_DATA; sends queued meanwhile share the stay, a
 --     route waits only until the device has answered, and the command line is
 --     given back. Where guest mode is refused, or the bytes hold EXITGUEST, they
---     go out as SENDGUEST HEX. Send Only, the default, they always do, and the
---     controller is never put in guest mode; the driver takes it back out if
---     another client does, from a new connection. The bound driver's
---     <serialsettings> configure the port either way, once the endpoint is there
---     to take them. On controller firmware 1.10.01 serial is always Two-Way and on
---     1.10.03 always Send Only, with the property hidden; on any other firmware the
---     property decides. Send Serial goes out the same way, through the endpoint's
---     port. A status poll waits for its turn behind a stay, and is not skipped;
+--     go out as SENDGUEST HEX. Send Only, they always do, and the controller is
+--     never put in guest mode; the driver takes it back out if another client
+--     does, from a new connection. The bound driver's <serialsettings> configure
+--     the port either way, once the endpoint is there to take them. On controller
+--     firmware 1.10.01 serial is always Two-Way, with the property hidden; on any
+--     other firmware the property decides. Send Serial goes out the same way,
+--     through the endpoint's port. A status poll waits for its turn behind a stay, and is not skipped;
 --   * RS-232 Follows Video skips a decoder whose port is set up for a bound
 --     driver, which the controller would refuse, and says so once;
 --   * what a controller refuses is logged and costs nothing else: SENDGUEST on
@@ -30,16 +29,15 @@ local Fixtures = require("tovi_fixtures")
 local Local = Fixtures.Local
 local log = require("lib.logging")
 
-T.section("Serial Pass-Through defaults to Send Only")
+T.section("Serial Pass-Through defaults to Two-Way")
 do
   Fixtures.loadProperties()
-  T.eq("driver.xml default", Properties["Serial Pass-Through"], "Send Only")
+  T.eq("driver.xml default", Properties["Serial Pass-Through"], "Two-Way")
 end
 
--- Most serial sections here are about Two-Way, which is not the default, on
--- controller firmware the driver has no entry for, where the property decides.
+-- Controller firmware the driver has no entry for, where the property decides.
 local h = Fixtures.boot({
-  properties = { ["IP Address"] = "192.168.6.100", ["Serial Pass-Through"] = "Two-Way" },
+  properties = { ["IP Address"] = "192.168.6.100" },
   emulator = {
     firmware = "1.11.00(L)",
     encoders = { [1] = {}, [2] = {}, [3] = {} },
@@ -322,7 +320,23 @@ end
 
 T.section("Serial before the port is configured")
 do
-  -- The port is not set GUEST ON, so guest mode is refused and the bytes go out as SENDGUEST HEX.
+  -- Guest mode and SENDGUEST are both refused for a port that is not set GUEST ON.
+  local output = logged(function()
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR ON\r") })
+    Local.advance(500)
+  end)
+  T.eq("nothing reaches the port", #emu.serialSends, 0)
+  T.contains(
+    "and the log says why",
+    output,
+    "RS-232: serial send failed: Enable decoder 001 serial guest mode first by"
+  )
+end
+
+T.section("Serial to a port the controller cannot open guest mode on")
+do
+  local decoder = emu.decoders[1]
+  decoder.guest.enabled, decoder.guestPortDown = true, true
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR ON\r") })
   Local.advance(200)
   local last = emu.serialSends[#emu.serialSends]
@@ -332,6 +346,7 @@ do
   Local.advance(200)
   T.eq("binary safe", emu.serialSends[#emu.serialSends].data, binary)
   T.falsy("not in guest mode", emu.serialSends[#emu.serialSends].guest)
+  decoder.guest.enabled, decoder.guestPortDown = false, nil
 end
 
 T.section("Serial settings come from the bound driver")
@@ -516,6 +531,7 @@ do
   -- IR SEND's answer comes when the code has gone out, not when the line has
   -- carried it, so it is no measure of how long guest entry takes to settle.
   emu.decoders[1].device = "echo"
+  local usual = emu.longIrDelayMs
   emu.longIrDelayMs = 3500
   for _, case in ipairs({
     {
@@ -550,7 +566,7 @@ do
     T.check(case[1] .. ": within a second of the IR answer", Local.now() - asked < 3500, Local.now() - asked .. " ms")
     Local.advance(3000)
   end
-  emu.longIrDelayMs = nil
+  emu.longIrDelayMs = usual
 end
 
 T.section("Serial, Two-Way: what guest mode cannot carry goes out as SENDGUEST HEX")
@@ -656,6 +672,16 @@ do
   end
   T.eq("and was never asked to enter it", guestCommands, 0)
   T.eq("nothing was sent back to the bound driver", #Local.proxyMessages("SERIAL_DATA"), 0)
+
+  emu.serialSends = {}
+  local long = string.rep("0123456789", 20)
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode(long) })
+  Local.advance(2000)
+  local sent = {}
+  for i, send in ipairs(emu.serialSends) do
+    sent[i] = send.data
+  end
+  T.eq("a write longer than one command holds arrives whole", table.concat(sent), long)
 end
 
 T.section("Another client on the controller")
@@ -842,14 +868,22 @@ do
   Properties["Serial Pass-Through"] = "Two-Way"
   OnPropertyChanged("Serial Pass-Through")
   onFirmware("1.10.03(L)", "accept")
-  T.eq("on 1.10.03, where guest mode returned nothing, it is hidden", Local.attribs["Serial Pass-Through"], 1)
-  T.eq("and so is the reply wait", Local.attribs["Serial Reply Wait (Milliseconds)"], 1)
+  T.eq("on 1.10.03, where both work, it is shown again", Local.attribs["Serial Pass-Through"], 0)
+  T.eq("with the reply wait, as it says Two-Way", Local.attribs["Serial Reply Wait (Milliseconds)"], 0)
+  Local.resetRecords()
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+  Local.advance(3000)
+  T.eq("a device's reply comes back", returned(), "PWR=ON\r")
+
+  Properties["Serial Pass-Through"] = "Send Only"
+  OnPropertyChanged("Serial Pass-Through")
+  T.eq("Send Only hides the reply wait", Local.attribs["Serial Reply Wait (Milliseconds)"], 1)
   local from = #emu.log
   sends = #emu.serialSends
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
   ExecuteCommand("Send Serial", { Endpoint = "Decoder 1 - RX1", Format = "Text", Data = "VOL?\\r" })
   Local.advance(3000)
-  T.eq("both sends go out with SENDGUEST HEX, though the property says Two-Way", {
+  T.eq("and sends go out with SENDGUEST HEX", {
     emu.serialSends[sends + 1],
     emu.serialSends[sends + 2],
   }, {
@@ -859,8 +893,12 @@ do
   T.eq("and guest mode is never entered", guestEntries(from), 0)
 
   onFirmware("1.11.00(L)", "accept")
-  T.eq("on firmware with no entry, the property is shown again", Local.attribs["Serial Pass-Through"], 0)
-  T.eq("and decides", Local.attribs["Serial Reply Wait (Milliseconds)"], 0)
+  T.eq("on firmware the driver has not been tried on, the property decides too", {
+    Local.attribs["Serial Pass-Through"],
+    Local.attribs["Serial Reply Wait (Milliseconds)"],
+  }, { 0, 1 })
+  Properties["Serial Pass-Through"] = "Two-Way"
+  OnPropertyChanged("Serial Pass-Through")
   emu.decoders[1].device = nil
 end
 
@@ -948,6 +986,7 @@ do
   T.eq("a programming send still goes out", emu.serialSends[#emu.serialSends].data, "PWR\r")
 
   local sends, before = #emu.serialSends, entries()
+  emu.encoders[1].guest.enabled, emu.encoders[1].guestPortDown = true, true
   ExecuteCommand("Send Serial", { Endpoint = "Encoder 1 - TX1", Format = "Text", Data = "say exitguest\\r" })
   ExecuteCommand("Send Serial", { Endpoint = "Encoder 1 - TX1", Format = "Text", Data = "PWR ON\\r" })
   Local.advance(2000)
@@ -958,7 +997,7 @@ do
     { kind = "ENC", id = 1, data = "say exitguest\r" },
     { kind = "ENC", id = 1, data = "PWR ON\r" },
   })
-  T.eq("after one refused entry, on a port never set GUEST ON", entries() - before, 1)
+  T.eq("after one refused entry", entries() - before, 1)
 end
 
 T.section("Programming sends")

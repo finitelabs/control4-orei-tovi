@@ -7,22 +7,22 @@ What a real controller was seen to send is reproduced byte for byte: the Telnet
 options and the greeting on connect, the echo of whatever is typed at the prompt,
 CR-terminated commands, [SUCCESS]/[ERROR] replies with an empty line after them,
 the status blocks with their column padding and their stray bare line feeds, a
-prompt with no trailing newline, and guest mode. Where a controller on 1.10.03
-has not been seen, one on 1.10.01 has, and it is followed: the wording of most
-SET replies and their refusals, GPIO, video walls, endpoint reboots and the
-parsing of a line. Where neither has been seen, the vendor's API reference is
-followed: the RESET confirmation questions and the replies to a few SET
-commands. Routing, health and the settings the status blocks print are stateful,
+prompt with no trailing newline, and guest mode. One on 1.10.01 answers the same
+but for SENDGUEST, which it does not know. Where neither has been seen, the
+vendor's API reference is followed: the RESET confirmation questions and the
+replies to a few SET commands. Routing, health and the settings the status blocks print are stateful,
 so what the driver sets shows up in the next status query, and endpoints can be
 taken offline.
 
-As on 1.10.01: a tab separates words like a space and is left out of the echo;
+As on a controller: a tab separates words like a space and is left out of the echo;
 a line holds 1999 bytes, and what is typed past them is dropped unechoed; an
 endpoint told to REBOOT goes offline 12 s later and is back 44 s after the
-command; a decoder refuses a switch while it is offline, an offline endpoint
-refuses new serial settings, and a decoder video-wall mode unless it is assigned
-to a wall; an endpoint refuses guest mode for a second after GUEST ON or OFF,
-while it restarts its guest listener; a new output resolution shows in the status
+command, with the signal or display it had still listed; an offline endpoint
+refuses everything but OUTPUT ON and OFF, and a decoder video-wall mode unless it
+is assigned to a wall; a command for id 000 prints a refusal for each endpoint
+that gives one and then a success for the others; an endpoint refuses guest mode
+for 0.2 s after GUEST ON or OFF (a second on 1.10.01), while it restarts its guest
+listener; a new output resolution shows in the status
 blocks a second after the reply; the source of an encoder that is sent EDID COPY
 drops its signal 5 s later, for 6 s, to read the new EDID; an IR SEND line longer
 than 1984 characters is refused half a second late; and words after a complete
@@ -66,18 +66,16 @@ them in one write with the reply, as it arrives from a real controller;
 param. and writes usb in small letters; --no-cr-prompt prints no prompt for an
 empty line; --no-blank-line prints the prompt straight after a one-line reply;
 and --no-sendguest rejects SENDGUEST the way firmware older than 1.10.03 does.
---firmware 1.10.01 prints that version where 1.10.03 is printed, rejects
-SENDGUEST, words the refusal of GUEST before GUEST ON as 1.10.01 does, and takes
-3 s over an IR code of more than 16 burst pairs unless --long-ir-delay says
-otherwise.
+--firmware 1.10.01 prints that version where 1.10.03 is printed and rejects
+SENDGUEST. An IR code of more than 16 burst pairs takes 3 s, and holds every
+client up for them, unless --long-ir-delay says otherwise. SENDGUEST takes 200
+characters of message, which for HEX is 67 bytes with a space between them.
 
 A port can have a device on it that answers what leaves the port 20 ms later:
 --device-echo puts one on every port that sends back what it receives, as a
 port with TX wired to RX would, and `device dec 2 ...` on the console sets one
 port's. What a device sends reaches a client only in guest mode for that port;
-at a normal prompt it is dropped, as nothing a device sent back after SENDGUEST
-appeared on a controller. Whether a controller passes it on at all is not
-established: with TX wired to RX on endpoint firmware 1.10.01 it did not.
+at a normal prompt it is dropped, as on a controller.
 
 Every command is logged, which is the point when testing pass-through: bind a real
 Control4 IR or serial device driver to the driver's endpoint bindings and the log
@@ -198,11 +196,23 @@ REBOOT_OFFLINE, REBOOT_ONLINE = 12, 44
 # The seconds after EDID COPY the encoder's source drops its signal, and has it
 # back. One still had it at 3 s, had dropped it at 6.5 s, and had it again at 16 s.
 EDID_SIGNAL_OFF, EDID_SIGNAL_ON = 5, 11
-# How long after GUEST ON or OFF an endpoint's guest listener is down.
-GUEST_LISTENER_DOWN = 1
-# How long 1.10.01 takes over an IR code of more than 16 burst pairs.
+# How long after GUEST ON or OFF an endpoint's guest listener is down, on each
+# controller firmware.
+GUEST_LISTENER_DOWN = {"1.10.03": 0.2, "1.10.01": 1}
+# How long a controller takes over an IR code of more than 16 burst pairs.
 LONG_IR_DELAY = 3
+# The longest SENDGUEST message, in characters: for HEX, those of its digits and spaces.
+SENDGUEST_LIMIT = 200
 GPIO_LEVELS = {"LOW": 0, "HIGH": 1}
+
+
+def enable_first(kind, eid, words):
+    """The refusal of guest mode, and of SENDGUEST, for a port that is not set GUEST ON."""
+    noun = "encoder" if kind == "ENC" else "decoder"
+    return (
+        f"[ERROR]Enable {noun} {eid:03d} serial guest mode first by "
+        f'"SET {kind} [{kind.lower()}] {words} BR [br] BIT [bit]".'
+    )
 
 
 def pad_ip(ip):
@@ -337,12 +347,11 @@ class Controller:
         guest_per_session=False,
         banner="welcome",
         device_echo=False,
-        long_ir_delay=None,
+        long_ir_delay=LONG_IR_DELAY,
         network_return=10,
         firmware="1.10.03",
     ):
         self.firmware = firmware
-        self.old_firmware = firmware == "1.10.01"
         self.exit_succeeds = exit_succeeds
         self.prompt_after_exit = prompt_after_exit
         self.echo = echo
@@ -350,11 +359,10 @@ class Controller:
         self.reference_wording = reference_wording
         self.cr_prompt = cr_prompt
         self.blank_line = blank_line
-        self.sendguest = sendguest and not self.old_firmware
+        self.sendguest = sendguest and firmware != "1.10.01"
+        self.listener_down = GUEST_LISTENER_DOWN[firmware]
         self.guest_per_session = guest_per_session
         self.banner = banner
-        if long_ir_delay is None:
-            long_ir_delay = LONG_IR_DELAY if self.old_firmware else 0
         self.long_ir_delay = long_ir_delay
         # Whether the controller is on the network, and when it has found its
         # endpoints again after coming back (time.monotonic()).
@@ -542,11 +550,10 @@ class Controller:
     def block(self, title, rows):
         return block(title, rows, self.firmware)
 
-    def reboot(self, endpoints):
-        """Takes rebooting endpoints offline, and back, as long after REBOOT as a controller did."""
-        for endpoint in endpoints:
-            later(REBOOT_OFFLINE, self.set_online, endpoint, False)
-            later(REBOOT_ONLINE, self.set_online, endpoint, True)
+    def reboot(self, endpoint):
+        """Takes a rebooting endpoint offline, and back, as long after REBOOT as a controller did."""
+        later(REBOOT_OFFLINE, self.set_online, endpoint, False)
+        later(REBOOT_ONLINE, self.set_online, endpoint, True)
 
     def set_online(self, endpoint, online):
         if self.table(endpoint.kind).get(endpoint.id) is endpoint:
@@ -583,7 +590,7 @@ class Controller:
             e = self.encoders[eid]
             rows.append(
                 f"{eid:03d}     {e.type:<16}{e.edid:<8}{pad_ip(e.ip):<17}"
-                f"{on_off(self.reaches(e)):<3}/{on_off(e.online and e.has_signal()):<3}"
+                f"{on_off(self.reaches(e)):<3}/{on_off(e.has_signal()):<3}"
             )
         rows += [
             "",
@@ -591,7 +598,7 @@ class Controller:
         ]
         for did in sorted(self.decoders):
             d = self.decoders[did]
-            pair = f"{on_off(self.reaches(d)):<3}/{on_off(d.online and d.hdmi)}"
+            pair = f"{on_off(self.reaches(d)):<3}/{on_off(d.hdmi)}"
             rows.append(
                 f"{did:03d}     {d.type:<16}{d.route:03d}     {pad_ip(d.ip):<17}{pair:<10}"
                 f"{d.resolution:02d}   {d.mode}"
@@ -616,7 +623,7 @@ class Controller:
         if kind == "ENC":
             rows = [
                 "ID    Type            Net    Sig   Ver      EDID   Aud   MCast   Name",
-                f"{eid:03d}   {e.type:<16}{on_off(self.reaches(e)):<7}{on_off(e.online and e.has_signal()):<6}1.10.02  {e.edid:<7}"
+                f"{eid:03d}   {e.type:<16}{on_off(self.reaches(e)):<7}{on_off(e.has_signal()):<6}1.10.02  {e.edid:<7}"
                 f"{e.audio:<6}On      {e.name}",
                 "    >>Fix    Arc ",
                 "             000 ",
@@ -629,7 +636,7 @@ class Controller:
             f, r = e.fixed, e.routes
             rows = [
                 "ID    Type            Net    HPD   Ver      Mode   Res   Rotate  Name",
-                f"{eid:03d}   {e.type:<16}{on_off(self.reaches(e)):<7}{on_off(e.online and e.hdmi):<6}1.10.02  {e.mode:<7}"
+                f"{eid:03d}   {e.type:<16}{on_off(self.reaches(e)):<7}{on_off(e.hdmi):<6}1.10.02  {e.mode:<7}"
                 f"{e.resolution:02d}    0       {e.name}",
                 "    >>Fix    Vid /Aud /IR  /Ser /USB /CEC   MCast Video Mute",
                 f"             {f['video']:03d} /{f['audio']:03d} /{f['ir']:03d} /{f['serial']:03d} "
@@ -806,12 +813,35 @@ class Controller:
     def set_endpoint(self, kind, eid, args, raw, session=None, length=0):
         endpoints = self.table(kind)
         noun = "encoder" if kind == "ENC" else "decoder"
-        targets = sorted(endpoints) if eid == 0 else [eid]
-        if eid != 0 and eid not in endpoints:
-            return f"[ERROR]{noun.capitalize()} {eid:03d} does not exist."
-        # What a reply calls the endpoints it was for.
-        target = f"all {noun}s" if eid == 0 else f"{noun} {eid:03d}"
-        offline = [t for t in targets if not self.reaches(endpoints[t])]
+        if eid != 0:
+            if eid not in endpoints:
+                return f"[ERROR]{noun.capitalize()} {eid:03d} does not exist."
+            return self.set_one(kind, eid, args, raw, session, length)
+        if args == "GUEST":
+            return f"[ERROR]Command does not support setting all {noun}s."
+        # A line for each endpoint that refuses, then one for those that did not.
+        errors, done = [], []
+        for t in sorted(endpoints):
+            reply = self.set_one(kind, t, args, raw, session, length)
+            m = match(r"^SWITCH (\d+) (\w+)( |$)", args)
+            if m and reply.endswith(" is offline."):
+                # It prints the refusal and keeps the route all the same.
+                endpoints[t].switch(int(m.group(1)), m.group(2))
+            if reply.startswith("[SUCCESS]"):
+                done = [reply.replace(f"{noun} {t:03d}", f"all {noun}s")]
+            elif reply not in errors:
+                errors.append(reply)
+        if not done and "not assign to video wall" in errors[0]:
+            return "[ERROR]No decoder assigned to video wall."
+        return "\r\n".join(errors + done)
+
+    def set_one(self, kind, eid, args, raw, session, length):
+        """Runs TOV SET ENC|DEC on one endpoint, which is there."""
+        endpoint = self.table(kind)[eid]
+        noun = "encoder" if kind == "ENC" else "decoder"
+        # An offline endpoint takes nothing but OUTPUT ON and OFF.
+        if not self.reaches(endpoint) and not match(r"^OUTPUT (ON|OFF)( |$)", args):
+            return f"[ERROR]{noun.capitalize()} {eid:03d} is offline."
         m = match(r"^SWITCH (\d+) (\w+)( |$)", args)
         if kind == "DEC" and m:
             encoder, signal = int(m.group(1)), m.group(2)
@@ -819,15 +849,13 @@ class Controller:
                 return unknown("DEC")
             if encoder and encoder not in self.encoders:
                 return f"[ERROR]Encoder {encoder:03d} does not exist."
-            if offline:
-                return f"[ERROR]Decoder {offline[0]:03d} is offline."
             # A real X4UH-CB refuses a source for RS232 alone, and takes 000 for
             # it. ALL switches such a decoder, its RS-232 too.
-            guests = [t for t in targets if endpoints[t].guest_on]
-            if signal == "RS232" and encoder and guests:
-                return f"[ERROR]Decoder {guests[0]:03d} can not change source in guest mode."
-            for t in targets:
-                endpoints[t].switch(encoder, signal)
+            if signal == "RS232" and encoder and endpoint.guest_on:
+                return (
+                    f"[ERROR]Decoder {eid:03d} can not change source in guest mode."
+                )
+            endpoint.switch(encoder, signal)
             if self.reference_wording:
                 word = "" if signal == "ALL" else REFERENCE_WORDS[signal] + " "
                 return (
@@ -840,16 +868,13 @@ class Controller:
             if not encoder:
                 return f"[SUCCESS]Set decoder {eid:03d} unlocking {SIGNAL_WORDS[signal]} signals."
             return f"[SUCCESS]Set decoder {eid:03d} {SIGNAL_WORDS[signal]} from encoder {encoder:03d}."
-        # An offline decoder still takes OUTPUT ON.
         m = match(r"^OUTPUT (ON|OFF)( |$)", args)
         if kind == "DEC" and m:
-            for t in targets:
-                endpoints[t].output = m.group(1) == "ON"
+            endpoint.output = m.group(1) == "ON"
             return f"[SUCCESS]Set decoder {eid:03d} output {m.group(1).lower()}."
         m = match(r"^OUTPUT MUTE (ON|OFF)( |$)", args)
         if kind == "DEC" and m:
-            for t in targets:
-                endpoints[t].mute = m.group(1) == "ON"
+            endpoint.mute = m.group(1) == "ON"
             return f"[SUCCESS]Set decoder {eid:03d} output mute {m.group(1).lower()}."
         m = match(r"^OUTPUT OSD (ON|OFF)( |$)", args)
         if kind == "DEC" and m:
@@ -857,11 +882,9 @@ class Controller:
             return f"[SUCCESS]{verb} OSD on decoder {eid:03d}."
         m = match(r"^MODE (MX|VW)( |$)", args)
         if kind == "DEC" and m:
-            unassigned = [t for t in targets if endpoints[t].wall is None]
-            if m.group(1) == "VW" and unassigned:
-                return f"[ERROR]Decoder {unassigned[0]:03d} not assign to video wall."
-            for t in targets:
-                endpoints[t].mode = m.group(1)
+            if m.group(1) == "VW" and endpoint.wall is None:
+                return f"[ERROR]Decoder {eid:03d} not assign to video wall."
+            endpoint.mode = m.group(1)
             return f"[SUCCESS]Set decoder {eid:03d} to {'video wall' if m.group(1) == 'VW' else 'matrix'} mode."
         m = match(r"^OUTPUT RESOLUTION (\d+)( |$)", args)
         if kind == "DEC" and m:
@@ -869,30 +892,28 @@ class Controller:
             if code >= len(RESOLUTIONS):
                 return '[ERROR]DEC param out of range. Type "HELP" for more reference.'
             # The status blocks show the new resolution a second after the reply.
-            for t in targets:
-                later(1, setattr, endpoints[t], "resolution", code)
+            later(1, setattr, endpoint, "resolution", code)
             return f"[SUCCESS]Set decoder {eid:03d} resolution to {RESOLUTIONS[code]}."
         m = match(r"^AUDIO INPUT (HDMI|ANA)( |$)", args)
         if kind == "ENC" and m:
-            for t in targets:
-                endpoints[t].audio = m.group(1)
+            endpoint.audio = m.group(1)
             return f"[SUCCESS]Set encoder {eid:03d} audio select {AUDIO_WORDS[m.group(1)]}."
         m = match(r"^EDID COPY (\d+)$", args)
         if kind == "ENC" and m:
             source = int(m.group(1))
             decoder = self.decoders.get(source)
             # The EDID comes from the display on the decoder.
+            if decoder and not self.reaches(decoder):
+                return f"[ERROR]Decoder {source:03d} is offline."
             if not (decoder and decoder.hdmi):
                 return f"[ERROR]Decoder {source:03d} not connect."
-            for t in targets:
-                endpoints[t].edid = f"CP{source:03d}"
-                endpoints[t].edid_copied_at = time.monotonic()
+            endpoint.edid = f"CP{source:03d}"
+            endpoint.edid_copied_at = time.monotonic()
             return f"[SUCCESS]Copy decoder {source:03d} edid to encoder {eid:03d}."
         m = match(r"^EDID DEFAULT (\d+)$", args)
         # The other defaults were never set, so what names them is not known.
         if kind == "ENC" and m and int(m.group(1)) == 0:
-            for t in targets:
-                endpoints[t].edid = "DF000"
+            endpoint.edid = "DF000"
             return (
                 f"[SUCCESS]Set encoder {eid:03d} edid with default edid:"
                 " 1080P,Stereo Audio 2.0 SDR."
@@ -902,32 +923,33 @@ class Controller:
             if length > IR_LINE_LIMIT:
                 self.hold = 0.5
                 return "[ERROR]IR data format is illegal."
-            if offline:
-                return f"[ERROR]{noun.capitalize()} {offline[0]:03d} is offline."
             words = (m.group(2) or "").split()
             log(
                 f"IR -> {kind} {eid:03d}: {len(words)} words: {' '.join(words[:6])} ..."
             )
-            # Firmware 1.10.01 answered a code of more than 16 burst pairs (32
-            # words behind the 4-word header) 3 s late, and ran nothing else meanwhile.
+            # A controller answers a code of more than 16 burst pairs (32 words
+            # behind the 4-word header) 3 s late, and runs nothing else meanwhile.
             if len(words) > 36:
                 self.hold = self.long_ir_delay
-            return f"[SUCCESS]Send IR data to {target} done."
-        m = match(r"^SENDGUEST (HEX|ASCII) (.+)$", args)
+            return f"[SUCCESS]Send IR data to {noun} {eid:03d} done."
+        m = match(r"^SENDGUEST (HEX|ASCII) ?(.*)$", args)
         if m and self.sendguest:
-            # The message as it was typed, not in capitals.
-            message = raw[-len(m.group(2)) :]
+            if not endpoint.guest_on:
+                return enable_first(kind, eid, "ON GUEST")
+            if len(m.group(2)) > SENDGUEST_LIMIT:
+                return "[ERROR]The data length exceeds 200 bytes."
             if m.group(1) == "ASCII":
-                data = message.encode("latin-1")
+                # The message as it was typed, not in capitals.
+                data = raw[len(raw) - len(m.group(2)) :].encode("latin-1")
             else:
-                # What the firmware makes of bad hex is not known; it is logged
-                # as typed and answered like any other.
-                try:
-                    data = bytes.fromhex(message)
-                except ValueError:
-                    data = message.encode("latin-1")
-            log(f"SERIAL -> {kind} {eid:03d}: {data!r}")
-            self.to_device(kind, eid, data)
+                # What is not hex is left out, and a lone digit is a byte.
+                digits = re.sub(r"\s", "", m.group(2))
+                data = bytes(
+                    int(byte, 16) for byte in re.findall(r"[0-9A-F]{1,2}", digits)
+                )
+            if data:
+                log(f"SERIAL -> {kind} {eid:03d}: {data!r}")
+                self.to_device(kind, eid, data)
             return f"[SUCCESS]Set {noun} {eid:03d} serial guest message success."
         m = match(r"^CEC SEND (.+)$", args)
         if m:
@@ -940,45 +962,34 @@ class Controller:
                 return "[ERROR]Baudrate value error."
             if bits[0] not in "5678":
                 return "[ERROR]Data bits: 5~8."
-            if offline:
-                return f"[ERROR]{noun.capitalize()} {offline[0]:03d} is offline."
-            for t in targets:
-                endpoints[t].guest_on = m.group(1) == "ON"
-                endpoints[t].guest_baud = baud
-                endpoints[t].guest_bits = bits
-                endpoints[t].listener_back_at = time.monotonic() + GUEST_LISTENER_DOWN
+            endpoint.guest_on = m.group(1) == "ON"
+            endpoint.guest_baud = baud
+            endpoint.guest_bits = bits
+            endpoint.listener_back_at = time.monotonic() + self.listener_down
             log(
                 f"GUEST CONFIG {kind} {eid:03d}: {m.group(1)} {BAUD_RATES[baud]} {bits}"
             )
             return "[SUCCESS]Set serial guest mode config done."
         if args == "GUEST":
-            # Seen for an encoder on 1.10.03 and for a decoder on 1.10.01, which
-            # has the words of the command it names in another order.
-            words = "ON GUEST" if self.old_firmware else "GUEST ON"
-            for t in targets:
-                if not endpoints[t].guest_on:
-                    return (
-                        f"[ERROR]Enable {noun} {t:03d} serial guest mode first by "
-                        f'"SET {kind} [{kind.lower()}] {words} BR [br] BIT [bit]".'
-                    )
-                if (
-                    endpoints[t].guest_port_down
-                    or time.monotonic() < endpoints[t].listener_back_at
-                ):
-                    # Seen for a decoder; an encoder's is the same sentence about an encoder.
-                    return f"[ERROR]Connect to {noun} {t:03d} guest port 6752 failed."
-            if offline:
-                return f"[ERROR]{noun.capitalize()} {offline[0]:03d} is offline."
+            words = "GUEST ON" if kind == "ENC" else "ON GUEST"
+            if not endpoint.guest_on:
+                return enable_first(kind, eid, words)
+            if (
+                endpoint.guest_port_down
+                or time.monotonic() < endpoint.listener_back_at
+            ):
+                # Seen for a decoder; an encoder's is the same sentence about an encoder.
+                return f"[ERROR]Connect to {noun} {eid:03d} guest port 6752 failed."
             owner = session if self.guest_per_session and session else self
             owner.guest = (kind, eid)
             log(f"GUEST MODE entered for {kind} {eid:03d}")
             return None
         if args == "REBOOT":
-            self.reboot([endpoints[t] for t in targets])
+            self.reboot(endpoint)
             return f"[SUCCESS]Set {noun} {eid:03d} reboot and apply all the new config."
         m = match(r"^LED ON (\d+)( |$)", args)
         if m:
-            return f"[SUCCESS]Flash power LED on {target} and keep {int(m.group(1))} seconds."
+            return f"[SUCCESS]Flash power LED on {noun} {eid:03d} and keep {int(m.group(1))} seconds."
         m = match(r"^RELAY (\d+) (OPEN|CLOSE)$", args)
         if m and int(m.group(1)) not in (1, 2):
             return "[ERROR]IO number error."
@@ -1249,9 +1260,10 @@ def parse_args(argv=None):
     parser.add_argument(
         "--long-ir-delay",
         type=float,
+        default=LONG_IR_DELAY,
         metavar="SECONDS",
         help="answer an IR code of more than 16 burst pairs this late and take in"
-        " nothing meanwhile, from any client (3 with --firmware 1.10.01, and 0 without)",
+        " nothing meanwhile, from any client (3 unless it says otherwise)",
     )
     parser.add_argument(
         "--network-return",
@@ -1265,9 +1277,8 @@ def parse_args(argv=None):
         "--firmware",
         choices=FIRMWARES,
         default=FIRMWARES[0],
-        help="the controller firmware to print and, for 1.10.01, to answer as:"
-        " SENDGUEST rejected, GUEST before GUEST ON refused in its words, and 3 s"
-        " for an IR code of more than 16 burst pairs",
+        help="the controller firmware to print and to answer as: 1.10.01 rejects"
+        " SENDGUEST",
     )
     return parser.parse_args(argv)
 
