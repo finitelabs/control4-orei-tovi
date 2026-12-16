@@ -2,7 +2,7 @@
 _commit: v0.10.17
 _src_path: git@github.com:finitelabs/control4-driver-template.git
 cloud_diagnostics: true
-dc_pid: 962
+dc_pid: 1049
 distributions:
 - oss
 - drivercentral
