@@ -20,8 +20,9 @@ then pull the change in with `copier update`.
 - `.github/workflows/build.yml`: CI build and packaging
 - `.github/workflows/release.yml`: tagged GitHub releases. The updater offers a
   release only when its tag's date is later than the installed driver's version,
-  so give each release a later date than the last. A suffixed tag such as
-  `v20260918-rc1` publishes as a pre-release, which only drivers on the
+  so give each release a later date than the last; `make next-tag` prints the
+  next one, and `make next-tag PRE=1` the next pre-release. A suffixed tag such
+  as `v20260918-rc1` publishes as a pre-release, which only drivers on the
   Prerelease update channel pick up. Title the pull request that dates the
   changelog `release: vYYYYMMDD` (case and the colon don't matter):
   `.github/workflows/label-release-pr.yml` then labels it `skip-release-notes`,
@@ -236,7 +237,7 @@ make check-deps    # Install if needed, then verify .venv matches requirements.t
 make build         # Full build, from clean through zip (see Build Pipeline)
 make build-nodocs  # Build without generating docs
 make verify        # After a build, check what CI checks after one
-make test          # Run the Lua test suite (test/test_*.lua) and tools/test_*.py
+make test          # Run test/test_*.lua, tools/test_*.py and test/*.test.mjs
 make support-code  # Print today's Support Code (see The Support Code)
 make dc-release    # Download the newest release's DriverCentral upload (TAG=v... for another)
 make fmt           # Format all code (Lua, Python, Markdown)
@@ -288,10 +289,10 @@ Revisions tab, every released `CHANGELOG.md` section as the DriverCentral build
 shows it. The product card, the banners and the listing photos are copied from
 `resources/drivercentral/`. A tag build's drivercentral CI artifact is the whole
 upload. `make dc-release` downloads the newest release's into
-`dist/release/<tag>/`, or another's with `TAG=v20261111`, and stops if any
-`.c4z` in it is not encrypted. It needs the GitHub CLI, signed in. When the
-artifact has expired, run the Build workflow on the tag again from the Actions
-tab.
+`dist/release/<tag>/`, or another's with `TAG=v20261111`, from the Build run of
+the tag's push, or of a manual run on the tag, and stops if any `.c4z` in it is
+not encrypted. It needs the GitHub CLI, signed in. When the artifact has
+expired, run the Build workflow on the tag again from the Actions tab.
 
 While `description.md` still has `FACTS-STRIP-URL` for the facts strip,
 `description.html` leaves the strip out and the build prints a warning. Upload
@@ -308,7 +309,7 @@ formatter changes.
 
 After the build CI runs `make verify`, which runs the same locally: every
 distribution made a PDF (`verify-pdfs`), every `.c4z` is at `DRIVER_VERSION`
-when one is given (`verify-version`; CI gives the tag's date on a tag build),
+when one is given (`verify-version`; CI gives the tag's version on a tag build),
 and the tree is clean (`verify-clean`).
 
 ### Distributions
@@ -485,6 +486,14 @@ declares its own `RESTORE`, and the test covers it with no list to update.
 Python tools in `tools/` with the standard library's `unittest` and need no
 `.venv`.
 
+### Page tests
+
+A repo whose pages have JavaScript of their own can test it with Node's
+`node:test`, in `test/*.test.mjs` files. `make test` runs them all with
+`node --test` after the Lua and tools tests, and a repo with any of them pins
+its Node version in `.node-version`. The Build workflow sets up that version
+before `make test`.
+
 ## Preprocessor Directives
 
 The `tools/preprocess.py` script supports C-style conditional compilation. It
@@ -573,10 +582,11 @@ Monitoring. A driver's own go in the copier answer `extra_build_secrets`
 a single line.
 
 A name with no value builds as an empty string with a warning, so a pull request
-from a fork, which gets no secrets, still builds. A tag build sets
-`REQUIRE_SECRETS`, and a missing value fails it when the distribution it builds
-holds that name's placeholder, so a release never ships without the secrets its
-code reads. The build log says only whether each name was set.
+from a fork, which gets no secrets, still builds. A Dependabot pull request gets
+none either, whoever pushes to it. A tag build sets `REQUIRE_SECRETS`, and a
+missing value fails it when the distribution it builds holds that name's
+placeholder, so a release never ships without the secrets its code reads. The
+build log says only whether each name was set.
 
 When a build substitutes any placeholder, every driver in it is packaged
 encrypted (`encryption="2"` on its `<script>`, set in the build copy of
@@ -849,12 +859,12 @@ UpdateProperty("Cloud Monitoring", "Enabled", true)
 --#endif
 ```
 
-While enabled, the library owns `ON_HANDLER_ERROR`, `ON_TIMER_ERROR` and
-`ON_UNHANDLED_REJECTION`, so a driver sets none of them. A callback no
-dispatcher runs, such as `OnZigbeePacketIn`, a TCP client's callbacks or a raw
-`C4:SetTimer` callback, goes through `diagnostics:wrap(fn, source)`. A `pcall`
-that catches an error itself reports it with
-`diagnostics:captureError(tostring(err), nil, source)`.
+While enabled, the library wraps the `ON_HANDLER_ERROR`, `ON_TIMER_ERROR` and
+`ON_UNHANDLED_REJECTION` that lib.logging sets, and puts them back when
+disabled, so a driver sets none of them. A callback no dispatcher runs, such as
+`OnZigbeePacketIn`, a TCP client's callbacks or a raw `C4:SetTimer` callback,
+goes through `diagnostics:wrap(fn, source)`. A `pcall` that catches an error
+itself reports it with `diagnostics:captureError(tostring(err), nil, source)`.
 
 A driver adds its own points to each report with `diagnostics:onReport`:
 

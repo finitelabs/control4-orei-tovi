@@ -209,7 +209,7 @@ gen-squishy: ## Auto-generate squishy files from .c4zproj
 .PHONY: update-xml update-xml-version update-xml-modified
 update-xml: update-xml-version update-xml-modified ## Stamp version + modified in driver.xml
 
-# build.yml passes the tag's date on a tag build: the updater compares this with
+# build.yml passes the tag's version on a tag build: the updater compares this with
 # the release tag, and the runner's own date is UTC.
 DRIVER_VERSION ?= $(shell date +'%Y%m%d')
 
@@ -378,7 +378,8 @@ verify-clean:
 # fail on a bare `luajit <file>` with "attempt to index global 'C4'". A test that
 # defines its own C4 still wins, since it assigns after the preload has run.
 # tools/test_*.py are stdlib unittest, run with python3 as preprocess.py is, so need no .venv.
-test: ## Run the Lua test suite (test/test_*.lua) and the tools' tests (tools/test_*.py)
+# test/*.test.mjs are node:test suites, run only in a repo that has them; it pins .node-version.
+test: ## Run the Lua test suite (test/test_*.lua), the tools' tests (tools/test_*.py) and test/*.test.mjs
 	@found=0; \
 	for f in test/test_*.lua; do \
 		[ -e "$$f" ] || continue; \
@@ -393,6 +394,13 @@ test: ## Run the Lua test suite (test/test_*.lua) and the tools' tests (tools/te
 		echo "==> $$f"; \
 		python3 "$$f" || exit 1; \
 	done
+	@set -- test/*.test.mjs; \
+	if [ -e "$$1" ]; then echo "==> node --test $$*"; node --test "$$@" || exit 1; fi
+
+.PHONY: next-tag
+next-tag: ## Print the next release tag, past every tag on GitHub (PRE=1 for the next -rcN)
+	@git fetch --tags --quiet || { echo "Error: couldn't fetch the tags from GitHub" >&2; exit 1; }
+	@git tag --list 'v*' | python3 tools/package.py next-tag $(if $(PRE),--pre-release)
 
 .PHONY: support-code
 support-code: ## Print today's Support Code, which opens a DriverCentral build's Lua window
@@ -403,7 +411,9 @@ dc-release: ## Download a release's DriverCentral upload into dist/release/<tag>
 	@tag="$(TAG)"; \
 	[ -n "$$tag" ] || tag=$$(gh release list --limit 1 --exclude-drafts --json tagName --jq '.[0].tagName // empty'); \
 	[ -n "$$tag" ] || { echo "Error: no release found; pass TAG=v<date>" >&2; exit 1; }; \
-	run=$$(gh run list --workflow build.yml --branch "$$tag" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty'); \
+	sha=$$(gh api "repos/{owner}/{repo}/commits/$$tag" --jq .sha) || { echo "Error: no commit for $$tag" >&2; exit 1; }; \
+	run=$$(gh run list --workflow build.yml --branch "$$tag" --commit "$$sha" --status success --limit 20 --json databaseId,event \
+		--jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0].databaseId // empty'); \
 	[ -n "$$run" ] || { echo "Error: $$tag has no successful Build run yet" >&2; exit 1; }; \
 	out="dist/release/$$tag"; rm -rf "$$out"; mkdir -p "$$out"; \
 	gh run download "$$run" --name drivercentral --dir "$$out" || { \
