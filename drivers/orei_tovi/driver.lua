@@ -1004,6 +1004,8 @@ local function handleChanges(changes)
       refreshConditionalsSoon()
     elseif change.type == "mode" then
       log:info("%s is in %s mode", label, value == "VW" and "video wall" or "matrix")
+      -- A decoder in a wall is on the wall's source.
+      wantDetail(kind, id)
     end
   end
 end
@@ -1228,9 +1230,10 @@ local function routeSignal(decoder, encoder, signal)
     local audio = signal == Protocol.Signal.AUDIO or signal == Protocol.Signal.ALL
     local decoders = {}
     if decoder == 0 then
-      -- An offline decoder is refused, and still takes the route once it is back.
+      -- An offline decoder is refused, and still takes the route once it is back. One
+      -- in a video wall is refused and keeps its source.
       for _, endpoint in ipairs(system:list(DEC)) do
-        if encoder == 0 or not routeRefused(endpoint, signal) then
+        if endpoint.mode ~= "VW" and (encoder == 0 or not routeRefused(endpoint, signal)) then
           decoders[#decoders + 1] = endpoint.id
         end
       end
@@ -2079,6 +2082,7 @@ function EC.Decoder_Mode(tParams)
     sendCommand(Protocol.decoderMode(id, videoWall)):next(function()
       -- Room selections leave video-wall decoders alone; that must hold before the next poll.
       system:noteMode(id, videoWall and "VW" or "MX")
+      wantDetail(DEC, id)
     end, function()
       -- sendCommand logged it; the decoder keeps its mode.
     end)
@@ -2221,7 +2225,10 @@ end
 function EC.Apply_Video_Wall_Preset(tParams)
   local wall, preset = tointeger(Select(tParams, "Wall")), tointeger(Select(tParams, "Preset"))
   if wall and preset then
-    sendCommand(Protocol.applyWallPreset(wall, preset))
+    sendCommand(Protocol.applyWallPreset(wall, preset)):next(function()
+      -- Which decoders it put in the wall, and on what source, only a status says.
+      poll()
+    end, function() end)
   end
 end
 

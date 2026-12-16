@@ -699,6 +699,7 @@ do
   b.ask("TOV SET GPIO 02 LEVEL High")
   T.contains("a GPIO port's direction and level too", b.ask("TOV GET GPIO 2 STATUS"), "\r\n02     Out    1     1\r\n")
 
+  b.ask("TOV SET DEC 000 MODE MX")
   b.ask("TOV SET DEC 001 SWITCH 002 ALL")
   status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
   T.eq("a whole-decoder route shows in the From column", status.decoders[1].source, 2)
@@ -730,7 +731,7 @@ do
     { "TOV SET DEC 001 MODE VW", "[SUCCESS]Set decoder 001 to video wall mode." },
     { "TOV SET DEC 002 MODE VW", "[ERROR]Decoder 002 not assign to video wall." },
     { "TOV SET DEC 002 MODE MX", "[SUCCESS]Set decoder 002 to matrix mode." },
-    { "TOV APPLY WALL 01 PRESET 01", "[SUCCESS]Apply preset: NULL." },
+    { "TOV APPLY WALL 01 PRESET 01", "[SUCCESS]Apply preset: Preset 1." },
     { "TOV APPLY WALL 02 PRESET 01", "[ERROR]Video wall 2 does not exist." },
     { "TOV APPLY WALL 10 PRESET 01", "[ERROR]Video wall index range: 1~9." },
     { "TOV SET ENC 001 EDID COPY 001", "[SUCCESS]Copy decoder 001 edid to encoder 001." },
@@ -794,6 +795,67 @@ do
   b.close()
 end
 
+T.section("A video wall")
+do
+  local b = bench({ decoders = { [1] = { wall = 1 }, [2] = { wall = 1 }, [3] = {} } })
+  b.ask("TOV SET DEC 001 SWITCH 002 VIDEO")
+  T.eq(
+    "its status block",
+    b.ask("TOV GET WALL 01 STATUS"),
+    block(
+      "TOV GET WALL 01 STATUS",
+      table.concat({
+        string.rep("=", 64),
+        "              X4UH-CB Video Wall Info",
+        "              FW Version: 1.10.03",
+        "",
+        "VW  Col    Row    CfgSel  Name",
+        "01  02     01     01      NULL",
+        "    OutID",
+        "    001 002",
+        "    Cfg    Name",
+        "    01     Preset 1",
+        "           Class  From    Screen",
+        "           A      001     H01V01 H02V01",
+        string.rep("=", 64),
+        "",
+      }, "\r\n")
+    )
+  )
+  T.contains("there is no other", b.ask("TOV GET WALL 02 STATUS"), "No Video Wall")
+  T.contains("its decoders start in matrix mode", b.ask("TOV GET STATUS"), "  00   MX\r\n")
+  for _, case in ipairs({
+    { "TOV APPLY WALL 01 PRESET 03", "[ERROR]Video wall 1 config 3 does not exist." },
+    { "TOV APPLY WALL 01 PRESET 01", "[SUCCESS]Apply preset: Preset 1." },
+    { "TOV SET DEC 001 SWITCH 002 VIDEO", "[ERROR]Decoder 001 can not change source in vw mode." },
+    { "TOV SET DEC 001 SWITCH 000 ALL", "[ERROR]Decoder 001 can not change source in vw mode." },
+    {
+      "TOV SET DEC 000 SWITCH 002 ALL",
+      "[ERROR]Decoder 001 can not change source in vw mode.\r\n"
+        .. "[ERROR]Decoder 002 can not change source in vw mode.\r\n"
+        .. "[SUCCESS]Set all decoders from encoder 002.",
+    },
+    { "TOV SET DEC 001 OUTPUT OFF", "[SUCCESS]Set decoder 001 output off." },
+  }) do
+    T.eq(case[1], b.ask(case[1]), line(case[1], case[2]))
+  end
+  local status = b.ask("TOV GET STATUS")
+  T.contains("the Mode column reads VW and the wall's number", status, "  00   VW01\r\n")
+  T.contains("but the detail block only VW", b.ask("TOV GET DEC 001 STATUS"), "  VW     00    0")
+  local rows = Protocol.parseStatus(b.lines("TOV GET STATUS")).decoders
+  T.eq("both are video-wall mode", { rows[1].mode, rows[2].mode, rows[3].mode }, { "VW", "VW", "MX" })
+  T.eq("on the wall's source", { rows[1].source, rows[2].source, rows[3].source }, { 1, 1, 2 })
+  b.ask("TOV SET DEC 001 MODE MX")
+  T.eq(
+    "one put back in matrix mode takes a route",
+    b.ask("TOV SET DEC 001 SWITCH 002 VIDEO"),
+    line("TOV SET DEC 001 SWITCH 002 VIDEO", "[SUCCESS]Set decoder 001 video from encoder 002.")
+  )
+  b.ask("TOV SET DEC 001 MODE VW")
+  T.eq("and loses it in the wall", { b.emu.decoders[1].fixed.video, b.emu.decoders[1].routes.video }, { 0, 1 })
+  b.close()
+end
+
 T.section("Words after a complete command are ignored")
 do
   local b = bench({ decoders = { [1] = { wall = 1 }, [2] = {} } })
@@ -823,7 +885,7 @@ do
     one.resolution,
     one.mode,
     b.emu.encoders[2].audioInput,
-  }, { 2, false, true, 1, "VW", "ANA" })
+  }, { 1, false, true, 1, "VW", "ANA" })
   T.eq("where a refused one does nothing", { two.output, two.mute }, { true, false })
   b.close()
 end

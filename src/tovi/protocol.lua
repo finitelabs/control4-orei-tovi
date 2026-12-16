@@ -736,7 +736,8 @@ function Protocol.parseStatus(lines)
             online = Protocol.onOff(net),
             hdmi = Protocol.onOff(second),
             resolution = pairIndex and tonumber(tokens[pairIndex + 1]) or nil,
-            mode = pairIndex and tokens[pairIndex + 2] or nil,
+            -- A decoder in a video wall reads VW and the wall's number, VW01.
+            mode = pairIndex and tokens[pairIndex + 2] and tokens[pairIndex + 2]:gsub("^VW%d+$", "VW") or nil,
           }
         end
       end

@@ -98,7 +98,9 @@
 -- with `wall = n`), EDID copies, default EDID 00 and the code they leave in the
 -- EDID column, resolutions and their range, audio inputs, LED, relay, IO, guest
 -- settings, IR codes, GPIO, `TOV GET` and `TOV SET` alone, tabs between words, and
--- a line cut at 1999 bytes. An offline endpoint keeps its last signal or display in
+-- a line cut at 1999 bytes. A decoder in a wall follows the source of the wall's
+-- preset and refuses every route, and its Mode column reads VW and the wall's
+-- number. An offline endpoint keeps its last signal or display in
 -- the status blocks. A new resolution shows in the status blocks a second after it is set.
 -- Words after a complete SWITCH, OUTPUT, MODE, LED ON or AUDIO INPUT are ignored;
 -- no other SET command was sent with any, and those are refused here.
@@ -514,7 +516,7 @@ function Emulator:statusBlock()
       padIp(d.ip),
       pair,
       d.resolution,
-      d.mode
+      d.mode == "VW" and d.wall and string.format("VW%02d", d.wall) or d.mode
     )
   end
   lines[#lines + 1] = ""
@@ -727,17 +729,44 @@ function Emulator:searchBlock()
     }, "\r\n")
 end
 
---- The TOV GET WALL nn STATUS block of a system with no video wall.
-function Emulator:wallBlock()
-  return table.concat({
+--- The TOV GET WALL nn STATUS block. A wall is the decoders made with its number, in
+--- one row, and the one preset a new wall has, which shows encoder 1 across them.
+--- @param wall integer|nil The wall's number; 0 or nil for every wall.
+function Emulator:wallBlock(wall)
+  local lines = {
     RULE,
     "              X4UH-CB Video Wall Info",
     "              FW Version: " .. self:_version(),
     "",
-    "No Video Wall",
-    RULE,
-    "",
-  }, "\r\n")
+  }
+  for number = 1, 9 do
+    local ids = self:_wallDecoders(number)
+    if #ids > 0 and (wall == number or (wall or 0) == 0) then
+      local outputs, screens = {}, {}
+      for index, id in ipairs(ids) do
+        outputs[index] = string.format("%03d", id)
+        screens[index] = string.format("H%02dV01", index)
+      end
+      for _, line in ipairs({
+        "VW  Col    Row    CfgSel  Name",
+        string.format("%02d  %02d     01     01      NULL", number, #ids),
+        "    OutID",
+        "    " .. table.concat(outputs, " "),
+        "    Cfg    Name",
+        "    01     Preset 1",
+        "           Class  From    Screen",
+        "           A      001     " .. table.concat(screens, " "),
+      }) do
+        lines[#lines + 1] = line
+      end
+    end
+  end
+  if #lines == 4 then
+    lines[#lines + 1] = "No Video Wall"
+  end
+  lines[#lines + 1] = RULE
+  lines[#lines + 1] = ""
+  return table.concat(lines, "\r\n")
 end
 
 --- Sends command-line output to every client at the command line.
@@ -1104,7 +1133,7 @@ function Emulator:handle(line, conn)
       if wall > 9 then
         return "[ERROR]Video wall index range: 1~9."
       end
-      return self:wallBlock()
+      return self:wallBlock(wall)
     end
   end
   if upper == "TOV GET" or (object and not GET_OBJECTS[object]) then
@@ -1149,16 +1178,22 @@ function Emulator:handle(line, conn)
     end
     return unknown("SET GPIO")
   end
-  local wall = upper:match("^TOV APPLY WALL (%d+) PRESET %d+$")
+  local wall, preset = upper:match("^TOV APPLY WALL (%d+) PRESET (%d+)$")
   if wall then
-    wall = tonumber(wall)
+    wall, preset = tonumber(wall), tonumber(preset)
     if wall < 1 or wall > 9 then
       return "[ERROR]Video wall index range: 1~9."
     end
-    if not self:_wallExists(wall) then
+    local ids = self:_wallDecoders(wall)
+    if #ids == 0 then
       return string.format("[ERROR]Video wall %d does not exist.", wall)
+    elseif preset ~= 1 then
+      return string.format("[ERROR]Video wall %d config %d does not exist.", wall, preset)
     end
-    return "[SUCCESS]Apply preset: NULL."
+    for _, id in ipairs(ids) do
+      self:_joinWall(id)
+    end
+    return "[SUCCESS]Apply preset: Preset 1."
   end
   if upper == "TOV SET" or upper:match("^TOV SET %S") then
     return '[ERROR]Unknown parameter. Type "HELP" for more reference.'
@@ -1166,16 +1201,29 @@ function Emulator:handle(line, conn)
   return "[ERROR]Command not found."
 end
 
---- Whether a decoder is assigned to a video wall.
+--- The decoders assigned to a video wall.
 --- @private
 --- @param wall integer The wall number.
-function Emulator:_wallExists(wall)
-  for _, decoder in pairs(self.decoders) do
-    if decoder.wall == wall then
-      return true
+--- @return integer[] ids
+function Emulator:_wallDecoders(wall)
+  local ids = {}
+  for _, id in ipairs(sortedIds(self.decoders)) do
+    if self.decoders[id].wall == wall then
+      ids[#ids + 1] = id
     end
   end
-  return false
+  return ids
+end
+
+--- Puts a decoder in video-wall mode, where every signal follows the wall's source.
+--- @private
+--- @param id integer The decoder id.
+function Emulator:_joinWall(id)
+  local decoder = self.decoders[id]
+  decoder.mode, decoder.route = "VW", 1
+  for _, field in pairs(SIGNAL_FIELDS) do
+    decoder.routes[field] = 1
+  end
 end
 
 --- Handles TOV SET ENC|DEC <id> <args>.
@@ -1245,6 +1293,9 @@ function Emulator:_setOne(kind, id, args, text, length)
       if encoder ~= 0 and not self.encoders[encoder] then
         return string.format("[ERROR]Encoder %03d does not exist.", encoder)
       end
+      if endpoint.mode == "VW" then
+        return string.format("[ERROR]Decoder %03d can not change source in vw mode.", id)
+      end
       -- ALL switches such a decoder, its RS-232 too, as a controller did.
       if signal == "RS232" and encoder ~= 0 and endpoint.guest.enabled then
         return string.format("[ERROR]Decoder %03d can not change source in guest mode.", id)
@@ -1296,6 +1347,12 @@ function Emulator:_setOne(kind, id, args, text, length)
         return string.format("[ERROR]Decoder %03d not assign to video wall.", id)
       end
       endpoint.mode = mode
+      if mode == "VW" then
+        for _, field in pairs(SIGNAL_FIELDS) do
+          endpoint.fixed[field] = 0
+        end
+        self:_joinWall(id)
+      end
       return string.format("[SUCCESS]Set decoder %03d to %s mode.", id, mode == "VW" and "video wall" or "matrix")
     end
   else
