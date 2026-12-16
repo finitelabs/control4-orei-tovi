@@ -39,6 +39,7 @@ local Method = {
 --- @enum ControllerState
 local State = {
   NOT_CONFIGURED = "not_configured",
+  STOPPED = "stopped",
   WAITING_BINDING = "waiting_binding",
   CONNECTING = "connecting",
   CONNECTED = "connected",
@@ -152,6 +153,12 @@ function Controller:isReady()
   return self._session:isReady()
 end
 
+--- Whether commands are taken: they go out now, or wait for a resync.
+--- @return boolean open False while there is no connection.
+function Controller:isOpen()
+  return self._session:isOpen()
+end
+
 --- Number of commands queued or in flight.
 --- @return integer count The count.
 function Controller:pendingCount()
@@ -191,7 +198,7 @@ function Controller:stop()
   log:trace("Controller:stop()")
   self._stopped = true
   self:_teardown("Stopped")
-  self:_setState(State.NOT_CONFIGURED)
+  self:_setState(State.STOPPED)
 end
 
 --- Feeds bytes received on the RS_232 binding (from ReceivedFromSerial).

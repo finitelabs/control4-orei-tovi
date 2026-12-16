@@ -315,6 +315,11 @@ Session.__index = Session
 
 Session.Priority = Priority
 
+--- What a command is rejected with when the controller does not answer it.
+Session.TIMED_OUT = "Timed out waiting for the controller"
+--- What a command is rejected with when too many are waiting.
+Session.QUEUE_FULL = "Command queue is full"
+
 --- Creates a new session. It starts closed; call open() once the transport connects.
 --- @param opts SessionOptions The session options.
 --- @return Session session A new session.
@@ -386,7 +391,7 @@ function Session:inGuestMode()
   return self._guest ~= nil or self._state == "guest"
 end
 
---- Whether the transport is attached (syncing or ready).
+--- Whether the transport is attached (syncing, ready, or in guest mode).
 --- @return boolean open True if open.
 function Session:isOpen()
   return self._state ~= "closed"
@@ -578,11 +583,11 @@ function Session:_enqueue(request)
     end
     if not dropIndex then
       log:warn("Controller command queue is full; dropping '%s'", request.command)
-      return d:reject("Command queue is full")
+      return d:reject(Session.QUEUE_FULL)
     end
     local dropped = table.remove(self._queue, dropIndex)
     log:warn("Controller command queue is full; dropping '%s'", dropped.command)
-    self:_settle(dropped, nil, "Command queue is full")
+    self:_settle(dropped, nil, Session.QUEUE_FULL)
   end
   self._queue[#self._queue + 1] = request
   self:_pump()
@@ -997,11 +1002,23 @@ function Session:_send(data)
     self._owed[OWED_KEEP + 1] = nil
   end
   self._typed, self._typedEchoed, self._typedAnswered = data, false, false
-  local ok, err = pcall(self._write, data .. "\r")
+  self:_writeOrLose(data .. "\r")
+end
+
+--- Writes to the transport. A write that raises is reported and ends the session.
+--- @private
+--- @param data string The bytes.
+--- @return boolean written False when the session is lost.
+function Session:_writeOrLose(data)
+  local ok, err = pcall(self._write, data)
   if not ok then
     log:error("Failed to write to the controller: %s", err)
+    --#ifdef DRIVERCENTRAL
+    diagnostics:captureError(tostring(err), nil, "ToviSession.Write")
+    --#endif
     self:_lost("Write failed")
   end
+  return ok
 end
 
 --- @private
@@ -1067,7 +1084,7 @@ function Session:_onTimeout(request)
   self._echoes = self._echoProved
   log:warn("Controller did not answer '%s' (%d in a row)", request.command:sub(1, 80), self._timeouts)
   local generation = self._generation
-  self:_settle(request, nil, "Timed out waiting for the controller")
+  self:_settle(request, nil, Session.TIMED_OUT)
   if generation ~= self._generation then
     -- A waiter closed or reopened the session.
     return
@@ -1218,10 +1235,7 @@ function Session:_guestEndLine(lineEnd)
   local guest = self._guest
   guest.phase = "line"
   log:ultra("Session(%s) guest -> %s", self._name, Protocol.toHexBytes(lineEnd))
-  local ok, err = pcall(self._write, lineEnd)
-  if not ok then
-    log:error("Failed to write to the controller: %s", err)
-    self:_lost("Write failed")
+  if not self:_writeOrLose(lineEnd) then
     return
   end
   local generation = self._generation
@@ -1277,10 +1291,7 @@ function Session:_guestWrite(exchange)
   guest.answered = false
   guest.quiet = false
   log:ultra("Session(%s) guest -> %s", self._name, Protocol.toHexBytes(exchange.bytes))
-  local ok, err = pcall(self._write, exchange.bytes)
-  if not ok then
-    log:error("Failed to write to the controller: %s", err)
-    self:_lost("Write failed")
+  if not self:_writeOrLose(exchange.bytes) then
     return "Write failed"
   end
   local generation = self._generation
@@ -1424,11 +1435,7 @@ function Session:_guestLeave()
   -- No CR: guest mode answers the token alone, and the CR that brings the prompt
   -- back goes out only behind the verdict.
   log:ultra("Session(%s) guest -> %s", self._name, Protocol.guestExit())
-  local ok, err = pcall(self._write, Protocol.guestExit())
-  if not ok then
-    log:error("Failed to write to the controller: %s", err)
-    self:_lost("Write failed")
-  end
+  self:_writeOrLose(Protocol.guestExit())
 end
 
 --- Guest mode is over: a bare CR, its prompt and the quiet after it bring the command line back.
@@ -1498,12 +1505,7 @@ end
 --- @return boolean written False when the write failed and the session is lost.
 function Session:_syncWrite(data)
   log:ultra("Session(%s) sync -> %s", self._name, (data:gsub("\r", "<CR>")))
-  local ok, err = pcall(self._write, data)
-  if not ok then
-    log:error("Failed to write to the controller: %s", err)
-    self:_lost("Write failed")
-  end
-  return ok
+  return self:_writeOrLose(data)
 end
 
 --- Records how long the controller took to answer something in this attempt.

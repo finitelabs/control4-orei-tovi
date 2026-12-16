@@ -3311,6 +3311,27 @@ do
   T.eq("then runs", h.writes[#h.writes], "TOV GET DEC 001 STATUS\r")
 end
 
+T.section("A full queue")
+do
+  local h = newSession()
+  openReady(h)
+  capture(h.session:request("TOV GET STATUS"))
+  local first = capture(h.session:request("TOV GET DEC 001 STATUS", { priority = Session.Priority.LOW }))
+  local second = capture(h.session:request("TOV GET DEC 002 STATUS", { priority = Session.Priority.LOW }))
+  local function high()
+    return capture(h.session:request("TOV SET DEC 001 OUTPUT ON", { priority = Session.Priority.HIGH }))
+  end
+  for _ = 1, 254 do
+    high()
+  end
+  T.eq("drops nothing while there is room", { first.err, second.err }, {})
+  high()
+  T.eq("then the oldest of the lowest priority", { first.err, second.err }, { Session.QUEUE_FULL })
+  high()
+  T.eq("and the next", second.err, Session.QUEUE_FULL)
+  T.eq("and with none left refuses the newest", high().err, Session.QUEUE_FULL)
+end
+
 T.section("A coalesced request runs after what was queued before it")
 do
   -- Keys can overlap: a route for every decoder must not overwrite a newer one for decoder 1.
@@ -3325,6 +3346,17 @@ do
   T.eq("the route for every decoder goes first", h.writes[#h.writes], "TOV SET DEC 000 SWITCH 002 VIDEO\r")
   h.session:feed("[SUCCESS]Set decoder 000 video from encoder 002.\r\nX4UH-CB> ")
   T.eq("then decoder 1's newest route", h.writes[#h.writes], "TOV SET DEC 001 SWITCH 003 VIDEO\r")
+end
+
+T.section("A write that raises ends the session")
+do
+  local h = newSession()
+  openReady(h)
+  h.session._write = function()
+    error("socket gone")
+  end
+  local command = capture(h.session:request("TOV GET STATUS"))
+  T.eq("and the command with it", { command.err, h.session:isOpen() }, { "Write failed", false })
 end
 
 T.section("Close fails everything pending")

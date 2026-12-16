@@ -129,20 +129,25 @@ end
 
 T.section("A command queue filled by something else")
 do
-  -- Recalling a preset on a system this size queues more routes than the queue
-  -- holds, while every detail is still wanted.
-  ExecuteCommand("Save Routing Preset", { Preset = "3" })
-  Local.advance(1000)
+  -- Two routes for every decoder at once are more commands than the queue holds,
+  -- while every detail is still wanted.
   local from = #emu.log
   local output = logged(function()
     ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
     Local.advance(300)
-    ExecuteCommand("Recall Routing Preset", { Preset = "3" })
+    for id = 1, SIZE do
+      ExecuteCommand("Route", {
+        Decoder = string.format("Decoder %d - RX%d", id, id),
+        Encoder = "Encoder 2 - TX2",
+        Signal = "Video and Audio",
+      })
+    end
     Local.advance(6 * POLL_MS)
   end)
+  T.contains("the queue does fill", output, "queue is full")
   T.eq("every detail is still fetched", (detailRequests(from)), 2 * SIZE)
   local _, refusals = output:gsub("dropping 'TOV GET %u+ %d+ STATUS'", "")
-  T.check("without each wanted detail being refused in turn", refusals <= 3, refusals .. " refused")
+  T.check("without each wanted detail being refused in turn", refusals >= 1 and refusals <= 3, refusals .. " refused")
 end
 log:setLogMode("")
 

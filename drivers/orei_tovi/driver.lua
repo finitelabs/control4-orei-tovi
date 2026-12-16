@@ -14,8 +14,8 @@
 --   * gives every discovered encoder and decoder an IR_OUT and an RS_232 provider
 --     binding, so ordinary Control4 IR and serial device drivers (TVs, Apple TV,
 --     receivers) bind straight to the endpoint the device is wired to.
--- The controller pushes nothing, so everything it does not report on its own
--- comes from polling; the API reference this is built against is FW 1.10.03.
+-- The controller reports no change of its own, so state comes from polling; the API
+-- reference this is built against is FW 1.10.03.
 
 --#ifndef DRIVERCENTRAL
 DRIVER_GITHUB_REPO = "finitelabs/control4-orei-tovi"
@@ -137,8 +137,8 @@ local pollDue = false
 --- Whether the controller was connected at the last state change (edge detection).
 local wasConnected = false
 --#ifdef DRIVERCENTRAL
---- Set while a restored license restarts the connection the license gate stopped. The gate froze the connection
---- state, so the restart's CONNECTING is no edge; what it ends in is.
+--- Set while a restored license restarts the connection the license gate stopped. The gate left wasConnected as it
+--- was, so the restart's CONNECTING is no edge; what it ends in is.
 local resuming = false
 --#endif
 --- "output:leg" -> input connection last reported to the proxy.
@@ -150,6 +150,14 @@ local recentSelection = {}
 --- "decoder:signal" -> count of routes issued, so only the newest reports.
 --- @type table<string, integer>
 local routeIssued = {}
+--- decoder id -> its routes once every route sent to it has been answered.
+--- @type table<integer, RoutePlan>
+local routePlans = {}
+--- decoder id -> signal -> number of the newest request that routes it.
+--- @type table<integer, table<Signal, integer>>
+local routeClaims = {}
+--- How many requests have claimed routes.
+local routeClaimCount = 0
 --- decoder id -> the legs the proxy has disconnected that room off has yet to act on.
 --- @type table<integer, { video: boolean, audio: boolean }>
 local pendingRoomOff = {}
@@ -162,7 +170,7 @@ local heldOffline = {}
 --- endpoint key -> os.time() until which its outage events are held back.
 --- @type table<string, integer>
 local quietUntil = {}
---- Whether at least one endpoint was offline at the last count (for All Endpoints Online).
+--- Whether an outage that was announced is still open (for All Endpoints Online).
 local anyOffline = false
 --- Encoder inputs and decoder outputs this size of the driver declares.
 local encoderSlots, decoderSlots = 0, 0
@@ -646,7 +654,8 @@ local function updateSummary()
     withdraw("All Endpoints Online")
     announce("All Endpoints Online")
   end
-  anyOffline = offline > 0
+  -- An outage held back after a reboot was not announced, so its end is not either.
+  anyOffline = offline > 0 and (anyOffline or offline > TableLength(heldOffline))
 end
 
 --------------------------------------------------------------------------------
@@ -781,7 +790,8 @@ local function attachEndpointBindings(kind, id)
       or IrEmitter:new({
         name = label .. " IR",
         send = function(words)
-          -- Answered once the code has gone out, about three seconds later.
+          -- A code of more than 16 burst pairs is answered three seconds after it goes
+          -- out, which `slow` keeps out of the measured answer time.
           return controller:request(Protocol.irSend(kind, id, words), { priority = HIGH, slow = true })
         end,
         honorRepeat = function()
@@ -841,10 +851,32 @@ local function attachEndpointBindings(kind, id)
       end
     end
     OBC[bindingId] = function(_idBinding, _strClass, bIsBound, otherDeviceId)
-      if bIsBound then
+      -- Without a connection, as when Director calls this at start-up, the settings
+      -- go out on connect.
+      if bIsBound and controller and controller:getState() == Controller.State.CONNECTED then
         syncSerialBinding(bindingId, otherDeviceId)
       end
     end
+  end
+end
+
+--- An endpoint's serial port, once its bindings are there.
+--- @param kind EndpointKind The endpoint kind.
+--- @param id integer The endpoint id.
+--- @return SerialPort|nil port
+local function serialPortOf(kind, id)
+  local binding = bindings:getDynamicBinding(constants.NS_SERIAL, System.key(kind, id))
+  return binding and serialPorts[binding.bindingId]
+end
+
+--- Stops every IR emitter and serial port. After the controller's stop, which
+--- rejects what they have on its way.
+local function stopWorkers()
+  for _, emitter in pairs(irEmitters) do
+    emitter:stop()
+  end
+  for _, port in pairs(serialPorts) do
+    port:stop()
   end
 end
 
@@ -860,6 +892,7 @@ local function detachEndpointBindings(kind, id)
   end
   local serialBinding = bindings:getDynamicBinding(constants.NS_SERIAL, key)
   if serialBinding and serialPorts[serialBinding.bindingId] then
+    serialPorts[serialBinding.bindingId]:stop()
     serialPorts[serialBinding.bindingId] = nil
   end
   bindings:deleteBinding(constants.NS_IR, key)
@@ -927,6 +960,7 @@ local function checkHealth()
       heldOffline[key] = nil
       log:warn("%s did not come back after its reboot", endpointLabel(held.kind, held.id))
       announce("Endpoint Offline", held.kind, held.id)
+      anyOffline = true
     end
   end
   local thresholdS = (tointeger(Properties["Offline Alert (Minutes)"]) or 5) * 60
@@ -969,6 +1003,8 @@ local function handleChanges(changes)
       refreshConditionalsSoon()
     elseif change.type == "online" then
       log:info("%s is back online", label)
+      -- A route to every decoder that it refused while offline is in effect now.
+      wantDetail(kind, id)
       local key = System.key(kind, id)
       withdraw("Endpoint Offline Alert", kind, id)
       if heldOffline[key] then
@@ -1004,6 +1040,8 @@ local function handleChanges(changes)
       refreshConditionalsSoon()
     elseif change.type == "mode" then
       log:info("%s is in %s mode", label, value == "VW" and "video wall" or "matrix")
+      -- A decoder in a wall is on the wall's source.
+      wantDetail(kind, id)
     end
   end
 end
@@ -1039,6 +1077,11 @@ local function fetchWantedDetails()
   controller:request(Protocol.getEndpointStatus(kind, id), { priority = LOW }):next(function(lines)
     detailFetching = false
     handleChanges(system:applyDetail(kind, Protocol.parseEndpointStatus(kind, lines)))
+    local endpoint = system:get(kind, id)
+    local port = endpoint and endpoint.guestEnabled == false and serialPortOf(kind, id)
+    if port then
+      port:noteDisabled()
+    end
     fetchWantedDetails()
   end, function(err)
     detailFetching = false
@@ -1208,6 +1251,54 @@ local function routeRefused(endpoint, signal)
   return signal == Protocol.Signal.RS232 and endpoint ~= nil and endpoint.guestEnabled == true
 end
 
+--- @class RoutePlan : DecoderRoutes
+--- @field unanswered integer How many routes sent to the decoder have no answer yet.
+
+--- A decoder's routes as they will be once everything sent has been answered.
+--- @param decoder integer The decoder id.
+--- @return DecoderRoutes|nil routes Nil for a decoder that is not known.
+local function plannedRoutes(decoder)
+  return routePlans[decoder] or system:get(DEC, decoder)
+end
+
+--- Adds a route that is about to be sent to a decoder's plan. The plan is a record
+--- of its own: a detail block on its way would put the old routes back.
+--- @param decoder integer The decoder id.
+--- @param signal Signal The signal.
+--- @param encoder integer The encoder id (0 for no source).
+--- @return RoutePlan plan The plan.
+local function planRoute(decoder, signal, encoder)
+  local plan = routePlans[decoder]
+  if not plan then
+    local now = system:get(DEC, decoder) or {}
+    plan = {
+      unanswered = 0,
+      route = now.route,
+      pins = now.pins and TableDeepCopy(now.pins),
+      selected = now.selected and TableDeepCopy(now.selected),
+      source = now.source,
+      audioSource = now.audioSource,
+    }
+    routePlans[decoder] = plan
+  end
+  System.applyRoute(plan, signal, encoder)
+  plan.unanswered = plan.unanswered + 1
+  return plan
+end
+
+--- Counts an answer toward the plans a route was in. A plan ends with its last
+--- answer, when the decoder itself has the routes, or with a route that failed.
+--- @param plans table<integer, RoutePlan> decoder id -> its plan.
+--- @param failed boolean Whether the route failed.
+local function settlePlans(plans, failed)
+  for decoder, plan in pairs(plans) do
+    plan.unanswered = plan.unanswered - 1
+    if routePlans[decoder] == plan and (failed or plan.unanswered == 0) then
+      routePlans[decoder] = nil
+    end
+  end
+end
+
 --- Routes one signal and reports the result to the proxy.
 --- @param decoder integer The decoder id (0 for every decoder).
 --- @param encoder integer The encoder id (0 for no source).
@@ -1218,31 +1309,38 @@ local function routeSignal(decoder, encoder, signal)
   local routeKey = decoder .. ":" .. signal
   routeIssued[routeKey] = (routeIssued[routeKey] or 0) + 1
   local issue = routeIssued[routeKey]
+  local targets, plans = {}, {}
+  if decoder == 0 then
+    -- An offline decoder is refused, and still takes the route once it is back. One
+    -- in a video wall is refused and keeps its source.
+    for _, endpoint in ipairs(system:list(DEC)) do
+      if endpoint.mode ~= "VW" and (encoder == 0 or not routeRefused(endpoint, signal)) then
+        targets[#targets + 1] = endpoint.id
+      end
+    end
+  else
+    targets[1] = decoder
+  end
+  for _, target in ipairs(targets) do
+    plans[target] = planRoute(target, signal, encoder)
+  end
   return controller:request(command, { priority = HIGH, key = "Route:" .. routeKey }):next(function(lines)
+    settlePlans(plans, false)
     -- A newer route for this leg replaced the queued command, and its reply
     -- resolves this call too; only the newest reports.
     if issue ~= routeIssued[routeKey] then
       return lines
     end
-    local video = signal == Protocol.Signal.VIDEO or signal == Protocol.Signal.ALL
-    local audio = signal == Protocol.Signal.AUDIO or signal == Protocol.Signal.ALL
-    local decoders = {}
     if decoder == 0 then
-      -- An offline decoder is refused, and still takes the route once it is back.
-      for _, endpoint in ipairs(system:list(DEC)) do
-        if encoder == 0 or not routeRefused(endpoint, signal) then
-          decoders[#decoders + 1] = endpoint.id
-        end
-      end
       for _, line in ipairs(lines) do
         if line:find("[ERROR]", 1, true) then
           log:info("'%s': %s", command, line)
         end
       end
-    else
-      decoders[1] = decoder
     end
-    for _, target in ipairs(decoders) do
+    local video = signal == Protocol.Signal.VIDEO or signal == Protocol.Signal.ALL
+    local audio = signal == Protocol.Signal.AUDIO or signal == Protocol.Signal.ALL
+    for _, target in ipairs(targets) do
       system:noteRoute(target, signal, encoder)
       local endpoint = system:get(DEC, target)
       if video then
@@ -1255,6 +1353,12 @@ local function routeSignal(decoder, encoder, signal)
     return lines
   end, function(err)
     log:warn("'%s' failed: %s", command, err)
+    settlePlans(plans, true)
+    -- The controller may have made the route all the same, if only its answer was lost.
+    for _, target in ipairs(targets) do
+      wantDetail(DEC, target, true)
+    end
+    fetchWantedDetails()
     return reject(err)
   end)
 end
@@ -1269,35 +1373,31 @@ local SIGNALS = {
   Protocol.Signal.CEC,
 }
 
---- Calls fn for each item once the reply to the last call's commands is in, so
---- that routing many decoders cannot fill the command queue.
---- @param items any[] The items.
---- @param fn fun(item: any): Deferred Sends an item's commands.
-local function inTurn(items, fn)
-  local index = 0
-  local function nextItem()
-    index = index + 1
-    if items[index] ~= nil then
-      fn(items[index]):next(nextItem, function()
-        if controller:isReady() then
-          nextItem()
-        end
-      end)
+--- Takes a decoder's signals for a request: an older one still working through its
+--- decoders leaves them alone.
+--- @param decoder integer The decoder id.
+--- @param routes table<Signal, integer> The routes the request makes.
+--- @param claim integer The request's number.
+local function claimRoutes(decoder, routes, claim)
+  local claims = routeClaims[decoder] or {}
+  routeClaims[decoder] = claims
+  for _, signal in ipairs(SIGNALS) do
+    if routes[signal] or routes[Protocol.Signal.ALL] then
+      claims[signal] = claim
     end
   end
-  nextItem()
 end
 
---- Routes some of a decoder's signals, each to an encoder or to none (0). A
---- signal routed to an encoder is pinned to it. One routed to none is unpinned,
+--- Sends the commands for some of a decoder's signals, each to an encoder or to none
+--- (0). A signal routed to an encoder is pinned to it. One routed to none is unpinned,
 --- which leaves it on the decoder's whole route, so the whole route is cleared
 --- too, once each other signal that follows it is pinned to it. A signal with no
 --- pin follows the whole route unless its detail showed it at 000, as a
 --- controller has. ALL sets the whole route and unpins every signal.
---- @param decoder integer The decoder id (0 for every decoder).
+--- @param decoder integer The decoder id, or 0 for every decoder, which takes no 0 routes.
 --- @param routes table<Signal, integer> The encoder for each signal to route.
 --- @return Deferred last The reply to the last command sent.
-local function routeDecoder(decoder, routes)
+local function sendRoutes(decoder, routes)
   local whole = routes[Protocol.Signal.ALL]
   if whole then
     local last = routeSignal(decoder, whole, Protocol.Signal.ALL)
@@ -1306,42 +1406,33 @@ local function routeDecoder(decoder, routes)
     end
     return last
   end
+  -- Read before this request's own routes change it.
+  local planned = plannedRoutes(decoder)
+  local route, following = planned and planned.route or 0, {}
+  if route ~= 0 and planned.pins and planned.selected then
+    for _, signal in ipairs(SIGNALS) do
+      local field = Protocol.SignalField[signal]
+      following[signal] = planned.pins[field] == 0 and (planned.selected[field] or 0) ~= 0
+    end
+  end
+  local last = resolve()
   local unrouted = {}
   for _, signal in ipairs(SIGNALS) do
     if routes[signal] == 0 then
       unrouted[#unrouted + 1] = signal
-    end
-  end
-  if decoder == 0 and #unrouted > 0 then
-    -- Each decoder has a whole route and pins of its own.
-    local ids = {}
-    for _, endpoint in ipairs(system:list(DEC)) do
-      if endpoint.present then
-        ids[#ids + 1] = endpoint.id
-      end
-    end
-    inTurn(ids, function(id)
-      return routeDecoder(id, routes)
-    end)
-    return resolve()
-  end
-  local last = resolve()
-  for _, signal in ipairs(SIGNALS) do
-    if (routes[signal] or 0) ~= 0 then
+    elseif routes[signal] then
       last = routeSignal(decoder, routes[signal], signal)
     end
   end
   if #unrouted == 0 then
     return last
   end
-  local endpoint = system:get(DEC, decoder)
   -- Not before the decoder's routes have been read: what the whole route carries is not known.
-  if endpoint and endpoint.route and endpoint.route ~= 0 and endpoint.pins and endpoint.selected then
+  if next(following) ~= nil then
+    local endpoint = system:get(DEC, decoder)
     for _, signal in ipairs(SIGNALS) do
-      local field = Protocol.SignalField[signal]
-      local follows = endpoint.pins[field] == 0 and (endpoint.selected[field] or 0) ~= 0
-      if routes[signal] == nil and follows and not routeRefused(endpoint, signal) then
-        routeSignal(decoder, endpoint.route, signal)
+      if routes[signal] == nil and following[signal] and not routeRefused(endpoint, signal) then
+        routeSignal(decoder, route, signal)
       end
     end
     routeSignal(decoder, 0, Protocol.Signal.ALL)
@@ -1350,6 +1441,80 @@ local function routeDecoder(decoder, routes)
     last = routeSignal(decoder, 0, signal)
   end
   return last
+end
+
+--- Routes several decoders one after another, each once the last one's commands have
+--- been answered, so that many decoders cannot fill the command queue. A signal that
+--- a newer request has routed meanwhile is left as that one has it, and a decoder in a
+--- video wall is left out.
+--- @param jobs { decoder: integer, routes: table<Signal, integer> }[] The decoders and their routes.
+local function routeInTurn(jobs)
+  routeClaimCount = routeClaimCount + 1
+  local claim = routeClaimCount
+  for _, job in ipairs(jobs) do
+    claimRoutes(job.decoder, job.routes, claim)
+  end
+  local index = 0
+  local function nextJob()
+    index = index + 1
+    local job = jobs[index]
+    if not job then
+      return
+    end
+    local endpoint = system:get(DEC, job.decoder)
+    if endpoint and endpoint.mode == "VW" then
+      log:info("Decoder %d is in video wall mode; not switching it", job.decoder)
+      return nextJob()
+    end
+    local routes = {}
+    for signal, encoder in pairs(job.routes) do
+      if routeClaims[job.decoder][signal] == claim then
+        routes[signal] = encoder
+      end
+    end
+    if next(routes) == nil then
+      return nextJob()
+    end
+    sendRoutes(job.decoder, routes):next(nextJob, function()
+      -- The session takes commands while it resynchronizes after one went unanswered.
+      if controller:isOpen() then
+        nextJob()
+      elseif index < #jobs then
+        log:warn("Routing stopped: the connection was lost with %d decoder(s) to go", #jobs - index)
+      end
+    end)
+  end
+  nextJob()
+end
+
+--- Routes some of a decoder's signals, each to an encoder or to none (0).
+--- @param decoder integer The decoder id (0 for every decoder).
+--- @param routes table<Signal, integer> The encoder for each signal to route.
+local function routeDecoder(decoder, routes)
+  local jobs = {}
+  local disconnects = false
+  for signal, encoder in pairs(routes) do
+    disconnects = disconnects or (encoder == 0 and signal ~= Protocol.Signal.ALL)
+  end
+  if decoder == 0 and disconnects then
+    -- Each decoder has a whole route and pins of its own.
+    for _, endpoint in ipairs(system:list(DEC)) do
+      if endpoint.present then
+        jobs[#jobs + 1] = { decoder = endpoint.id, routes = routes }
+      end
+    end
+    routeInTurn(jobs)
+    return
+  end
+  routeClaimCount = routeClaimCount + 1
+  if decoder == 0 then
+    for _, endpoint in ipairs(system:list(DEC)) do
+      claimRoutes(endpoint.id, routes, routeClaimCount)
+    end
+  else
+    claimRoutes(decoder, routes, routeClaimCount)
+  end
+  sendRoutes(decoder, routes)
 end
 
 --- Adds video, and the signals that follow it, to a decoder's routes.
@@ -1575,9 +1740,10 @@ end
 --- @param detail string|nil Extra detail.
 local function onControllerState(state, detail)
   --#ifdef DRIVERCENTRAL
-  -- Stopped by the license: no connection state to show, and no event for a controller that has not gone anywhere.
+  -- Stopped by the license: no event for a controller that has not gone anywhere.
   if stopped() then
     setStatus(drivercentral.UNLICENSED_STATUS)
+    values:update("Controller Online", false, "BOOL")
     return
   end
   if state == Controller.State.CONNECTING and resuming then
@@ -1610,7 +1776,7 @@ local function onControllerState(state, detail)
 end
 
 function TC.CONTROLLER_CONNECTED(_strConditionName, tParams)
-  return boolTest(tParams, "Connected", wasConnected)
+  return boolTest(tParams, "Connected", wasConnected and not stopped())
 end
 
 --- Data from the controller's rear RS-232 port, when the control method is
@@ -1778,9 +1944,7 @@ function OnDriverLateInit()
       CancelTimer("StatusPoll")
       CancelTimer("HealthCheck")
       controller:stop()
-      for _, emitter in pairs(irEmitters) do
-        emitter:stop()
-      end
+      stopWorkers()
       setStatus(drivercentral.UNLICENSED_STATUS)
     end
   end, "LicenseGate"))
@@ -1796,29 +1960,11 @@ OnDriverLateInit = diagnostics:wrapLateInit(OnDriverLateInit)
 function OnDriverDestroyed()
   log:trace("OnDriverDestroyed()")
   gInitialized = false
-  CancelTimer("Registration")
-  CancelTimer("Announce")
-  CancelTimer("RefreshConditionals")
-  CancelTimer("RefreshConditionalsLatest")
-  CancelTimer("StatusPoll")
-  CancelTimer("HealthCheck")
-  --#ifndef DRIVERCENTRAL
-  CancelTimer("UpdateCheck")
-  --#endif
-  CancelTimer("LogMode")
-  for decoder in pairs(pendingRoomOff) do
-    cancelRoomOff(decoder)
-  end
-  for decoder in pairs(recentSelection) do
-    CancelTimer("Selection:" .. decoder)
-    recentSelection[decoder] = nil
-  end
   if controller then
     controller:stop()
   end
-  for _, emitter in pairs(irEmitters) do
-    emitter:stop()
-  end
+  stopWorkers()
+  KillAllTimers()
 end
 
 --------------------------------------------------------------------------------
@@ -2079,6 +2225,7 @@ function EC.Decoder_Mode(tParams)
     sendCommand(Protocol.decoderMode(id, videoWall)):next(function()
       -- Room selections leave video-wall decoders alone; that must hold before the next poll.
       system:noteMode(id, videoWall and "VW" or "MX")
+      wantDetail(DEC, id)
     end, function()
       -- sendCommand logged it; the decoder keeps its mode.
     end)
@@ -2144,8 +2291,7 @@ function EC.Send_Serial(tParams)
     log:warn("Send Serial: nothing to send from '%s'", text)
     return
   end
-  local serialBinding = bindings:getDynamicBinding(constants.NS_SERIAL, System.key(kind, id))
-  local port = serialBinding and serialPorts[serialBinding.bindingId]
+  local port = serialPortOf(kind, id)
   if port then
     -- The port's own turns, so a driver bound to it keeps getting what its device sends.
     port:send(bytes)
@@ -2221,7 +2367,10 @@ end
 function EC.Apply_Video_Wall_Preset(tParams)
   local wall, preset = tointeger(Select(tParams, "Wall")), tointeger(Select(tParams, "Preset"))
   if wall and preset then
-    sendCommand(Protocol.applyWallPreset(wall, preset))
+    sendCommand(Protocol.applyWallPreset(wall, preset)):next(function()
+      -- Which decoders it put in the wall, and on what source, only a status says.
+      poll()
+    end, function() end)
   end
 end
 
@@ -2232,7 +2381,8 @@ function EC.Save_Routing_Preset(tParams)
   end
   local routes = {}
   for _, endpoint in ipairs(system:list(DEC)) do
-    routes[tostring(endpoint.id)] = { video = endpoint.source, audio = endpoint.audioSource }
+    local planned = plannedRoutes(endpoint.id)
+    routes[tostring(endpoint.id)] = { video = planned.source, audio = planned.audioSource }
   end
   local presets = persist:get(constants.PRESETS_PERSIST_KEY, {}) or {}
   presets[tostring(preset)] = routes
@@ -2247,18 +2397,20 @@ function EC.Recall_Routing_Preset(tParams)
     log:warn("Routing preset %s has not been saved", tostring(preset))
     return
   end
-  local ids = {}
-  for decoder in pairs(routes) do
+  local jobs = {}
+  for decoder, route in pairs(routes) do
     local id = tointeger(decoder)
     if id then
-      ids[#ids + 1] = id
+      jobs[#jobs + 1] = {
+        decoder = id,
+        routes = { [Protocol.Signal.VIDEO] = route.video, [Protocol.Signal.AUDIO] = route.audio },
+      }
     end
   end
-  table.sort(ids)
-  inTurn(ids, function(id)
-    local route = routes[tostring(id)]
-    return routeDecoder(id, { [Protocol.Signal.VIDEO] = route.video, [Protocol.Signal.AUDIO] = route.audio })
+  table.sort(jobs, function(a, b)
+    return a.decoder < b.decoder
   end)
+  routeInTurn(jobs)
 end
 
 function EC.Send_Raw_Command(tParams)
@@ -2389,9 +2541,7 @@ function EC.Reset_Driver(tParams)
   -- Before the stop, so a stopped driver's state callback writes why it stays down over it.
   setStatus("Reset - Reconnecting...")
   controller:stop()
-  for _, emitter in pairs(irEmitters) do
-    emitter:stop()
-  end
+  stopWorkers()
   irEmitters, serialPorts = {}, {}
   CancelTimer("Registration")
   registrationQueue, registrationQueued = {}, {}
@@ -2403,9 +2553,11 @@ function EC.Reset_Driver(tParams)
   system:reset()
   persist:delete(constants.PRESETS_PERSIST_KEY)
   reportedRoutes, outputTurnedOff, quietUntil, detailSweep = {}, {}, {}, {}
+  routePlans, routeClaims = {}, {}
   detailWanted, detailWantedKeys, detailFetching = {}, {}, false
   heldOffline = {}
   anyOffline = false
+  wasConnected = false
   values:update("Controller Online", false, "BOOL")
   values:update("Offline Endpoints", 0, "NUMBER")
   refreshConditionals()
@@ -2413,6 +2565,7 @@ function EC.Reset_Driver(tParams)
     UpdateProperty(name, value, true)
   end
   UpdateProperty("Controller Firmware", "--")
+  showSerialProperties()
   UpdateProperty("Endpoints", "--")
   restartController()
 end

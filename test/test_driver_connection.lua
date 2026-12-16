@@ -125,6 +125,20 @@ do
   T.eq("conditional", TC.CONTROLLER_CONNECTED("CONTROLLER_CONNECTED", { VALUE = "Connected" }), true)
 end
 
+T.section("An address nothing answers on")
+do
+  h.net.silent = true
+  h.net.current():drop()
+  Local.advance(20 * 1000)
+  T.contains("is given up", Properties["Driver Status"], "Connection timed out")
+  local attempts = #h.net.clients
+  Local.advance(60 * 1000)
+  T.check("and tried again", #h.net.clients > attempts, #h.net.clients - attempts .. " more")
+  h.net.silent = false
+  Local.advance(60 * 1000)
+  T.eq("until something does", Properties["Driver Status"], "Connected")
+end
+
 T.section("Controller drops the connection")
 do
   Local.resetRecords()
@@ -1144,6 +1158,28 @@ do
   T.eq("a controller at a new address is asked, and as soon as any", exitsSent(h.net) - before, 2)
   T.falsy("and leaves guest mode", h.emu.console.guest)
   T.eq("connected", Properties["Driver Status"], "Connected")
+end
+
+T.section("Reset Driver forgets a firmware that fixes serial pass-through")
+do
+  h.emu.firmware = "1.10.01(L)"
+  ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
+  Local.advance(2000)
+  T.eq("Serial Pass-Through is hidden on it", Local.attribs["Serial Pass-Through"], 1)
+  h.net.refuse = true
+  ExecuteCommand("LUA_ACTION", { ACTION = "Reset_Driver", ["Are You Sure?"] = "Yes" })
+  Local.advance(1000)
+  T.eq("and shown with no controller to ask", Local.attribs["Serial Pass-Through"], 0)
+end
+
+T.section("A driver that is being updated or deleted")
+do
+  h.net.refuse = false
+  Local.advance(90 * 1000)
+  T.eq("connected", Properties["Driver Status"], "Connected")
+  OnDriverDestroyed()
+  T.excludes("does not ask for an address it has", Properties["Driver Status"], "Enter the controller's IP address")
+  T.eq("and leaves no timer running", next(Timer), nil)
 end
 
 T.finish()

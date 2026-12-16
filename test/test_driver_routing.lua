@@ -35,7 +35,7 @@ local h = Fixtures.boot({
     decoders = {
       [1] = { source = 1, name = "Living Room", wall = 1 },
       [2] = { name = "Kitchen" },
-      [4] = { mode = "VW" },
+      [4] = { mode = "VW", wall = 2 },
     },
   },
 })
@@ -360,14 +360,46 @@ do
   T.eq("and switched again once back in matrix mode", emu.decoders[1].routes.video, 2)
 end
 
+T.section("A video wall preset takes its decoders out of room switching")
+do
+  ExecuteCommand("Apply Video Wall Preset", { Wall = "1", Preset = "1" })
+  Local.advance(500)
+  local line = Fixtures.reportLine("Decoder 1")
+  T.contains("the driver sees the mode at once", line, "mode VW")
+  T.contains("and the wall's source", line, "video from 1, audio from 1")
+  log:setLogMode("Print")
+  local from = #emu.log
+  local _, _, output = T.capture(function()
+    setInput({ INPUT = "1002", OUTPUT = "2000", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+    Local.advance(500)
+  end)
+  log:setLogMode("")
+  T.excludes("a selection does not switch one", table.concat(emu.log, "|", from + 1), "SWITCH")
+  T.contains("and the log says why", output, "Decoder 1 is in video wall mode; not switching it")
+  T.excludes("with nothing refused", output, "failed")
+  ExecuteCommand("Decoder Mode", { Decoder = "Decoder 1 - Living Room", Mode = "Matrix" })
+  Local.advance(500)
+  setInput({ INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+  T.contains("in matrix mode it is switched", Fixtures.reportLine("Decoder 1"), "video from 2")
+  ExecuteCommand("Decoder Mode", { Decoder = "Decoder 1 - Living Room", Mode = "Video Wall" })
+  Local.advance(500)
+  T.contains("and back in the wall it is on the wall's source", Fixtures.reportLine("Decoder 1"), "video from 1")
+  ExecuteCommand("Decoder Mode", { Decoder = "Decoder 1 - Living Room", Mode = "Matrix" })
+  Local.advance(500)
+  setInput({ INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
+  Local.advance(500)
+end
+
 T.section("A decoder the controller would not put in video-wall mode is still switched")
 do
   setInput({ INPUT = "1001", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
   Local.advance(500)
   -- Decoder 2 is in no wall, so the controller refuses the mode.
+  local from = #emu.log
   ExecuteCommand("Decoder Mode", { Decoder = "Decoder 2 - Kitchen", Mode = "Video Wall" })
   Local.advance(500)
-  T.eq("it was asked", emu.log[#emu.log], "TOV SET DEC 002 MODE VW")
+  T.contains("it was asked", table.concat(emu.log, "|", from + 1), "TOV SET DEC 002 MODE VW")
   T.contains("the driver still has it in matrix mode", Fixtures.reportLine("Decoder 2"), "mode MX")
   setInput({ INPUT = "1002", OUTPUT = "2001", VIDEO = "True", AUDIO = "False", CLASS = "HDMI" })
   Local.advance(500)
@@ -418,20 +450,40 @@ T.section("A route to every decoder while one is offline")
 do
   emu:setOnline("DEC", 2, false)
   Local.resetRecords()
+  local inWall = emu.decoders[4].routes.video
   log:setLogMode("Print")
   local _, _, output = T.capture(function()
     ExecuteCommand("Route", { Decoder = "All Decoders", Encoder = "Encoder 3 - TX3", Signal = "Video" })
     Local.advance(500)
   end)
   log:setLogMode("")
-  T.eq("reaches the others", { emu.decoders[1].routes.video, emu.decoders[4].routes.video }, { 3, 3 })
+  T.eq("reaches the others", emu.decoders[1].routes.video, 3)
+  T.eq("but one in a video wall, which keeps its source", emu.decoders[4].routes.video, inWall)
+  T.excludes("as Control4 is told", ioc(), "1002>2003 V")
   T.contains("and Control4 hears of it at once", ioc(), "1002>2000 V")
   T.contains("as for the one that takes it when it is back", ioc(), "1002>2001 V")
   T.excludes("it is no failure", output, "failed")
   T.contains("and the log names the offline one", output, "Decoder 002 is offline.")
   emu:setOnline("DEC", 2, true)
-  ExecuteCommand("Route", { Decoder = "All Decoders", Encoder = "No Source", Signal = "Video" })
   Local.advance(1000)
+
+  -- Decoder 4 is in a video wall, which refuses every route.
+  local from = #emu.log
+  log:setLogMode("Print")
+  _, _, output = T.capture(function()
+    ExecuteCommand("Save Routing Preset", { Preset = "5" })
+    ExecuteCommand("Route", { Decoder = "All Decoders", Encoder = "No Source", Signal = "Video" })
+    Local.advance(2000)
+    ExecuteCommand("Recall Routing Preset", { Preset = "5" })
+    Local.advance(2000)
+    ExecuteCommand("Route", { Decoder = "All Decoders", Encoder = "No Source", Signal = "Video" })
+    Local.advance(2000)
+  end)
+  log:setLogMode("")
+  T.excludes("No Source and a preset leave a wall decoder out", table.concat(emu.log, "|", from + 1), "DEC 004 SWITCH")
+  T.contains("and say so", output, "Decoder 4 is in video wall mode; not switching it")
+  T.excludes("with nothing refused", output, "failed")
+  T.eq("while the others follow", emu.decoders[1].routes.video, 0)
 end
 
 T.section("Routing presets")
@@ -464,7 +516,7 @@ do
     ExecuteCommand("Set Relay", { Endpoint = "Decoder 2 - Kitchen", Relay = "1", State = "Closed" })
     ExecuteCommand("Set IO Output", { Endpoint = "Encoder 2 - Cable", IO = "2", Level = "High" })
     ExecuteCommand("Set Controller GPIO", { GPIO = "1", Level = "High" })
-    ExecuteCommand("Apply Video Wall Preset", { Wall = "1", Preset = "2" })
+    ExecuteCommand("Apply Video Wall Preset", { Wall = "2", Preset = "1" })
     ExecuteCommand("Identify Endpoint", { Endpoint = "Decoder 2 - Kitchen" })
     Local.advance(1000)
   end)
@@ -604,6 +656,27 @@ do
   T.eq("the From column still names the whole route", emu.decoders[1].route, 1)
   T.eq("video stays where it was routed", Local.source(1), "2")
   T.excludes("and the polls do not report the whole route back", ioc(), "1000>2000")
+end
+
+T.section("No Source on a decoder whose port is set up for serial pass-through")
+do
+  emu.decoders[1].guest.enabled = true
+  wholeRoute(1, 3)
+  local before = #emu.log
+  log:setLogMode("Print")
+  local _, _, output = T.capture(function()
+    ExecuteCommand("Route", { Decoder = "Decoder 1 - Living Room", Encoder = "No Source", Signal = "Video" })
+    Local.advance(1000)
+  end)
+  log:setLogMode("")
+  T.excludes(
+    "asks for no RS-232 route, which the controller refuses",
+    table.concat(switchesSince(before), "|"),
+    "RS232"
+  )
+  T.excludes("so none fails", output, "failed")
+  emu.decoders[1].guest.enabled = false
+  wholeRoute(1, 1)
 end
 
 T.section("No Source on a decoder with a whole route")

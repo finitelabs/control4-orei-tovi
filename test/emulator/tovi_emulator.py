@@ -19,7 +19,8 @@ a line holds 1999 bytes, and what is typed past them is dropped unechoed; an
 endpoint told to REBOOT goes offline 12 s later and is back 44 s after the
 command, with the signal or display it had still listed; an offline endpoint
 refuses everything but OUTPUT ON and OFF, and a decoder video-wall mode unless it
-is assigned to a wall; a command for id 000 prints a refusal for each endpoint
+is assigned to a wall; a decoder in a wall follows the wall's source and refuses
+every route; a command for id 000 prints a refusal for each endpoint
 that gives one and then a success for the others; an endpoint refuses guest mode
 for 0.2 s after GUEST ON or OFF (a second on 1.10.01), while it restarts its guest
 listener; a new output resolution shows in the status
@@ -320,6 +321,12 @@ class Endpoint:
             self.fixed[field] = encoder
             self.routes[field] = encoder or self.route
 
+    def join_wall(self):
+        """Puts a decoder in video-wall mode, where every signal follows the wall's source."""
+        self.mode = "VW"
+        self.route = 1
+        self.routes = dict.fromkeys(self.routes, 1)
+
     def has_signal(self):
         """Whether an encoder has a signal, which its source drops to read a copied EDID."""
         if self.edid_copied_at is None:
@@ -433,7 +440,7 @@ class Controller:
         return reply.encode("latin-1") + PROMPT
 
     def from_port(self, kind, eid, data):
-        """Bytes from the device on a port; they pass only in guest mode for it."""
+        """Bytes from the device on a port, 0xFF undoubled; they pass only in guest mode for it."""
         if self.guest_per_session:
             hearers = [s for s in self.sessions if s.guest == (kind, eid)]
             in_guest = bool(hearers)
@@ -444,7 +451,6 @@ class Controller:
             log(f"PORT {kind} {eid:03d} -> {data!r} (dropped: not in guest mode)")
             return
         log(f"GUEST {kind} {eid:03d} -> {data!r}")
-        data = data.replace(b"\xff", b"\xff\xff")
         for session in hearers:
             session.send(data)
         self.flush()
@@ -601,7 +607,7 @@ class Controller:
             pair = f"{on_off(self.reaches(d)):<3}/{on_off(d.hdmi)}"
             rows.append(
                 f"{did:03d}     {d.type:<16}{d.route:03d}     {pad_ip(d.ip):<17}{pair:<10}"
-                f"{d.resolution:02d}   {d.mode}"
+                f"{d.resolution:02d}   {d.mode}{f'{d.wall:02d}' if d.mode == 'VW' and d.wall else ''}"
             )
         rows += [
             "",
@@ -617,6 +623,26 @@ class Controller:
             "controller.local",
         ]
         return block("X4UH-CB Status Info", rows, f"{self.firmware}(L)")
+
+    def wall_rows(self, wall):
+        """What TOV GET WALL prints: each wall is the decoders assigned to it, in one row,
+        with the one preset a new wall has, encoder 1 across them. Wall 0 is every wall."""
+        rows = []
+        for number in range(1, 10):
+            ids = sorted(i for i, d in self.decoders.items() if d.wall == number)
+            if ids and wall in (0, number):
+                rows += [
+                    "VW  Col    Row    CfgSel  Name",
+                    f"{number:02d}  {len(ids):02d}     01     01      NULL",
+                    "    OutID",
+                    "    " + " ".join(f"{i:03d}" for i in ids),
+                    "    Cfg    Name",
+                    "    01     Preset 1",
+                    "           Class  From    Screen",
+                    "           A      001     "
+                    + " ".join(f"H{n:02d}V01" for n in range(1, len(ids) + 1)),
+                ]
+        return rows or ["No Video Wall"]
 
     def detail_rows(self, kind, eid):
         e = self.table(kind)[eid]
@@ -757,7 +783,9 @@ class Controller:
         if thing == "WALL" and m:
             if int(m.group(1)) > 9:
                 return "[ERROR]Video wall index range: 1~9."
-            return self.block("X4UH-CB Video Wall Info", ["No Video Wall"])
+            return self.block(
+                "X4UH-CB Video Wall Info", self.wall_rows(int(m.group(1)))
+            )
         # TOV GET alone, or with a word it does not know in place of the object.
         if (thing and thing not in GET_OBJECTS) or (
             not get and (cmd == "TOV GET" or cmd.startswith("TOV GET "))
@@ -799,12 +827,17 @@ class Controller:
             return unknown("SET GPIO")
         m = match(r"^TOV APPLY WALL (\d+) PRESET (\d+)$", cmd)
         if m:
-            wall = int(m.group(1))
+            wall, preset = int(m.group(1)), int(m.group(2))
             if not 1 <= wall <= 9:
                 return "[ERROR]Video wall index range: 1~9."
-            if not any(d.wall == wall for d in self.decoders.values()):
+            members = [d for d in self.decoders.values() if d.wall == wall]
+            if not members:
                 return f"[ERROR]Video wall {wall} does not exist."
-            return "[SUCCESS]Apply preset: NULL."
+            if preset != 1:
+                return f"[ERROR]Video wall {wall} config {preset} does not exist."
+            for decoder in members:
+                decoder.join_wall()
+            return "[SUCCESS]Apply preset: Preset 1."
         # TOV SET alone, or with a word it does not know.
         if cmd == "TOV SET" or cmd.startswith("TOV SET "):
             return '[ERROR]Unknown parameter. Type "HELP" for more reference.'
@@ -849,6 +882,8 @@ class Controller:
                 return unknown("DEC")
             if encoder and encoder not in self.encoders:
                 return f"[ERROR]Encoder {encoder:03d} does not exist."
+            if endpoint.mode == "VW":
+                return f"[ERROR]Decoder {eid:03d} can not change source in vw mode."
             # A real X4UH-CB refuses a source for RS232 alone, and takes 000 for
             # it. ALL switches such a decoder, its RS-232 too.
             if signal == "RS232" and encoder and endpoint.guest_on:
@@ -885,6 +920,9 @@ class Controller:
             if m.group(1) == "VW" and endpoint.wall is None:
                 return f"[ERROR]Decoder {eid:03d} not assign to video wall."
             endpoint.mode = m.group(1)
+            if endpoint.mode == "VW":
+                endpoint.fixed = dict.fromkeys(endpoint.fixed, 0)
+                endpoint.join_wall()
             return f"[SUCCESS]Set decoder {eid:03d} to {'video wall' if m.group(1) == 'VW' else 'matrix'} mode."
         m = match(r"^OUTPUT RESOLUTION (\d+)( |$)", args)
         if kind == "DEC" and m:

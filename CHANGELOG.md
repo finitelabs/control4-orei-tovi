@@ -29,9 +29,8 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
 - Added settings to have audio, USB, IR, RS-232 and CEC follow video
 - Added seven driver sizes from 4x4 to 128x128
 - Added IR and RS-232 connections for every encoder and decoder, so Control4 IR
-  and serial drivers control equipment through them, and a Two-Way setting that
-  returns a serial device's replies, chosen by the driver on controller firmware
-  where only one way works
+  and serial drivers control equipment through them and serial drivers get the
+  device's replies
 - Added endpoint health monitoring, with Endpoint Offline, Endpoint Online and
   Endpoint Offline Alert events, signal and display events, and conditionals
   that name the endpoint
@@ -43,16 +42,3 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
 - Added a Support Code property, Cloud Monitoring and a Diagnostics Snapshot
   action
   <!-- #endif -->
-
-<!-- #ifdef OSS -->
-
-### Fixed
-
-- Fixed the Prerelease Update Channel installing an older release when a newer
-  beta was out.
-- Fixed Update Drivers going back to an older release after Update Channel was
-  set to Production.
-- Fixed a failed driver update leaving the driver file empty or cut short. The
-  old driver file now stays in place.
-
-<!-- #endif -->

@@ -587,6 +587,7 @@ do
     T.eq("no online event", count("Endpoint Online", "Decoder 3"), 0)
     T.eq("back online", Fixtures.test("Endpoint is online", "Decoder 3 - RX3"), true)
     Local.advance(4 * MINUTE_MS)
+    T.eq("nor one that every endpoint is online", Fixtures.firesOf("All Endpoints Online"), {})
     T.eq("nor an offline event once the grace ends", Fixtures.firesOf("Endpoint Offline"), {})
     T.eq("nor an alert", Fixtures.firesOf("Endpoint Offline Alert"), {})
   end
@@ -612,6 +613,7 @@ do
       { 0, 0 }
     )
     T.eq("nor an alert", Fixtures.firesOf("Endpoint Offline Alert"), {})
+    T.eq("nor one that every endpoint is online", Fixtures.firesOf("All Endpoints Online"), {})
     emu.rebootMs = nil
   end
 

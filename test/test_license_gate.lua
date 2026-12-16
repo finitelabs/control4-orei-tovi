@@ -99,10 +99,8 @@ do
     T.eq("a route, a refresh, a reconnect and a minute of polls send nothing", lines, 0)
     T.eq("and open no connection", #net.clients, clients)
     T.eq("Driver Status still says why", Properties["Driver Status"], "No active license")
-    ExecuteCommand("Reset Driver", { ["Are You Sure?"] = "Yes" })
-    round(3)
-    T.eq("Reset Driver while stopped leaves Driver Status saying why", Properties["Driver Status"], "No active license")
-    T.eq("and opens no connection", #net.clients, clients)
+    T.eq("Controller Online reads false", Variables["Controller Online"], "0")
+    T.eq("as the conditional does", Fixtures.test("CONTROLLER_CONNECTED", "Connected"), false)
   end
 
   T.section("A license reconnects it at once")
@@ -128,6 +126,23 @@ do
     Local.advance(2000)
     T.eq("connected again", Properties["Driver Status"], "Connected")
     T.eq("and Controller Connected fires", Local.fired("Controller Connected"), true)
+  end
+
+  T.section("Reset Driver while a lapsed license has it stopped")
+  do
+    cloud.answer = { AC = 0, AS = "Invalid License" }
+    round(30)
+    local clients = #net.clients
+    ExecuteCommand("Reset Driver", { ["Are You Sure?"] = "Yes" })
+    round(3)
+    T.eq("leaves Driver Status saying why", Properties["Driver Status"], "No active license")
+    T.eq("and opens no connection", #net.clients, clients)
+    Properties["IP Address"] = "192.168.6.100"
+    cloud.answer = { AC = 1, AS = "License Activated" }
+    Local.resetRecords()
+    cloud.say({ AC = 1, AS = "License Activated" })
+    Local.advance(2000)
+    T.eq("a license then connects it, as on a fresh install", Local.fired("Controller Connected"), true)
   end
 end
 

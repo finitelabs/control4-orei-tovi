@@ -100,6 +100,8 @@ function IrEmitter.parse(data, name)
     end
     return steps
   end
+  -- Not lib.utils' ParseXml, which groups nodes by tag: a macro's codes and delays
+  -- have to stay in order.
   local ok, root = pcall(C4.ParseXml, C4, data)
   if not ok or type(root) ~= "table" then
     log:warn("%s: unreadable IR payload: %s", name, data)
@@ -231,8 +233,7 @@ function IrEmitter:_next()
     self:_next()
   end
 
-  local advance
-  advance = function()
+  local function advance()
     if generation ~= self._generation then
       return
     end
