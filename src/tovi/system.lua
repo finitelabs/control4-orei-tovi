@@ -456,24 +456,25 @@ function System:applyDetail(kind, details)
   return changes
 end
 
---- Records a route the driver just made, so the next reading does not report it
---- as a change. A signal routed to an encoder is pinned to it, and one routed to
---- encoder 0 is unpinned and follows the whole route. ALL sets the whole route,
---- which every signal with no pin follows. The decoder's next detail block has
---- the sources in effect.
---- @param decoder integer The decoder id.
+--- @class DecoderRoutes
+--- @field route integer|nil The whole route (0 = none).
+--- @field pins EndpointRoutes|nil The encoder each signal is pinned to (0 = none).
+--- @field selected EndpointRoutes|nil The encoder in effect for each signal (0 = none).
+--- @field source integer|nil The encoder in effect for video.
+--- @field audioSource integer|nil The encoder in effect for audio.
+
+--- Applies a route to a decoder's routes. A signal routed to an encoder is pinned
+--- to it, and one routed to encoder 0 is unpinned and follows the whole route. ALL
+--- sets the whole route, which every signal with no pin follows.
+--- @param routes DecoderRoutes The routes, changed in place.
 --- @param signal Signal The routed signal.
 --- @param encoder integer The encoder id (0 = none).
-function System:noteRoute(decoder, signal, encoder)
-  local endpoint = self:get(Protocol.Kind.DECODER, decoder)
-  if not endpoint then
-    return
-  end
+function System.applyRoute(routes, signal, encoder)
   -- Until the decoder's detail has been read, it is taken to have no pins, and
   -- what is noted here is the sources alone.
-  local pins, selected = endpoint.pins or {}, endpoint.selected or {}
+  local pins, selected = routes.pins or {}, routes.selected or {}
   if signal == Protocol.Signal.ALL then
-    endpoint.route = encoder
+    routes.route = encoder
     for _, field in pairs(Protocol.SignalField) do
       if (pins[field] or 0) == 0 then
         selected[field] = encoder
@@ -482,10 +483,22 @@ function System:noteRoute(decoder, signal, encoder)
   else
     local field = Protocol.SignalField[signal]
     pins[field] = encoder
-    selected[field] = encoder ~= 0 and encoder or endpoint.route
+    selected[field] = encoder ~= 0 and encoder or routes.route
   end
-  endpoint.source = selected.video or endpoint.source
-  endpoint.audioSource = selected.audio or endpoint.audioSource
+  routes.source = selected.video or routes.source
+  routes.audioSource = selected.audio or routes.audioSource
+end
+
+--- Records a route the driver just made, so the next reading does not report it
+--- as a change. The decoder's next detail block has the sources in effect.
+--- @param decoder integer The decoder id.
+--- @param signal Signal The routed signal.
+--- @param encoder integer The encoder id (0 = none).
+function System:noteRoute(decoder, signal, encoder)
+  local endpoint = self:get(Protocol.Kind.DECODER, decoder)
+  if endpoint then
+    System.applyRoute(endpoint, signal, encoder)
+  end
 end
 
 --- Records a decoder output state the driver just set, so routing sees it before

@@ -386,7 +386,7 @@ function Session:inGuestMode()
   return self._guest ~= nil or self._state == "guest"
 end
 
---- Whether the transport is attached (syncing or ready).
+--- Whether the transport is attached (syncing, ready, or in guest mode).
 --- @return boolean open True if open.
 function Session:isOpen()
   return self._state ~= "closed"

@@ -152,6 +152,12 @@ function Controller:isReady()
   return self._session:isReady()
 end
 
+--- Whether commands are taken: they go out now, or wait for a resync.
+--- @return boolean open False while there is no connection.
+function Controller:isOpen()
+  return self._session:isOpen()
+end
+
 --- Number of commands queued or in flight.
 --- @return integer count The count.
 function Controller:pendingCount()
