@@ -211,7 +211,7 @@ Emulator.__index = Emulator
 ---   lan = {...}, macs = {...}, hostname = string, searchOrder = {...}, help = string | false,
 ---   banner = true | "prompt" | false, bannerDelayMs = integer, echo = true | false | "fragments",
 ---   blankBeforePrompt = bool, wording = "hardware" | "reference",
----   sendGuest = "accept" | "reject", guestScope = "line" | "session",
+---   firmware = string, sendGuest = "accept" | "reject", guestScope = "line" | "session",
 ---   exitMatch = "anywhere" | "write" | "line" | "never",
 ---   exitAtPrompt = "close" | "success" | "error" | "silent", exitInGuest = "success" | "close" | "refuse",
 ---   promptAfterExit = bool, answerBlank = bool, blankPrefix = string, executes = bool,
@@ -227,7 +227,8 @@ function Fixtures.emulator(opts)
   -- Whether what is typed at the prompt is echoed: in one piece, not at all
   -- (false), or in pieces that each arrive alone ("fragments").
   emu.echo = opts.echo == nil or opts.echo
-  emu.firmware = "1.10.03(L)"
+  -- What TOV GET STATUS gives as the controller's firmware.
+  emu.firmware = opts.firmware or "1.10.03(L)"
   emu.encoders = {}
   emu.decoders = {}
   emu.log = {}
