@@ -423,7 +423,7 @@
     <commands>
       <command>
         <name>Route</name>
-        <description>Route PARAM2 to PARAM1 (PARAM3) on NAME</description>
+        <description>Route PARAM3 from PARAM2 to PARAM1 on NAME</description>
         <params>
           <param>
             <name>Decoder</name>
@@ -600,7 +600,7 @@
       </command>
       <command>
         <name>Send Serial</name>
-        <description>Send PARAM3 (PARAM2) out of NAME PARAM1 RS-232</description>
+        <description>Send PARAM2 PARAM3 out of NAME PARAM1 RS-232</description>
         <params>
           <param>
             <name>Endpoint</name>
