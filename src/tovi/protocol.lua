@@ -13,7 +13,8 @@
 
 local Protocol = {}
 
---- The firmware's command buffer, excluding the CR terminator.
+--- The longest command the API reference allows, without its CR. Firmware 1.10.01
+--- refused an IR SEND line of over 1984 characters, which MAX_IR_WORDS stays within.
 --- @type integer
 Protocol.MAX_COMMAND_LENGTH = 1998
 
@@ -151,17 +152,23 @@ local function toId(token)
   return tonumber(token)
 end
 
+--- Splits text at its whitespace.
+--- @param text string The text.
+--- @return string[] words Its words.
+local function splitWords(text)
+  local words = {}
+  for word in text:gmatch("%S+") do
+    words[#words + 1] = word
+  end
+  return words
+end
+
 --- Splits a line into whitespace-separated tokens, joining "On /Off" style pairs
 --- (the controller pads before the slash) into a single "On/Off" token.
 --- @param line string The line.
 --- @return string[] tokens The tokens.
 local function tokenize(line)
-  local tokens = {}
-  local normalized = line:gsub("%s*/%s*", "/")
-  for token in normalized:gmatch("%S+") do
-    tokens[#tokens + 1] = token
-  end
-  return tokens
+  return splitWords((line:gsub("%s*/%s*", "/")))
 end
 
 --- Splits a "A/B" pair token into its two halves.
@@ -566,22 +573,6 @@ function Protocol.isOfflineRefusal(err)
   return type(err) == "string" and err:find(" is offline", 1, true) ~= nil
 end
 
---- Finds the controller's verdict on a command: the first [SUCCESS] or [ERROR] in
---- a response, with the rest of its line. The verdict need not start the line: a
---- prompt has no newline after it, so one that was already waiting in the receive
---- buffer sits in front of the verdict that follows it.
---- @param lines string[] The response lines.
---- @return string|nil verdict The verdict, trimmed, or nil when the response has neither.
-function Protocol.responseVerdict(lines)
-  for _, line in ipairs(lines or {}) do
-    local verdict = line:match("(%[SUCCESS%].-)%s*$") or line:match("(%[ERROR%].-)%s*$")
-    if verdict then
-      return verdict
-    end
-  end
-  return nil
-end
-
 --- Finds the controller's verdict on EXITGUEST in output that followed it: a
 --- [SUCCESS] or [ERROR] that is the first thing the output says, behind nothing
 --- but empty lines, prompts and the echo of the token. Every connection is sent
@@ -914,10 +905,7 @@ function Protocol.parseEndpointStatus(kind, lines)
     elseif trimmed:match("^>>") then
       expect = nil
     elseif expect == "main" and trimmed:match("^%d+%s") then
-      local tokens = {}
-      for token in trimmed:gmatch("%S+") do
-        tokens[#tokens + 1] = token
-      end
+      local tokens = splitWords(trimmed)
       local id = toId(tokens[1])
       if id then
         -- Everything after the fixed columns is the name, which may contain spaces.
@@ -981,10 +969,7 @@ function Protocol.parseEndpointStatus(kind, lines)
     elseif current and expect == "pin" then
       local pin, rest = trimmed:match("^%((%d)%)%s+(.*)$")
       if pin then
-        local tokens = {}
-        for token in rest:gmatch("%S+") do
-          tokens[#tokens + 1] = token
-        end
+        local tokens = splitWords(rest)
         local record = {
           ioVoltage = tonumber(tokens[1]),
           ioDirection = tokens[2],
@@ -1045,10 +1030,7 @@ end
 --- @param times integer How many copies a press sends.
 --- @return string|nil joined The joined code, or nil for a code that holds no pairs.
 function Protocol.repeatPronto(code, times)
-  local words = {}
-  for word in code:gmatch("%S+") do
-    words[#words + 1] = word
-  end
+  local words = splitWords(code)
   local once, again = prontoPairs(words)
   if not once then
     return nil

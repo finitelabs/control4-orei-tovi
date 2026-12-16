@@ -258,7 +258,7 @@ local Priority = {
 --- @field _onReady fun()|nil Ready callback.
 --- @field _onAnswered fun()|nil First-answer callback.
 --- @field _onLost fun(reason: string)|nil Lost callback.
---- @field _state string "closed", "syncing", or "ready".
+--- @field _state string "closed", "syncing", "ready", or "guest" (in guest mode for an exchange).
 --- @field _buffer string Raw received text not yet framed.
 --- @field _queue SessionRequest[] Pending requests.
 --- @field _inFlight SessionRequest|nil The request awaiting its reply.
@@ -1703,8 +1703,8 @@ function Session:_syncOutput(lines, prompts)
   self:_armSettle()
 end
 
---- Counts output that has not reached a prompt at its end but has a line that
---- starts with one, such as a reply with another client's typing after it.
+--- Notes that a prompt was heard in output that does not end in one but has a line
+--- that starts with one, such as a reply with another client's typing after it.
 --- @private
 function Session:_scanBuffer()
   local text = self._buffer:gsub("\r\n", "\n"):gsub("\r", "\n")

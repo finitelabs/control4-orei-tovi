@@ -27,7 +27,7 @@ local HOLD_INTERVAL_MS = 150
 --- A held button stops repeating after this long even without a STOP.
 local HOLD_MAX_MS = 15 * ONE_SECOND
 
---- Repeat counts above this are treated as a malformed code.
+--- A code with a higher repeat count is sent this many times.
 local MAX_REPEAT = 10
 
 --- Queued jobs per emitter; presses beyond this are dropped.
