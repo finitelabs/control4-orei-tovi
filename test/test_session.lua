@@ -2196,6 +2196,18 @@ do
     timedOut,
     "Slow controller command 'TOV GET GPIO 3 LEVEL': 0.0 s in the queue, 3.0 s in flight"
   )
+
+  h = newSession()
+  openReady(h)
+  local code = "TOV SET DEC 001 IR SEND" .. (" 0030 0010"):rep(60)
+  log:setLogLevel("4 - Debug")
+  local long = logged(function()
+    h.session:request(code, { timeoutMs = 3000 })
+    Local.advance(3000)
+  end)
+  log:setLogLevel(level)
+  T.contains("a long one is named by its start", long, "Slow controller command '" .. code:sub(1, 80) .. "'")
+  T.contains("when it draws no answer, too", long, "did not answer '" .. code:sub(1, 80) .. "'")
 end
 
 T.section("Split prompt and split CRLF")

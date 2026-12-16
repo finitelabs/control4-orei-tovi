@@ -132,6 +132,8 @@ local irEmitters = {}
 local serialPorts = {}
 --- Whether a status poll is waiting for its reply.
 local pollInFlight = false
+--- Whether the poll timer has asked for a status since the last one was answered.
+local pollDue = false
 --- Whether the controller was connected at the last state change (edge detection).
 local wasConnected = false
 --#ifdef DRIVERCENTRAL
@@ -750,6 +752,14 @@ local function syncSerialBinding(bindingId, deviceId)
   end
 end
 
+--- Sends again the serial settings that endpoints refused while they were offline,
+--- to those that are back.
+local function retrySerialSettings()
+  for _, port in pairs(serialPorts) do
+    port:retrySettings()
+  end
+end
+
 --- Re-applies serial settings for every bound RS_232 binding (after a reconnect).
 local function syncAllSerialBindings()
   for bindingId, _ in pairs(serialPorts) do
@@ -809,6 +819,12 @@ local function attachEndpointBindings(kind, id)
         twoWay = serialTwoWay,
         replyWaitMs = function()
           return tointeger(Properties["Serial Reply Wait (Milliseconds)"]) or 1000
+        end,
+        reachable = function()
+          return system:isReachable(kind, id)
+        end,
+        reapply = function()
+          syncSerialBinding(bindingId, nil)
         end,
         configured = function()
           system:noteGuest(kind, id)
@@ -1094,22 +1110,33 @@ local function saveState()
   saveAnnouncements()
 end
 
---- Reads the system status and applies it.
-local function poll()
-  if not controller:isReady() or pollInFlight then
+--- Reads the system status and applies it. Only what the poll timer asks for counts
+--- toward an outage: a reading on a connect or by Refresh Status can fall right next
+--- to a timed one, and the two would pass for consecutive polls.
+--- @param timed boolean|nil True when the poll timer asks.
+local function poll(timed)
+  -- Not isReady(): a serial send has the command line for a second or two, and the
+  -- poll waits its turn, or a device asked as often as the poll would hide every one.
+  if controller:getState() ~= Controller.State.CONNECTED then
+    return
+  end
+  pollDue = pollDue or timed == true
+  if pollInFlight then
     return
   end
   pollInFlight = true
   controller
     :request(Protocol.getStatus(), { priority = LOW, key = "StatusPoll", timeoutMs = STATUS_TIMEOUT_MS })
     :next(function(lines)
-      pollInFlight = false
+      local extra = not pollDue
+      pollInFlight, pollDue = false, false
       local status = Protocol.parseStatus(lines)
       if not status then
         log:warn("Unexpected reply to %s: %s", Protocol.getStatus(), lines)
         return
       end
-      handleChanges(system:applyStatus(status, os.time()))
+      handleChanges(system:applyStatus(status, os.time(), extra))
+      retrySerialSettings()
       updateSummary()
       checkHealth()
       saveState()
@@ -1121,18 +1148,26 @@ local function poll()
         sweepNextDetail()
       end
     end, function(err)
-      pollInFlight = false
+      pollInFlight, pollDue = false, false
+      system:restartDebounce()
       log:warn("Status poll failed: %s", err)
     end)
 end
 
---- (Re)starts the status poll timer at the configured interval.
+--- (Re)starts the status poll timer, a whole interval from now.
+local function restartPollTimer()
+  local intervalS = tointeger(Properties["Poll Interval (Seconds)"]) or 10
+  SetTimer("StatusPoll", math.max(MIN_POLL_INTERVAL_S, intervalS) * ONE_SECOND, function()
+    poll(true)
+  end, true)
+end
+
+--- (Re)starts the status poll and health check timers.
 local function restartPolling()
   if stopped() then
     return
   end
-  local intervalS = tointeger(Properties["Poll Interval (Seconds)"]) or 10
-  SetTimer("StatusPoll", math.max(MIN_POLL_INTERVAL_S, intervalS) * ONE_SECOND, poll, true)
+  restartPollTimer()
   SetTimer("HealthCheck", HEALTH_CHECK_INTERVAL_MS, function()
     checkHealth()
     saveState()
@@ -1518,6 +1553,9 @@ local function onControllerReady()
   reportedRoutes = {}
   system:restartDebounce()
   detailWanted, detailWantedKeys, detailFetching, detailsDue = {}, {}, false, true
+  -- A controller whose network was down lists every endpoint offline at first, for
+  -- about ten seconds: two whole polls from here are the time it has to find them.
+  restartPollTimer()
   poll()
   syncAllSerialBindings()
 end
@@ -2254,13 +2292,16 @@ function EC.Print_Endpoint_Report(_tParams)
     for _, endpoint in ipairs(system:list(kind)) do
       local state = endpoint.online and "online"
         or string.format("OFFLINE %d min", System.offlineMinutes(endpoint, now))
+      local function seen(value)
+        return endpoint.online and (value and "yes" or "no") or "?"
+      end
       local extra
       if kind == ENC then
-        extra = "signal " .. (endpoint.signal and "yes" or "no")
+        extra = "signal " .. seen(endpoint.signal)
       else
         extra = string.format(
           "display %s, video from %s, audio from %s, mode %s",
-          endpoint.hdmi and "yes" or "no",
+          seen(endpoint.hdmi),
           tostring(endpoint.source or "?"),
           tostring(endpoint.audioSource or "?"),
           tostring(endpoint.mode or "?")

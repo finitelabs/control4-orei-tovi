@@ -7,7 +7,9 @@
 --     reply and of a block;
 --   * every error and success a controller was seen to print, word for word;
 --   * EXITGUEST at a normal prompt, guest mode from entry to exit, and one
---     command line shared by connections that each type their own line.
+--     command line shared by connections that each type their own line;
+--   * what a controller on firmware 1.10.01 answered that no 1.10.03 controller
+--     was asked, and that firmware's own wording where it differs.
 -- What a controller was not asked is pinned to the vendor API reference, as
 -- before: its examples, its replies, HELP's fallback, and the RESET questions.
 -- So are the options a test can turn: what the reference describes and a
@@ -552,21 +554,16 @@ do
     { "TOV SET DEC 001 RELAY 2 OPEN", "[SUCCESS]Set decoder 001 Relay 2 open." },
     { "TOV SET DEC 001 CEC SEND 40 04", "[SUCCESS]Send CEC data to decoder 001 done." },
     { "TOV SET DEC 001 IR SEND 0000 0000", "[SUCCESS]Send IR data to decoder 001 done." },
-    { "TOV SET DEC 001 LED ON 90", "[SUCCESS]Set output 001 LED 90 seconds auto off." },
     { "TOV SET DEC 001 REBOOT", "[SUCCESS]Set decoder 001 reboot and apply all the new config." },
     { "TOV SET DEC 001 GUEST OFF BR 9 BIT 8n1", "[SUCCESS]Set serial guest mode config done." },
     { "TOV SET DEC 001 SENDGUEST ASCII Hello", "[SUCCESS]Set decoder 001 serial guest message success." },
-    { "TOV SET ENC 001 AUDIO INPUT HDMI", "[SUCCESS]Set encoder 001 audio select HDMI." },
     { "TOV SET ENC 001 EDID COPY 001", "[SUCCESS]Copy decoder 001 edid to encoder 001." },
     { "TOV SET ENC 001 IO 1 OUT 0", "[SUCCESS]Set encoder 001 IO 1 output level 0." },
     { "TOV SET ENC 001 RELAY 1 OPEN", "[SUCCESS]Set encoder 001 Relay 1 open." },
-    { "TOV SET ENC 001 LED ON 90", "[SUCCESS]Set input 001 LED 90 seconds auto off." },
     { "TOV SET ENC 001 GUEST OFF BR 9 BIT 8n1", "[SUCCESS]Set serial guest mode config done." },
     { "TOV SET ENC 001 SENDGUEST HEX 48 65", "[SUCCESS]Set encoder 001 serial guest message success." },
     { "TOV SET ENC 001 SENDGUEST ASCII Hello", "[SUCCESS]Set encoder 001 serial guest message success." },
     { "TOV SET GPIO 01 LEVEL Low", "[SUCCESS]Set GPIO 01 output level 0." },
-    { "TOV SET GPIO 01 DIR OUT", "[SUCCESS]Set GPIO 01 as Out port." },
-    { "TOV APPLY WALL 01 PRESET 01", "[SUCCESS]Apply preset: NULL." },
     { "TOV GET ENC 999 STATUS", "[ERROR]Encoder 999 does not exist." },
     { "TOV SET DEC 999 SWITCH 001 RS232", "[ERROR]Decoder 999 does not exist." },
     { "TOV SET ENC 999 EDID COPY 001", "[ERROR]Encoder 999 does not exist." },
@@ -640,10 +637,7 @@ do
     "TOV SET DEC 001 OUTPUT BAD",
     "TOV SET DEC 001 OUTPUT MUTE BAD",
     "TOV SET DEC 001 OUTPUT OSD BAD",
-    "TOV SET DEC 001 OUTPUT RESOLUTION 14",
-    "TOV SET DEC 001 RELAY 3 OPEN",
     "TOV SET DEC 001 RELAY 1 BAD",
-    "TOV SET DEC 001 IO 3 OUT 0",
     "TOV SET DEC 001 IO 1 OUT 2",
     "TOV SET DEC 001 SWITCH 001 BANANA",
     "TOV SET DEC 001 GUEST MAYBE BR 9 BIT 8n1",
@@ -670,16 +664,26 @@ end
 
 T.section("Settings show in the status blocks")
 do
-  local b = bench()
+  local b = bench({ decoders = { [1] = { wall = 1 }, [2] = { wall = 1 } } })
   T.contains(
     "a resolution is set",
     b.ask("TOV SET DEC 001 OUTPUT RESOLUTION 08"),
     "[SUCCESS]Set decoder 001 resolution to "
   )
   local status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
-  T.eq("and read back from the status", status.decoders[1].resolution, 8)
+  T.eq("but the status shows the old one at first", status.decoders[1].resolution, 0)
+  Local.advance(1000)
+  status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
+  T.eq("and the new one a second later", status.decoders[1].resolution, 8)
   local detail = Protocol.parseEndpointStatus(Protocol.Kind.DECODER, b.lines("TOV GET DEC 001 STATUS"))[1]
   T.eq("and from the detail", detail.resolution, 8)
+
+  T.contains("an EDID is copied", b.ask("TOV SET ENC 001 EDID COPY 002"), "[SUCCESS]")
+  status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
+  T.eq("and the status names the decoder it came from", status.encoders[1].edid, "CP002")
+  T.eq("for that encoder alone", status.encoders[2].edid, "DF000")
+  detail = Protocol.parseEndpointStatus(Protocol.Kind.ENCODER, b.lines("TOV GET ENC 001 STATUS"))[1]
+  T.eq("and so does the detail", detail.edid, "CP002")
 
   T.contains("the analog audio input is selected", b.ask("TOV SET ENC 001 AUDIO INPUT ANA"), "[SUCCESS]")
   detail = Protocol.parseEndpointStatus(Protocol.Kind.ENCODER, b.lines("TOV GET ENC 001 STATUS"))[1]
@@ -714,6 +718,394 @@ do
   status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
   detail = Protocol.parseEndpointStatus(Protocol.Kind.DECODER, b.lines("TOV GET DEC 001 STATUS"))[1]
   T.eq("which is cleared with ALL 000", { status.decoders[1].source, detail.selected.video }, { 0, 0 })
+  b.close()
+end
+
+T.section("Replies a controller on firmware 1.10.01 gave")
+do
+  local b = bench({
+    encoders = { [1] = {}, [2] = {} },
+    decoders = { [1] = { wall = 1 }, [2] = { hdmi = false } },
+  })
+  local parameter = '[ERROR]Unknown parameter. Type "HELP" for more reference.'
+  local outOfRange = '[ERROR]DEC param out of range. Type "HELP" for more reference.'
+  for _, case in ipairs({
+    { "TOV SET DEC 001 MODE VW", "[SUCCESS]Set decoder 001 to video wall mode." },
+    { "TOV SET DEC 002 MODE VW", "[ERROR]Decoder 002 not assign to video wall." },
+    { "TOV SET DEC 002 MODE MX", "[SUCCESS]Set decoder 002 to matrix mode." },
+    { "TOV APPLY WALL 01 PRESET 01", "[SUCCESS]Apply preset: NULL." },
+    { "TOV APPLY WALL 02 PRESET 01", "[ERROR]Video wall 2 does not exist." },
+    { "TOV APPLY WALL 10 PRESET 01", "[ERROR]Video wall index range: 1~9." },
+    { "TOV SET ENC 001 EDID COPY 001", "[SUCCESS]Copy decoder 001 edid to encoder 001." },
+    { "TOV SET ENC 002 EDID COPY 002", "[ERROR]Decoder 002 not connect." },
+    {
+      "TOV SET ENC 001 EDID DEFAULT 00",
+      "[SUCCESS]Set encoder 001 edid with default edid: 1080P,Stereo Audio 2.0 SDR.",
+    },
+    { "TOV SET DEC 001 OUTPUT RESOLUTION 00", "[SUCCESS]Set decoder 001 resolution to Bypass." },
+    { "TOV SET DEC 001 OUTPUT RESOLUTION 01", "[SUCCESS]Set decoder 001 resolution to 1080p@50Hz." },
+    { "TOV SET DEC 001 OUTPUT RESOLUTION 1", "[SUCCESS]Set decoder 001 resolution to 1080p@50Hz." },
+    { "TOV SET DEC 001 OUTPUT RESOLUTION 08", "[SUCCESS]Set decoder 001 resolution to 2160p@60Hz." },
+    { "TOV SET DEC 001 OUTPUT RESOLUTION 13", "[SUCCESS]Set decoder 001 resolution to 1920x1200@60Hz." },
+    { "TOV SET DEC 001 OUTPUT RESOLUTION 14", outOfRange },
+    { "TOV SET DEC 001 OUTPUT RESOLUTION 99", outOfRange },
+    { "TOV SET ENC 002 AUDIO INPUT ANA", "[SUCCESS]Set encoder 002 audio select analog." },
+    { "TOV SET ENC 001 AUDIO INPUT HDMI", "[SUCCESS]Set encoder 001 audio select hdmi." },
+    { "TOV SET ENC 002 LED ON 90", "[SUCCESS]Flash power LED on encoder 002 and keep 90 seconds." },
+    { "TOV SET DEC 002 LED ON 90", "[SUCCESS]Flash power LED on decoder 002 and keep 90 seconds." },
+    { "TOV SET ENC 000 LED ON 90", "[SUCCESS]Flash power LED on all encoders and keep 90 seconds." },
+    { "TOV SET DEC 000 LED ON 90", "[SUCCESS]Flash power LED on all decoders and keep 90 seconds." },
+    { "TOV SET DEC 001 LED ON 1", "[SUCCESS]Flash power LED on decoder 001 and keep 1 seconds." },
+    { "TOV SET DEC 002 IR SEND", "[SUCCESS]Send IR data to decoder 002 done." },
+    { "TOV SET ENC 002 IR SEND", "[SUCCESS]Send IR data to encoder 002 done." },
+    { "TOV SET DEC 000 IR SEND", "[SUCCESS]Send IR data to all decoders done." },
+    { "TOV SET ENC 000 IR SEND 0000 006D", "[SUCCESS]Send IR data to all encoders done." },
+    { "TOV SET DEC 002 RELAY 3 OPEN", "[ERROR]IO number error." },
+    { "TOV SET DEC 002 IO 3 OUT 1", "[ERROR]IO number error." },
+    { "TOV SET ENC 001 RELAY 0 CLOSE", "[ERROR]IO number error." },
+    { "TOV SET DEC 002 IO 1 OUT 2", "[ERROR]DEC" .. UNKNOWN },
+    { "TOV SET DEC 002 GUEST ON BR 12 BIT 8n1", "[ERROR]Baudrate value error." },
+    { "TOV SET DEC 002 GUEST ON BR 12 BIT 9x9", "[ERROR]Baudrate value error." },
+    { "TOV SET DEC 002 GUEST ON BR 5 BIT 9x9", "[ERROR]Data bits: 5~8." },
+    { "TOV SET ENC 002 GUEST OFF BR 9 BIT 4n1", "[ERROR]Data bits: 5~8." },
+    { "TOV SET DEC 002 GUEST ON BR 05 BIT 7e1", "[SUCCESS]Set serial guest mode config done." },
+    { "TOV SET GPIO 01 DIR OUT", "[SUCCESS]Set GPIO 01 as output port." },
+    { "TOV SET GPIO 01 DIR IN", "[SUCCESS]Set GPIO 01 as input port." },
+    { "TOV SET GPIO 00 DIR IN", "[SUCCESS]Set all GPIO as input port." },
+    { "TOV SET GPIO 01 LEVEL MED", '[ERROR]SET GPIO unknow param. Type "HELP" for more reference.' },
+    { "TOV SET GPIO 01 DIR UP", '[ERROR]SET GPIO unknow param. Type "HELP" for more reference.' },
+    { "TOV SET GPIO 05 DIR IN", "[ERROR]Param range error." },
+    { "TOV GET GPIO 0 LEVEL", "[SUCCESS]Get all GPIO real input level: 1 1 1 1." },
+    { "TOV GET GPIO 00 LEVEL", "[SUCCESS]Get all GPIO real input level: 1 1 1 1." },
+    { "TOV GET GPIO 1 LEVEL EXTRA", "[SUCCESS]Get GPIO 01 real input level 1." },
+    { "TOV GET GPIO 5 LEVEL", "[ERROR]Param range error." },
+    { "TOV GET", parameter },
+    { "TOV SET", parameter },
+    { "TOV SET FOO", parameter },
+    { "TOV  GET  GPIO  1  LEVEL", "[ERROR]Command not found." },
+    { "   TOV GET GPIO 1 LEVEL   ", "[SUCCESS]Get GPIO 01 real input level 1." },
+  }) do
+    T.eq(case[1], b.ask(case[1]), line(case[1], case[2]))
+  end
+  T.eq("the stored audio input is the word it was set with", b.emu.encoders[2].audioInput, "ANA")
+  T.eq("an IR code with no data is sent as one", b.emu.irSends[1], { kind = "DEC", id = 2, words = "" })
+  T.eq("a refused guest setting changes nothing", b.emu.decoders[2].guest.bits, "7e1")
+  T.eq("a refused video-wall mode leaves the decoder as it was", b.emu.decoders[2].mode, "MX")
+  for _, command in ipairs({ "TOV GET WALL 00 STATUS", "TOV GET WALL 0 STATUS" }) do
+    T.eq(command, b.ask(command), block(command, b.emu:wallBlock()))
+  end
+  b.close()
+end
+
+T.section("Words after a complete command are ignored")
+do
+  local b = bench({ decoders = { [1] = { wall = 1 }, [2] = {} } })
+  for _, case in ipairs({
+    { "TOV SET DEC 001 SWITCH 002 VIDEO XX", "[SUCCESS]Set decoder 001 video from encoder 002." },
+    { "TOV SET DEC 001 OUTPUT OFF XX", "[SUCCESS]Set decoder 001 output off." },
+    { "TOV SET DEC 001 OUTPUT MUTE ON ALL", "[SUCCESS]Set decoder 001 output mute on." },
+    { "TOV SET DEC 001 OUTPUT OSD OFF XX", "[SUCCESS]Hide OSD on decoder 001." },
+    { "TOV SET DEC 001 OUTPUT RESOLUTION 01 XX", "[SUCCESS]Set decoder 001 resolution to 1080p@50Hz." },
+    { "TOV SET DEC 001 MODE VW XX", "[SUCCESS]Set decoder 001 to video wall mode." },
+    { "TOV SET DEC 001 LED ON 1 XX", "[SUCCESS]Flash power LED on decoder 001 and keep 1 seconds." },
+    { "TOV SET ENC 002 AUDIO INPUT ANA XX", "[SUCCESS]Set encoder 002 audio select analog." },
+    -- But a word in the place of one it wants is not.
+    { "TOV SET DEC 002 OUTPUT MUTE", "[ERROR]DEC" .. UNKNOWN },
+    { "TOV SET DEC 002 OUTPUT AUDIO MUTE ON", "[ERROR]DEC" .. UNKNOWN },
+    { "TOV SET DEC 002 AUDIO MUTE ON", "[ERROR]DEC" .. UNKNOWN },
+    { "TOV SET DEC 002 OUTPUT ONE", "[ERROR]DEC" .. UNKNOWN },
+  }) do
+    T.eq(case[1], b.ask(case[1]), line(case[1], case[2]))
+  end
+  Local.advance(1000)
+  local one, two = b.emu.decoders[1], b.emu.decoders[2]
+  T.eq("and each does what it says", {
+    one.routes.video,
+    one.output,
+    one.mute,
+    one.resolution,
+    one.mode,
+    b.emu.encoders[2].audioInput,
+  }, { 2, false, true, 1, "VW", "ANA" })
+  T.eq("where a refused one does nothing", { two.output, two.mute }, { true, false })
+  b.close()
+end
+
+T.section("A source drops its signal to read a copied EDID")
+do
+  local b = bench({ encoders = { [1] = {}, [2] = {}, [3] = { signal = false } } })
+  local function signals()
+    local status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
+    return { status.encoders[1].signal, status.encoders[2].signal, status.encoders[3].signal }
+  end
+  local SIGNAL = Fixtures.EDID_SIGNAL_MS
+  b.ask("TOV SET ENC 001 EDID COPY 001")
+  b.ask("TOV SET ENC 003 EDID COPY 001")
+  T.eq("not at once", signals(), { true, true, false })
+  Local.advance(SIGNAL.off)
+  T.eq("but some seconds later, for that encoder alone", signals(), { false, true, false })
+  T.eq(
+    "in its detail block too",
+    Protocol.parseEndpointStatus("ENC", b.lines("TOV GET ENC 001 STATUS"))[1].signal,
+    false
+  )
+  Local.advance(SIGNAL.on - SIGNAL.off)
+  T.eq("until it has read it, and only where there is a source", signals(), { true, true, false })
+  b.ask("TOV SET ENC 001 EDID DEFAULT 00")
+  T.eq("the default EDID shows at once", b.emu.encoders[1].edid, "DF000")
+  b.close()
+
+  b = bench({ edidSignalMs = { off = 100, on = 300 } })
+  b.ask("TOV SET ENC 001 EDID COPY 001")
+  Local.advance(100)
+  T.contains("as soon as a test says", b.ask("TOV GET STATUS"), "  On /Off\r\n")
+  Local.advance(200)
+  T.excludes("and for as long", b.ask("TOV GET STATUS"), "  On /Off\r\n")
+  b.close()
+
+  b = bench({ edidSignalMs = false })
+  b.ask("TOV SET ENC 001 EDID COPY 001")
+  Local.advance(SIGNAL.off)
+  T.excludes("or not at all", b.ask("TOV GET STATUS"), "  On /Off\r\n")
+  b.close()
+end
+
+T.section("A GPIO port driven to a level becomes an output")
+do
+  local b = bench()
+  local function row(port)
+    return b.ask(string.format("TOV GET GPIO %d STATUS", port)):match(string.format("\r\n(%02d     [^\r]*)\r\n", port))
+  end
+  T.eq("an input's Set column is a dash", row(1), "01     In     -     1")
+  b.ask("TOV SET GPIO 01 LEVEL Low")
+  T.eq("a level makes it an output", row(1), "01     Out    0     1")
+  b.ask("TOV SET GPIO 01 DIR IN")
+  T.eq("an input again hides the level it keeps", row(1), "01     In     -     1")
+  b.ask("TOV SET GPIO 01 DIR OUT")
+  T.eq("and an output again shows it", row(1), "01     Out    0     1")
+  b.ask("TOV SET GPIO 0 DIR IN")
+  b.emu.gpio[3].input = 0
+  local all = b.ask("TOV GET GPIO 00 STATUS")
+  T.eq(
+    "port 0 is all four, in one block",
+    all,
+    block(
+      "TOV GET GPIO 00 STATUS",
+      table.concat({
+        RULE,
+        "              X4UH-CB GPIO Info",
+        "              FW Version: 1.10.03",
+        "",
+        "GPIO   DIR    Set   Get",
+        "01     In     -     1",
+        "02     In     -     1",
+        "03     In     -     0",
+        "04     In     -     1",
+        RULE,
+        "",
+      }, "\r\n")
+    )
+  )
+  T.eq(
+    "and their levels on one line",
+    b.ask("TOV GET GPIO 0 LEVEL"),
+    line("TOV GET GPIO 0 LEVEL", "[SUCCESS]Get all GPIO real input level: 1 1 0 1.")
+  )
+  b.ask("TOV SET GPIO 00 DIR OUT")
+  T.eq("which turns all four", { row(1), row(4) }, { "01     Out    0     1", "04     Out    1     1" })
+  b.close()
+end
+
+T.section("Tabs, and the longest line")
+do
+  local b = bench()
+  local level = "[SUCCESS]Get GPIO 01 real input level 1."
+  T.eq("a tab separates words but is not echoed", b.send("TOV\tGET\tGPIO\t1\tLEVEL\r"), line("TOVGETGPIO1LEVEL", level))
+  local long = "TOV GET GPIO 1 LEVEL " .. string.rep("A", 2100)
+  T.eq("past 1999 bytes nothing is echoed", b.ask(long), line(long:sub(1, 1999), level))
+  T.eq("or run", b.emu.log[#b.emu.log], long:sub(1, 1999))
+  local cut = string.rep(" ", 1990) .. "TOV GET GPIO 1 LEVEL"
+  T.eq(
+    "so a command that crosses the 1999th byte is cut short",
+    b.ask(cut),
+    line(cut:sub(1, 1999), '[ERROR]Unknown parameter. Type "HELP" for more reference.')
+  )
+  b.send(string.rep(" ", 1000))
+  T.eq(
+    "however many writes the line came in",
+    b.send(string.rep(" ", 990) .. "TOV GET GPIO 1 LEVEL\r"),
+    line(string.rep(" ", 990) .. "TOV GET G", '[ERROR]Unknown parameter. Type "HELP" for more reference.')
+  )
+  b.close()
+end
+
+T.section("An IR code on a line over 1984 characters is refused")
+do
+  local b = bench()
+  --- An IR SEND line exactly `length` characters long.
+  local function irLine(length)
+    local text = "TOV SET DEC 001 IR SEND 0000 006D 0000 0010"
+    while #text + 5 <= length do
+      text = text .. " 0016"
+    end
+    return text .. string.rep("1", length - #text)
+  end
+  local longest, over = irLine(1984), irLine(1985)
+  T.eq("1984 characters are sent, at once", b.ask(longest), line(longest, "[SUCCESS]Send IR data to decoder 001 done."))
+  T.eq("1985 are not answered at once", b.ask(over), over .. "\r\n")
+  Local.advance(460)
+  T.eq("nor for close to half a second", b.client.received, over .. "\r\n")
+  Local.advance(40)
+  T.eq("and then refused", b.client.received, line(over, "[ERROR]IR data format is illegal."))
+  T.eq("and not sent", #b.emu.irSends, 1)
+  b.close()
+end
+
+T.section("An offline decoder takes no route, and a rebooted endpoint goes offline and returns")
+do
+  -- No display or source was attached when a decoder was rebooted on the bench.
+  local b = bench({
+    rebootMs = Fixtures.REBOOT_MS,
+    encoders = { [1] = { signal = false }, [2] = { signal = false } },
+    decoders = { [1] = {}, [2] = { hdmi = false } },
+  })
+  T.eq(
+    "REBOOT is answered at once",
+    b.ask("TOV SET DEC 002 REBOOT"),
+    line("TOV SET DEC 002 REBOOT", "[SUCCESS]Set decoder 002 reboot and apply all the new config.")
+  )
+  Local.advance(11000)
+  T.truthy("the decoder is still online 11 s on", b.emu.decoders[2].online)
+  Local.advance(1000)
+  T.falsy("and offline at 12 s", b.emu.decoders[2].online)
+  local status = b.ask("TOV GET STATUS")
+  T.contains("its NET/HDMI reads Off/Off", status, "  Off/Off   00   MX\r\n")
+  T.contains("where an encoder online with no signal reads On /Off", status, "  On /Off\r\n")
+  T.eq(
+    "a route to it is refused",
+    b.ask("TOV SET DEC 002 SWITCH 001 ALL"),
+    line("TOV SET DEC 002 SWITCH 001 ALL", "[ERROR]Decoder 002 is offline.")
+  )
+  T.eq("and not made", b.emu.decoders[2].route, 0)
+  T.eq(
+    "so is one to every decoder, for the first one offline",
+    b.ask("TOV SET DEC 000 SWITCH 001 VIDEO"),
+    line("TOV SET DEC 000 SWITCH 001 VIDEO", "[ERROR]Decoder 002 is offline.")
+  )
+  T.eq(
+    "while its output is still set",
+    b.ask("TOV SET DEC 002 OUTPUT ON"),
+    line("TOV SET DEC 002 OUTPUT ON", "[SUCCESS]Set decoder 002 output on.")
+  )
+  Local.advance(31000)
+  T.falsy("it is still offline at 43 s", b.emu.decoders[2].online)
+  Local.advance(1000)
+  T.truthy("and back at 44 s", b.emu.decoders[2].online)
+  T.eq(
+    "when it takes a route again",
+    b.ask("TOV SET DEC 002 SWITCH 001 ALL"),
+    line("TOV SET DEC 002 SWITCH 001 ALL", "[SUCCESS]Set decoder 002 from encoder 001.")
+  )
+
+  b.ask("TOV SET ENC 000 REBOOT")
+  Local.advance(12000)
+  T.eq(
+    "id 000 reboots every endpoint of the kind",
+    { b.emu.encoders[1].online, b.emu.encoders[2].online },
+    { false, false }
+  )
+  T.truthy("and no other", b.emu.decoders[1].online)
+  T.contains("an encoder's NET/Sig reads Off/Off too", b.ask("TOV GET STATUS"), "  Off/Off\r\n")
+  Local.advance(32000)
+  T.eq("until they are back", { b.emu.encoders[1].online, b.emu.encoders[2].online }, { true, true })
+  b.close()
+
+  b = bench()
+  b.ask("TOV SET DEC 001 REBOOT")
+  Local.advance(60000)
+  T.truthy("without the option a rebooted endpoint stays online", b.emu.decoders[1].online)
+  b.close()
+end
+
+T.section("A controller whose network came back lists its endpoints offline for a while")
+do
+  local b = bench({ networkReturnMs = 9000, decoders = { [1] = {}, [2] = { online = false } } })
+  local function online()
+    local status = Protocol.parseStatus(b.lines("TOV GET STATUS"))
+    return { status.encoders[1].online, status.decoders[1].online, status.decoders[2].online }
+  end
+  T.eq("online before", online(), { true, true, false })
+  b.emu:networkReturned()
+  T.eq("every one is offline once it is back", online(), { false, false, false })
+  T.contains("with the signal it had", b.ask("TOV GET STATUS"), "  Off/On \r\n")
+  T.contains("and the display", b.ask("TOV GET STATUS"), "  Off/On    00   MX\r\n")
+  T.contains("but one that is gone has none", b.ask("TOV GET STATUS"), "  Off/Off   00   MX\r\n")
+  T.eq(
+    "in its detail block too",
+    Protocol.parseEndpointStatus("DEC", b.lines("TOV GET DEC 001 STATUS"))[1].online,
+    false
+  )
+  T.eq(
+    "and refuses new serial settings",
+    b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1"),
+    line("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1", "[ERROR]Decoder 001 is offline.")
+  )
+  T.falsy("which it does not keep", b.emu.decoders[1].guest.enabled)
+  Local.advance(8000)
+  T.eq("still 8 s on", online(), { false, false, false })
+  Local.advance(1000)
+  T.eq("and online again after 9 s, except one that is gone", online(), { true, true, false })
+  T.eq(
+    "when it takes the settings",
+    b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1"),
+    line("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1", "[SUCCESS]Set serial guest mode config done.")
+  )
+  b.close()
+
+  b = bench()
+  b.emu:networkReturned()
+  Local.advance(Fixtures.NETWORK_RETURN_MS - 1000)
+  T.contains("by default as long as on firmware 1.10.01", b.ask("TOV GET STATUS"), "  Off/On \r\n")
+  Local.advance(1000)
+  T.contains("and no longer", b.ask("TOV GET STATUS"), "  On /On \r\n")
+  b.close()
+end
+
+T.section("Firmware 1.10.01")
+do
+  local b = bench({ firmware = "1.10.01(L)" })
+  T.eq(
+    "greets with its version",
+    b.client.received,
+    OPTIONS .. GREETING:gsub("FW Version: 1%.10%.03", "FW Version: 1.10.01")
+  )
+  T.contains("TOV GET STATUS gives it whole", b.ask("TOV GET STATUS"), "\r\n              FW Version: 1.10.01(L)\r\n")
+  for _, command in ipairs({ "TOV GET DEC 001 STATUS", "TOV GET GPIO 1 STATUS", "TOV GET WALL 01 STATUS" }) do
+    T.contains(command, b.ask(command), "\r\n              FW Version: 1.10.01\r\n")
+  end
+  T.eq(
+    "does not know SENDGUEST",
+    b.ask("TOV SET DEC 001 SENDGUEST HEX 41"),
+    line("TOV SET DEC 001 SENDGUEST HEX 41", "[ERROR]DEC" .. UNKNOWN)
+  )
+  T.eq(
+    "and words the refusal of GUEST before GUEST ON its own way",
+    b.ask("TOV SET DEC 001 GUEST"),
+    line(
+      "TOV SET DEC 001 GUEST",
+      '[ERROR]Enable decoder 001 serial guest mode first by "SET DEC [dec] ON GUEST BR [br] BIT [bit]".'
+    )
+  )
+  b.emu.firmware = "1.10.03(L)"
+  T.contains(
+    "a firmware set later is answered as",
+    b.ask("TOV SET ENC 001 GUEST"),
+    '"SET ENC [enc] GUEST ON BR [br] BIT [bit]".'
+  )
+  b.close()
+
+  b = bench({ firmware = "1.10.01(L)", sendGuest = "accept" })
+  T.contains("SENDGUEST as the options say", b.ask("TOV SET DEC 001 SENDGUEST HEX 41"), "[SUCCESS]")
   b.close()
 end
 
@@ -1153,6 +1545,32 @@ do
   b.send("EXITGUEST")
   b.close()
 
+  local read = {}
+  b = bench({
+    decoders = {
+      [1] = {
+        device = function(bytes)
+          read[#read + 1] = bytes
+        end,
+      },
+    },
+  })
+  b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1")
+  Local.advance(1100)
+  for _ = 1, 2 do
+    b.ask("TOV SET DEC 001 GUEST")
+    b.send("PWR?\r")
+    b.send("EXIT")
+    b.send("GUEST")
+    b.ask("\r")
+  end
+  T.eq(
+    "the device reads EXITGUEST too, in front of the next turn's bytes",
+    table.concat(read),
+    "PWR?\rEXITGUESTPWR?\rEXITGUEST"
+  )
+  b.close()
+
   b = bench({ guestScope = "session", decoders = { [1] = { device = "echo" } } })
   other = b.connect()
   b.ask("TOV SET DEC 001 GUEST ON BR 5 BIT 8n1")
@@ -1202,7 +1620,7 @@ do
 
   -- Firmware 1.10.01 answered an IR code of 17 burst pairs or more 3 s late, and
   -- one of 16 or fewer at once.
-  b = bench({ longIrDelayMs = 3000 })
+  b = bench({ firmware = "1.10.01(L)" })
   local pairs16 = "TOV SET DEC 001 IR SEND 0000 006D 0000 0010" .. string.rep(" 0016 0016", 16)
   local pairs17 = "TOV SET DEC 001 IR SEND 0000 006D 0000 0011" .. string.rep(" 0016 0016", 17)
   T.eq(
@@ -1215,6 +1633,20 @@ do
   T.eq("not for close to 3 s", b.client.received, pairs17 .. "\r\n")
   Local.advance(200)
   T.eq("and then are", b.client.received, line(pairs17, "[SUCCESS]Send IR data to decoder 001 done."))
+  b.close()
+
+  b = bench()
+  T.eq(
+    "on firmware 1.10.03, where no long code was timed, they are answered at once",
+    b.ask(pairs17),
+    line(pairs17, "[SUCCESS]Send IR data to decoder 001 done.")
+  )
+  b.close()
+
+  b = bench({ longIrDelayMs = 500 })
+  T.eq("or as late as a test says", b.ask(pairs17), pairs17 .. "\r\n")
+  Local.advance(500)
+  T.contains("and no later", b.client.received, "[SUCCESS]")
   b.close()
 
   b = bench({ answerDelayMs = 200 })

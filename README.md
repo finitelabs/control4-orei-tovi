@@ -32,6 +32,7 @@ when it has been offline for five minutes.
   - [Driver Sizes](#driver-sizes)
 - [Installer Setup](#installer-setup)
   - [Driver Installation](#driver-installation)
+  - [Preparing the Video Network](#preparing-the-video-network)
   - [Connecting to the Controller](#connecting-to-the-controller)
   - [Rooms and Sources](#rooms-and-sources)
   - [IR and RS-232 Pass-Through](#ir-and-rs-232-pass-through)
@@ -64,6 +65,9 @@ when it has been offline for five minutes.
 - Either network access from the Control4 controller to the X4UH-CB control LAN
   port (`02_CTRL`) with Telnet enabled, or a Control4 RS-232 port wired to the
   X4UH-CB rear RS-232 port
+- A network switch for the encoders and decoders with jumbo frames and IGMP
+  snooping turned on (see
+  [Preparing the Video Network](#preparing-the-video-network))
 
 # <span style="color:#D03B34">Features</span>
 
@@ -164,6 +168,27 @@ use a larger size.
 1. Connect the driver to the controller as described in
    [Connecting to the Controller](#connecting-to-the-controller).
 
+## Preparing the Video Network
+
+The encoders send video as multicast, in jumbo frames. The switch the encoders
+and decoders are plugged into needs two settings for it:
+
+- **Jumbo frames** on. Without them a display shows only the ToVi screen, even
+  though the driver and the controller report the route as made.
+- **IGMP snooping** on for the network (VLAN) the encoders and decoders are on,
+  with one IGMP querier on that network. Without it every encoder's video goes
+  out of every port of the switch. That can overload the X4UH-CB's video LAN
+  port (`01_POE`), and endpoints then go offline and come back over and over.
+
+If both of the X4UH-CB's network ports (`01_POE` and `02_CTRL`) are plugged into
+the same switch, turn BPDU guard and loop protection off on those two switch
+ports, whatever VLANs they are on. The X4UH-CB can make a network loop while it
+starts, and a switch that guards against loops then shuts one of the ports down.
+After a power cut every encoder and decoder stays offline until that port is
+turned on again in the switch.
+
+These are the switch's settings, not the driver's.
+
 ## Connecting to the Controller
 
 **Over the network** (recommended):
@@ -178,8 +203,11 @@ use a larger size.
 
 **Over RS-232:**
 
-1. Wire a Control4 serial port to the X4UH-CB rear RS-232 port. The controller's
-   port runs at 57600 baud, 8 data bits, no parity, 1 stop bit.
+1. Wire a Control4 serial port to the X4UH-CB rear RS-232 port: the Control4
+   port's transmit to `RX`, its receive to `TX`, and ground to `G`. On a CORE
+   1's 3.5 mm serial jack the tip transmits, the ring receives, and the sleeve
+   is ground. The controller's port runs at 57600 baud, 8 data bits, no parity,
+   1 stop bit.
 
 1. Set [`Control Method`](#control-method--network--serial-) to `Serial`.
 
@@ -202,7 +230,9 @@ the Lua output window.
 > including on its rear RS-232 port. A second client garbles the driver's
 > commands and replies, and while the driver is passing a serial command through
 > (see [IR and RS-232 Pass-Through](#ir-and-rs-232-pass-through)) the controller
-> executes nothing another client sends.
+> executes nothing another client sends. OREI's web interface makes its changes
+> on the same command line; the driver passes over what they print, so you can
+> use it while the driver is connected.
 
 If [`Driver Status`](#driver-status-read-only) says
 `The controller is not answering commands`, the driver is getting no reply to
@@ -262,17 +292,20 @@ Every encoder and decoder has an **IR** connection (its IR emitter port) and an
 
 The device driver's IR codes, including hold-to-repeat and alternate toggle
 codes, are sent out of the endpoint's emitter port. A held button repeats the
-code until it is released, for up to 15 seconds.
+code until it is released, for up to 15 seconds. A code that cannot be sent, for
+example one of more than 390 Pronto words or one for an endpoint that is
+offline, is logged as a warning with the name of the connection.
 
 On firmware 1.10.01 the controller answers a short IR code at once, but takes
 three seconds over a code of more than 16 on/off pairs, which includes most TVs'
-codes, and runs no other command meanwhile. A held button on such a code repeats
-about every three seconds, and a source change or another code asked meanwhile
-waits its turn.
+codes and most codes that repeat, and runs no other command meanwhile. The code
+itself leaves the emitter right away. A held button on such a code repeats about
+every three seconds, and a source change or another code asked meanwhile waits
+its turn.
 
 For serial, the driver applies the device driver's serial settings (baud rate,
 data bits, parity, and stop bits) to the endpoint's RS-232 port when you bind
-it.
+it, or once the endpoint is back online if it was offline then.
 
 With [`Serial Pass-Through`](#serial-pass-through--two-way--send-only-) set to
 `Send Only`, the default, each command the device driver sends goes out of the
@@ -298,9 +331,11 @@ uses that one and hides `Serial Pass-Through`, whatever it was set to:
 - On controller firmware 1.10.01, serial is always `Two-Way`. That firmware has
   no command for `Send Only`, and on a system with the controller and its
   endpoints all on 1.10.01, commands and replies both came through. The
-  controller also sends the end of each turn out of the port: the device reads
-  `EXITGUEST` in front of the first command of the next turn, and a device that
-  rejects a line it does not know may ignore that command.
+  controller also sends the end of each turn, the word `EXITGUEST`, out of the
+  port. The driver ends that line before a command that ends in a carriage
+  return or a line feed, and drops what the device says to it. A device whose
+  commands end in neither reads `EXITGUEST` in front of the first command of the
+  next turn.
 - On controller firmware 1.10.03, serial is always `Send Only`. No reply has
   been seen to come back in guest mode there, and source changes have stopped
   working while `Two-Way` was in use.
@@ -427,7 +462,9 @@ Sets how often the driver reads the system status, which picks up route changes
 made outside Control4 and endpoint health. A decoder switched as a whole shows
 after the next poll; one signal switched on its own shows once the driver reads
 that decoder's details again, which it does for one endpoint each poll. An
-endpoint is reported offline after two polls in a row find it offline.
+endpoint is reported offline after two polls in a row find it offline. When
+every endpoint drops at once, as when the controller's own network comes back,
+the driver waits at least 15 seconds before it reports them.
 
 ##### Offline Alert (Minutes) \[ 1 - 1440, default: **_5_** \]
 
@@ -444,7 +481,8 @@ the endpoint stays offline. `0` fires it once per outage.
 ##### Honor IR Repeat Count \[ **_Yes_** | No \]
 
 Sends each IR code as many times as the device driver's repeat count asks, up to
-10\. Set to `No` if codes register twice. Default is `Yes`.
+10 or as many as fit in one controller command. The copies go out back to back,
+as a remote sends them. Set to `No` if codes register twice. Default is `Yes`.
 
 ##### Serial Pass-Through \[ Two-Way | **_Send Only_** \]
 
@@ -661,8 +699,8 @@ Encoder and decoder parameters are lists of the discovered endpoints, shown as
 | Command                 | Parameters                              | Description                                                                                                                                                                                                          |
 | ----------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Route                   | Decoder, Encoder, Signal                | Routes an encoder to a decoder, or `No Source` to none. Signal is `Video and Audio`, `Video`, `Audio`, `All Signals` (every signal of the decoder), `USB`, `IR`, `RS-232`, or `CEC`.                                 |
-| Decoder Output          | Decoder, State (`On` / `Off`)           | Turns the decoder's HDMI output on or off.                                                                                                                                                                           |
-| Decoder Mute            | Decoder, State (`On` / `Off`)           | Turns the decoder's output mute on or off.                                                                                                                                                                           |
+| Decoder Output          | Decoder, State (`On` / `Off`)           | Turns the decoder's HDMI output on or off, picture and sound.                                                                                                                                                        |
+| Decoder Mute            | Decoder, State (`On` / `Off`)           | Blanks the decoder's picture (`On`) or shows it again (`Off`). The sound keeps playing; to stop only the sound, use Route with `No Source` and `Audio`.                                                              |
 | Decoder Resolution      | Decoder, Resolution                     | Sets the decoder's output resolution, or `Bypass` to pass the source through.                                                                                                                                        |
 | Decoder Mode            | Decoder, Mode (`Matrix` / `Video Wall`) | Switches the decoder between matrix and video-wall mode. Rooms do not switch a decoder in video-wall mode.                                                                                                           |
 | Decoder On Screen ID    | Decoder, State (`On` / `Off`)           | Shows or hides the decoder's on-screen ID.                                                                                                                                                                           |
@@ -675,7 +713,7 @@ Encoder and decoder parameters are lists of the discovered endpoints, shown as
 | Set Controller GPIO     | GPIO (`1` - `4`), Level                 | Sets one of the X4UH-CB's GPIO outputs low or high.                                                                                                                                                                  |
 | Identify Endpoint       | Endpoint                                | Flashes the endpoint's LED for 90 seconds.                                                                                                                                                                           |
 | Reboot Endpoint         | Endpoint                                | Reboots the endpoint.                                                                                                                                                                                                |
-| Copy EDID               | Encoder, Decoder                        | Copies the EDID of the display on the decoder to the encoder.                                                                                                                                                        |
+| Copy EDID               | Encoder, Decoder                        | Copies the EDID of the display on the decoder to the encoder. The encoder's source reads it again, so its signal can drop for a few seconds and fire Encoder Signal Changed.                                         |
 | Encoder Audio Input     | Encoder, Input (`HDMI` / `Analog`)      | Selects the encoder's audio input.                                                                                                                                                                                   |
 | Apply Video Wall Preset | Wall (`1` - `9`), Preset (`1` - `9`)    | Applies a video-wall preset configured in OREI's web interface.                                                                                                                                                      |
 | Save Routing Preset     | Preset (`1` - `99`)                     | Saves every decoder's current video and audio routes in the driver.                                                                                                                                                  |

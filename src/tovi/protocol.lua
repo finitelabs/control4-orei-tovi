@@ -559,6 +559,13 @@ function Protocol.responseError(lines)
   return nil
 end
 
+--- Whether a refusal says that the endpoint is offline ("Decoder 001 is offline.").
+--- @param err any What a request was rejected with.
+--- @return boolean offline
+function Protocol.isOfflineRefusal(err)
+  return type(err) == "string" and err:find(" is offline", 1, true) ~= nil
+end
+
 --- Finds the controller's verdict on a command: the first [SUCCESS] or [ERROR] in
 --- a response, with the rest of its line. The verdict need not start the line: a
 --- prompt has no newline after it, so one that was already waiting in the receive
@@ -1011,6 +1018,53 @@ end
 --------------------------------------------------------------------------------
 -- IR
 --------------------------------------------------------------------------------
+
+--- The on/off pairs that fit in the longest code the controller accepts.
+local MAX_IR_PAIRS = math.floor((Protocol.MAX_IR_WORDS - 4) / 2)
+
+--- Reads how many on/off pairs a raw Pronto code holds. Codes in Pronto's predefined
+--- formats (5000, 6000, 900A...) hold no pairs, and nor does one whose header does
+--- not match its length.
+--- @param words string[] The code's words.
+--- @return integer|nil once Pairs sent once per press, or nil when it holds no pairs.
+--- @return integer|nil again Pairs that repeat while the button is held.
+local function prontoPairs(words)
+  local once, again = tonumber(words[3], 16), tonumber(words[4], 16)
+  local raw = words[1] == "0000" or words[1] == "0100"
+  if not raw or once + again == 0 or #words ~= 4 + 2 * (once + again) then
+    return nil, nil
+  end
+  return once, again
+end
+
+--- Joins the copies of a code that one press sends into a single code. A device that
+--- needs several copies needs them back to back, as a remote sends them: separate
+--- commands leave gaps it takes for the end of the press. As many copies are joined
+--- as the controller accepts, and the part sent once per press stays single.
+--- @param code string A code from normalizePronto.
+--- @param times integer How many copies a press sends.
+--- @return string|nil joined The joined code, or nil for a code that holds no pairs.
+function Protocol.repeatPronto(code, times)
+  local words = {}
+  for word in code:gmatch("%S+") do
+    words[#words + 1] = word
+  end
+  local once, again = prontoPairs(words)
+  if not once then
+    return nil
+  end
+  local lead = again > 0 and once or 0
+  local frame = once + again - lead
+  local copies = math.max(1, math.min(times, math.floor((MAX_IR_PAIRS - lead) / frame)))
+  local first, last = 5 + 2 * lead, #words
+  for _ = 2, copies do
+    for index = first, last do
+      words[#words + 1] = words[index]
+    end
+  end
+  words[again > 0 and 4 or 3] = string.format("%04X", frame * copies)
+  return table.concat(words, " ")
+end
 
 --- Validates a Pronto hex code and normalizes it to single-space separated words.
 --- @param pattern string|nil The code, e.g. "0000 006D 0000 0022 ...".

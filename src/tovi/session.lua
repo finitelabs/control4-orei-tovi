@@ -185,6 +185,10 @@ local GUEST_WAIT_MS = ONE_SECOND
 --- guest mode ends early for other work that is waiting.
 local GUEST_ANSWER_QUIET_MS = 200
 
+--- How long a device gets to object to the line that EXITGUEST left unfinished,
+--- before the bytes meant for it go out.
+local GUEST_LINE_END_MS = 250
+
 --- How much of what arrived in a stay is kept, to find a verdict or a reply split across reads.
 local GUEST_RECENT_KEEP = 512
 
@@ -224,8 +228,9 @@ local Priority = {
 --- @class SessionGuest
 --- @field kind EndpointKind The endpoint kind.
 --- @field id integer The endpoint id.
---- @field phase string "enter" (the entry is in flight), "open" (in guest mode), or "leave" (EXITGUEST written).
---- @field request SessionRequest The exchange that entered it.
+--- @field phase string "enter" (the entry is in flight), "line" (ending a line the last stay left), "open" (in guest
+--- mode), or "leave" (EXITGUEST written).
+--- @field request SessionRequest The exchange that entered it. It stays in flight until its bytes are written.
 --- @field deliver fun(bytes: string) Takes what the port receives.
 --- @field waitMs integer How long to listen after the last write.
 --- @field written string The end of what was written in this stay, for EXITGUEST split across writes.
@@ -586,11 +591,12 @@ end
 
 --- Sends bytes out of an endpoint's RS-232 port in guest mode, and hands what the
 --- port receives meanwhile to `deliver`. It is queued like a command. Once the
---- controller has entered guest mode the bytes go out, and so do bytes for the
---- same port that are queued then, or sent while nothing else waits. The stay
---- ends `waitMs` after the last write, or sooner once the device has answered and
---- gone quiet while other work waits. Then EXITGUEST, alone, ends guest mode, and
---- a bare CR and its prompt bring the command line back.
+--- controller has entered guest mode the bytes go out, behind a line end of their
+--- own if they end a line (_guestEndLine), and so do bytes for the same port that
+--- are queued then, or sent while nothing else waits. The stay ends `waitMs` after
+--- the last write, or sooner once the device has answered and gone quiet while
+--- other work waits. Then EXITGUEST, alone, ends guest mode, and a bare CR and its
+--- prompt bring the command line back.
 --- @param kind EndpointKind The endpoint kind.
 --- @param id integer The endpoint id.
 --- @param bytes string What goes out of the port.
@@ -820,7 +826,7 @@ function Session:_notReply(lines, owed)
     if owed.answered then
       log:warn(
         "The controller's reply to '%s' arrived after other output had been taken for it, so what this driver "
-          .. "reported for that command was not its result. Another Telnet, SSH, or RS-232 client is using the "
+          .. "reported for that command was not its result. OREI's web page or another client is using the "
           .. "controller: its command line is shared",
         owed.line
       )
@@ -832,7 +838,8 @@ function Session:_notReply(lines, owed)
     self._notedForeign = true
     log:info(
       "The controller printed output that is not the reply to this driver's command ('%s'); it is ignored. "
-        .. "Another Telnet, SSH, or RS-232 client is using the controller: its command line is shared",
+        .. "OREI's web page or another Telnet, SSH, or RS-232 client is using the controller: its command line is "
+        .. "shared",
       text:sub(1, 80)
     )
   end
@@ -847,8 +854,8 @@ function Session:_unsolicited(lines)
   if not self._warnedUnsolicited and text ~= "" then
     self._warnedUnsolicited = true
     log:warn(
-      "The controller sent output this driver did not ask for ('%s'). If another Telnet, SSH, or RS-232 "
-        .. "client is using the controller, close it: its command line is shared",
+      "The controller sent output this driver did not ask for ('%s'). A change made in OREI's web page does that. "
+        .. "If another Telnet, SSH, or RS-232 client is using the controller, close it: its command line is shared",
       text:sub(1, 80)
     )
   end
@@ -966,7 +973,7 @@ function Session:_settle(request, lines, err)
     if waited >= SLOW_MS or took >= SLOW_MS then
       log:debug(
         "Slow controller command '%s': %.1f s in the queue, %.1f s in flight",
-        request.command,
+        request.command:sub(1, 80),
         waited / ONE_SECOND,
         took / ONE_SECOND
       )
@@ -1058,7 +1065,7 @@ function Session:_onTimeout(request)
   -- Until a reply has opened with the echo of its own command, a command that
   -- draws no such reply shows that it was.
   self._echoes = self._echoProved
-  log:warn("Controller did not answer '%s' (%d in a row)", request.command, self._timeouts)
+  log:warn("Controller did not answer '%s' (%d in a row)", request.command:sub(1, 80), self._timeouts)
   local generation = self._generation
   self:_settle(request, nil, "Timed out waiting for the controller")
   if generation ~= self._generation then
@@ -1155,7 +1162,7 @@ function Session:_guestAwaitQuiet()
 end
 
 --- The line went quiet behind the entry with no prompt: the command line is in
---- guest mode. Writes the bytes that asked for it, and those queued for the port.
+--- guest mode.
 --- @private
 function Session:_guestEntered()
   local guest = self._guest
@@ -1183,7 +1190,6 @@ function Session:_guestEntered()
     rest = self._buffer
   end
   CancelTimer(self:_timerId("Timeout"))
-  self._inFlight = nil
   self._timeouts = 0
   self._state = "guest"
   self._buffer = ""
@@ -1193,10 +1199,45 @@ function Session:_guestEntered()
     self:_guestReceive(rest)
   end
   if self._guest ~= guest then
-    -- Another client ended it before anything was written.
-    self:_settle(request, nil, Session.refusal(GUEST_NOT_ENTERED))
     return
   end
+  local lineEnd = request.exchange.bytes:match("\r\n$") or request.exchange.bytes:match("[\r\n]$")
+  if lineEnd then
+    self:_guestEndLine(lineEnd)
+  else
+    self:_guestBegin()
+  end
+end
+
+--- The EXITGUEST that ended the last stay came out of the port too, and a device that
+--- reads lines still holds it in front of what it reads next. Ends that line, and
+--- passes over what the device says to it.
+--- @private
+--- @param lineEnd string How the device's lines end.
+function Session:_guestEndLine(lineEnd)
+  local guest = self._guest
+  guest.phase = "line"
+  log:ultra("Session(%s) guest -> %s", self._name, Protocol.toHexBytes(lineEnd))
+  local ok, err = pcall(self._write, lineEnd)
+  if not ok then
+    log:error("Failed to write to the controller: %s", err)
+    self:_lost("Write failed")
+    return
+  end
+  local generation = self._generation
+  SetTimer(self:_timerId("Guest"), GUEST_LINE_END_MS, function()
+    if generation == self._generation and self._guest == guest and guest.phase == "line" then
+      guest.phase = "open"
+      self:_guestBegin()
+    end
+  end)
+end
+
+--- Writes the bytes that asked for guest mode, and those queued for the port.
+--- @private
+function Session:_guestBegin()
+  local request = self._guest.request
+  self._inFlight = nil
   local err = self:_guestWrite(request.exchange)
   self:_settle(request, not err and {} or nil, err)
   self:_guestTakeQueued()
@@ -1256,7 +1297,7 @@ end
 --- @param text string What arrived.
 function Session:_guestFeed(text)
   local guest = self._guest
-  if guest.phase == "open" then
+  if guest.phase ~= "leave" then
     self:_guestReceive(text)
     return
   end
@@ -1334,10 +1375,15 @@ end
 --- @private
 --- @param bytes string What the port sent.
 function Session:_guestDeliver(bytes)
-  local deliver = self._guest and self._guest.deliver
-  if not deliver then
+  local guest = self._guest
+  if not guest then
     return
   end
+  if guest.phase == "line" then
+    log:debug("Passed over what %s %s said to a line end", guest.kind, Protocol.formatId(guest.id))
+    return
+  end
+  local deliver = guest.deliver
   local ok, err = pcall(deliver, bytes)
   if not ok then
     log:error("Session(%s) serial receive handler failed: %s", self._name, err)
@@ -1388,9 +1434,15 @@ end
 --- Guest mode is over: a bare CR, its prompt and the quiet after it bring the command line back.
 --- @private
 function Session:_guestEnded()
+  -- Another client can end it before anything was written.
+  local unwritten = self._inFlight
+  self._inFlight = nil
   self:_guestReset()
   self._syncAttempts = 0
   self:_startSync()
+  if unwritten then
+    self:_settle(unwritten, nil, Session.refusal(GUEST_NOT_ENTERED))
+  end
 end
 
 --- Forgets the stay in guest mode, and its timers.

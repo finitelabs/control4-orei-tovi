@@ -7,11 +7,27 @@ What a real controller was seen to send is reproduced byte for byte: the Telnet
 options and the greeting on connect, the echo of whatever is typed at the prompt,
 CR-terminated commands, [SUCCESS]/[ERROR] replies with an empty line after them,
 the status blocks with their column padding and their stray bare line feeds, a
-prompt with no trailing newline, and guest mode. Where no real controller has
-been seen, the vendor's API reference is followed: the RESET confirmation
-questions and the replies to most SET commands. Routing, health and the settings
-the status blocks print are stateful, so what the driver sets shows up in the
-next status query, and endpoints can be taken offline.
+prompt with no trailing newline, and guest mode. Where a controller on 1.10.03
+has not been seen, one on 1.10.01 has, and it is followed: the wording of most
+SET replies and their refusals, GPIO, video walls, endpoint reboots and the
+parsing of a line. Where neither has been seen, the vendor's API reference is
+followed: the RESET confirmation questions and the replies to a few SET
+commands. Routing, health and the settings the status blocks print are stateful,
+so what the driver sets shows up in the next status query, and endpoints can be
+taken offline.
+
+As on 1.10.01: a tab separates words like a space and is left out of the echo;
+a line holds 1999 bytes, and what is typed past them is dropped unechoed; an
+endpoint told to REBOOT goes offline 12 s later and is back 44 s after the
+command; a decoder refuses a switch while it is offline, an offline endpoint
+refuses new serial settings, and a decoder video-wall mode unless it is assigned
+to a wall; an endpoint refuses guest mode for a second after GUEST ON or OFF,
+while it restarts its guest listener; a new output resolution shows in the status
+blocks a second after the reply; the source of an encoder that is sent EDID COPY
+drops its signal 5 s later, for 6 s, to read the new EDID; an IR SEND line longer
+than 1984 characters is refused half a second late; and words after a complete
+SWITCH, OUTPUT, MODE, LED ON or AUDIO INPUT are ignored. No other SET command was
+sent with extra words, and those are refused here.
 
 It has ONE command line however many Telnet clients connect. Every client sees
 all of its output, the echo of what another client types included. Input is kept
@@ -28,6 +44,13 @@ reference instead says guest mode belongs to the session that asked for it, and
 it sees what the port sends, the other clients keep the command line, and guest
 mode also ends when that client disconnects.
 
+A controller whose network was down lists every endpoint offline for a while once
+it is back, though none of them went anywhere. `network off` on the console drops
+every client and turns new ones away, and `network on` lets them in again, with
+the endpoints offline for --network-return seconds (10 unless it says otherwise).
+On 1.10.01 they were still offline 5 s after the controller answered again, and
+online at 15 s.
+
 At a normal prompt EXITGUEST is not harmless: the controller prints an empty
 line and a prompt and closes that client's connection. --exit-succeeds answers
 [SUCCESS]Exit guest. and keeps the connection, as the API reference has it.
@@ -43,6 +66,10 @@ them in one write with the reply, as it arrives from a real controller;
 param. and writes usb in small letters; --no-cr-prompt prints no prompt for an
 empty line; --no-blank-line prints the prompt straight after a one-line reply;
 and --no-sendguest rejects SENDGUEST the way firmware older than 1.10.03 does.
+--firmware 1.10.01 prints that version where 1.10.03 is printed, rejects
+SENDGUEST, words the refusal of GUEST before GUEST ON as 1.10.01 does, and takes
+3 s over an IR code of more than 16 burst pairs unless --long-ir-delay says
+otherwise.
 
 A port can have a device on it that answers what leaves the port 20 ms later:
 --device-echo puts one on every port that sends back what it receives, as a
@@ -64,10 +91,12 @@ Usage:
         [--exit-succeeds] [--prompt-after-exit] [--no-echo] [--echo-fragments]
         [--reference-wording] [--no-cr-prompt] [--no-blank-line] [--no-sendguest]
         [--guest-per-session] [--banner welcome|prompt|none] [--device-echo]
-        [--long-ir-delay SECONDS]
+        [--long-ir-delay SECONDS] [--network-return SECONDS]
+        [--firmware 1.10.03|1.10.01]
 
 While it runs, type on stdin:
     offline dec 2 | online dec 2 | signal enc 1 off | hdmi dec 1 off
+    network off | network on     (the controller's own network goes down, and comes back)
     route dec 1 enc 3            (a switch made "elsewhere", e.g. the web GUI: the decoder's
                                   whole route, which TOV GET STATUS prints in its From column;
                                   route dec 1 enc 3 video switches that signal alone)
@@ -78,6 +107,8 @@ While it runs, type on stdin:
     device dec 1 echo            (the device on that port answers what leaves it with the same
                                   bytes; device dec 1 reply OK\\r answers anything with those
                                   bytes, and device dec 1 off takes it away)
+    wall dec 2 1                 (assigns the decoder to video wall 1, so MODE VW and APPLY WALL 01
+                                  take; wall dec 2 off takes it out again)
     remove enc 4 | add enc 4 | status | quiet on|off (stop answering) | help
 """
 
@@ -113,13 +144,11 @@ REFERENCE_WORDS = {**SIGNALS, "USB": "usb"}
 IAC, DONT, DO, WILL = 255, 254, 253, 251
 # WILL SUPPRESS-GO-AHEAD, WILL ECHO, DONT ECHO, DO BINARY.
 TELNET_OPTIONS = bytes([IAC, WILL, 3, IAC, WILL, 1, IAC, DONT, 1, IAC, DO, 0])
-GREETING = (
-    f"\r\n{RULE}\r\n"
-    "Welcome To X4UH-CB Terminal Control System\r\n"
-    "FW Version: 1.10.03\r\n"
-    'Type "HELP" For More Information\r\n'
-    f"{RULE}\r\n"
-).encode("latin-1")
+FIRMWARES = ("1.10.03", "1.10.01")
+# What is typed past this many bytes on one line is dropped.
+LINE_LIMIT = 1999
+# An IR SEND line longer than this is refused.
+IR_LINE_LIMIT = 1984
 EXIT_TOKEN = b"EXITGUEST"
 EXIT_VERDICT = b"\r\n[SUCCESS]Exit guest.\r\n"
 HELP_FILE = (
@@ -145,25 +174,34 @@ ECHO_FRAGMENTS = (6, 1, 3)
 FRAGMENT_GAP = 0.02
 GAP = object()
 
-# The reference shows each of these replies for one value only, so the wording
-# for the others is a guess: the resolution names after Bypass come from its
-# parameter list, and "Show", "close", "ANA", "In" and level 1 from its keywords.
+# A controller on 1.10.01 named Bypass, 1080p@50Hz (01) and 1920x1200@60Hz (13);
+# the others follow their pattern. "Show" and "close" are the reference's.
 RESOLUTIONS = [
     "Bypass",
-    "1080p50",
-    "1080p60",
-    "720p50",
-    "720p60",
-    "2160p24",
-    "2160p30",
-    "2160p50",
-    "2160p60",
-    "1280x1024",
-    "1360x768",
-    "1440x900",
-    "1680x1050",
-    "1920x1200",
+    "1080p@50Hz",
+    "1080p@60Hz",
+    "720p@50Hz",
+    "720p@60Hz",
+    "2160p@24Hz",
+    "2160p@30Hz",
+    "2160p@50Hz",
+    "2160p@60Hz",
+    "1280x1024@60Hz",
+    "1360x768@60Hz",
+    "1440x900@60Hz",
+    "1680x1050@60Hz",
+    "1920x1200@60Hz",
 ]
+AUDIO_WORDS = {"ANA": "analog", "HDMI": "hdmi"}
+# The seconds after REBOOT an endpoint goes offline, and comes back.
+REBOOT_OFFLINE, REBOOT_ONLINE = 12, 44
+# The seconds after EDID COPY the encoder's source drops its signal, and has it
+# back. One still had it at 3 s, had dropped it at 6.5 s, and had it again at 16 s.
+EDID_SIGNAL_OFF, EDID_SIGNAL_ON = 5, 11
+# How long after GUEST ON or OFF an endpoint's guest listener is down.
+GUEST_LISTENER_DOWN = 1
+# How long 1.10.01 takes over an IR code of more than 16 burst pairs.
+LONG_IR_DELAY = 3
 GPIO_LEVELS = {"LOW": 0, "HIGH": 1}
 
 
@@ -186,6 +224,20 @@ def match(pattern, text):
 
 def log(message):
     print(f"{time.strftime('%H:%M:%S')} {message}", flush=True)
+
+
+def greeting(firmware):
+    return (
+        f"\r\n{RULE}\r\n"
+        "Welcome To X4UH-CB Terminal Control System\r\n"
+        f"FW Version: {firmware}\r\n"
+        'Type "HELP" For More Information\r\n'
+        f"{RULE}\r\n"
+    ).encode("latin-1")
+
+
+def later(delay, callback, *args):
+    asyncio.get_running_loop().call_later(delay, callback, *args)
 
 
 def block(title, rows, firmware="1.10.03"):
@@ -216,15 +268,23 @@ class Endpoint:
         self.signal = True
         self.hdmi = True
         self.mode = "MX"
+        # The video wall a decoder is assigned to, or None.
+        self.wall = None
         self.resolution = 0
         self.output = True
         self.mute = False
         self.audio = "HDMI"
+        # An encoder's EDID: DF and a default's number, or CP and the decoder it was copied from.
+        self.edid = "DF000"
+        # When that copy was made, for the signal its source then drops (time.monotonic()).
+        self.edid_copied_at = None
         self.guest_on = False
         self.guest_baud = 9
         self.guest_bits = "8n1"
         # True for a port set GUEST ON that guest mode still cannot be entered for.
         self.guest_port_down = False
+        # When its guest listener is back after new guest settings (time.monotonic()).
+        self.listener_back_at = 0
         # What is on its RS-232 port: None, "echo", or the bytes it answers with.
         self.device = None
         base = 10 if kind == "ENC" else 20
@@ -250,6 +310,13 @@ class Endpoint:
             self.fixed[field] = encoder
             self.routes[field] = encoder or self.route
 
+    def has_signal(self):
+        """Whether an encoder has a signal, which its source drops to read a copied EDID."""
+        if self.edid_copied_at is None:
+            return self.signal
+        since = time.monotonic() - self.edid_copied_at
+        return self.signal and not EDID_SIGNAL_OFF <= since < EDID_SIGNAL_ON
+
     def guest_column(self):
         return f"{on_off(self.guest_on):<4}/{self.guest_baud} /{self.guest_bits}"
 
@@ -270,8 +337,12 @@ class Controller:
         guest_per_session=False,
         banner="welcome",
         device_echo=False,
-        long_ir_delay=0,
+        long_ir_delay=None,
+        network_return=10,
+        firmware="1.10.03",
     ):
+        self.firmware = firmware
+        self.old_firmware = firmware == "1.10.01"
         self.exit_succeeds = exit_succeeds
         self.prompt_after_exit = prompt_after_exit
         self.echo = echo
@@ -279,10 +350,17 @@ class Controller:
         self.reference_wording = reference_wording
         self.cr_prompt = cr_prompt
         self.blank_line = blank_line
-        self.sendguest = sendguest
+        self.sendguest = sendguest and not self.old_firmware
         self.guest_per_session = guest_per_session
         self.banner = banner
+        if long_ir_delay is None:
+            long_ir_delay = LONG_IR_DELAY if self.old_firmware else 0
         self.long_ir_delay = long_ir_delay
+        # Whether the controller is on the network, and when it has found its
+        # endpoints again after coming back (time.monotonic()).
+        self.network = True
+        self.network_return = network_return
+        self.endpoints_back_at = 0
         # While a long IR code is being answered the command line takes in
         # nothing: what arrives, and new clients' greetings, wait here.
         self.busy = False
@@ -300,10 +378,10 @@ class Controller:
         if device_echo:
             for endpoint in [*self.encoders.values(), *self.decoders.values()]:
                 endpoint.device = "echo"
-        # Only an input that reads 1 has been seen; what the Set column holds
-        # for an output is a guess.
+        # Only inputs that read 1 have been seen. An input's Set column prints
+        # "-", and an output's the level it was last set to.
         self.gpio = {
-            port: {"direction": "In", "level": "-", "input": 1} for port in range(1, 5)
+            port: {"direction": "In", "level": 1, "input": 1} for port in range(1, 5)
         }
         self.quiet = False
         self.sessions = set()
@@ -327,6 +405,7 @@ class Controller:
         """Echoes what a client typed, to every client, before the line is finished."""
         if not self.echo:
             return
+        typed = typed.replace(b"\t", b"")
         for size in ECHO_FRAGMENTS if self.echo_fragments else ():
             if len(typed) <= size:
                 break
@@ -385,6 +464,7 @@ class Controller:
             typed, cr, data = data.partition(b"\r")
             # CR LF ends one line, not two: a LF at the prompt counts for nothing.
             typed = typed.replace(b"\n", b"")
+            typed = typed[: max(LINE_LIMIT - len(session.line), 0)]
             session.line += typed
             if not self.quiet:
                 self.echo_typed(typed)
@@ -446,6 +526,9 @@ class Controller:
             self.to_device(kind, eid, head)
         session.exit_tail = b""
         owner.guest = None
+        token = data[max(at - len(held), 0) : at + len(EXIT_TOKEN) - len(held)]
+        log(f"GUEST {kind} {eid:03d} <- {token!r}")
+        self.to_device(kind, eid, token)
         log(f"GUEST MODE left for {kind} {eid:03d}")
         if self.prompt_after_exit:
             self.emit(self.frame("[SUCCESS]Exit guest."))
@@ -455,6 +538,39 @@ class Controller:
 
     def table(self, kind):
         return self.encoders if kind == "ENC" else self.decoders
+
+    def block(self, title, rows):
+        return block(title, rows, self.firmware)
+
+    def reboot(self, endpoints):
+        """Takes rebooting endpoints offline, and back, as long after REBOOT as a controller did."""
+        for endpoint in endpoints:
+            later(REBOOT_OFFLINE, self.set_online, endpoint, False)
+            later(REBOOT_ONLINE, self.set_online, endpoint, True)
+
+    def set_online(self, endpoint, online):
+        if self.table(endpoint.kind).get(endpoint.id) is endpoint:
+            endpoint.online = online
+            log(
+                f"{endpoint.kind} {endpoint.id:03d} {'online' if online else 'offline'}"
+            )
+
+    def set_network(self, up):
+        """Takes the controller off the network, or puts it back with its endpoints yet to be found."""
+        self.network = up
+        if up:
+            self.endpoints_back_at = time.monotonic() + self.network_return
+        else:
+            for session in list(self.sessions):
+                session.transport.abort()
+
+    def reaches(self, endpoint):
+        return endpoint.online and time.monotonic() >= self.endpoints_back_at
+
+    def gpio_row(self, port):
+        gpio = self.gpio[port]
+        level = gpio["level"] if gpio["direction"] == "Out" else "-"
+        return f"{port:02d}     {gpio['direction']:<7}{level!s:<6}{gpio['input']}"
 
     def status_block(self):
         rows = [
@@ -466,8 +582,8 @@ class Controller:
         for eid in sorted(self.encoders):
             e = self.encoders[eid]
             rows.append(
-                f"{eid:03d}     {e.type:<16}DF000   {pad_ip(e.ip):<17}"
-                f"{on_off(e.online)} /{on_off(e.signal):<3}"
+                f"{eid:03d}     {e.type:<16}{e.edid:<8}{pad_ip(e.ip):<17}"
+                f"{on_off(self.reaches(e)):<3}/{on_off(e.online and e.has_signal()):<3}"
             )
         rows += [
             "",
@@ -475,7 +591,7 @@ class Controller:
         ]
         for did in sorted(self.decoders):
             d = self.decoders[did]
-            pair = f"{on_off(d.online)} /{on_off(d.hdmi)}"
+            pair = f"{on_off(self.reaches(d)):<3}/{on_off(d.online and d.hdmi)}"
             rows.append(
                 f"{did:03d}     {d.type:<16}{d.route:03d}     {pad_ip(d.ip):<17}{pair:<10}"
                 f"{d.resolution:02d}   {d.mode}"
@@ -493,14 +609,14 @@ class Controller:
             "Domain Name",
             "controller.local",
         ]
-        return block("X4UH-CB Status Info", rows, "1.10.03(L)")
+        return block("X4UH-CB Status Info", rows, f"{self.firmware}(L)")
 
     def detail_rows(self, kind, eid):
         e = self.table(kind)[eid]
         if kind == "ENC":
             rows = [
                 "ID    Type            Net    Sig   Ver      EDID   Aud   MCast   Name",
-                f"{eid:03d}   {e.type:<16}{on_off(e.online):<7}{on_off(e.signal):<6}1.10.02  DF000  "
+                f"{eid:03d}   {e.type:<16}{on_off(self.reaches(e)):<7}{on_off(e.online and e.has_signal()):<6}1.10.02  {e.edid:<7}"
                 f"{e.audio:<6}On      {e.name}",
                 "    >>Fix    Arc ",
                 "             000 ",
@@ -513,7 +629,7 @@ class Controller:
             f, r = e.fixed, e.routes
             rows = [
                 "ID    Type            Net    HPD   Ver      Mode   Res   Rotate  Name",
-                f"{eid:03d}   {e.type:<16}{on_off(e.online):<7}{on_off(e.hdmi):<6}1.10.02  {e.mode:<7}"
+                f"{eid:03d}   {e.type:<16}{on_off(self.reaches(e)):<7}{on_off(e.online and e.hdmi):<6}1.10.02  {e.mode:<7}"
                 f"{e.resolution:02d}    0       {e.name}",
                 "    >>Fix    Vid /Aud /IR  /Ser /USB /CEC   MCast Video Mute",
                 f"             {f['video']:03d} /{f['audio']:03d} /{f['ir']:03d} /{f['serial']:03d} "
@@ -539,7 +655,9 @@ class Controller:
         rows = []
         for eid in ids:
             rows += ([""] if rows else []) + self.detail_rows(kind, eid)
-        return block(f"X4UH-CB {'Encoder' if kind == 'ENC' else 'Decoder'} Info", rows)
+        return self.block(
+            f"X4UH-CB {'Encoder' if kind == 'ENC' else 'Decoder'} Info", rows
+        )
 
     def search_block(self):
         sections = []
@@ -560,7 +678,8 @@ class Controller:
         """Returns the reply text before the prompt, or None for no reply at all."""
         # Stripped and put in capitals as bytes: as text, some bytes above 0x7F
         # are whitespace, and the capitals of others no longer fit in a byte.
-        line = line.strip()
+        typed_length = len(line)
+        line = line.replace(b"\t", b" ").strip()
         cmd = line.upper().decode("latin-1")
         if cmd == "":
             return "" if self.cr_prompt else None
@@ -596,10 +715,9 @@ class Controller:
             return unknown("HELP")
         if cmd.startswith("TOV GET STATUS"):
             return self.status_block()
-        # The reference says trailing text is ignored for TOV GET STATUS; that it
-        # is ignored here as well is a guess.
-        m = match(r"^TOV GET (\S+)\s*(.*)$", cmd)
-        thing, query = m.groups() if m else (None, "")
+        # Trailing words are ignored after a complete TOV GET.
+        get = match(r"^TOV GET (\S+)\s*(.*)$", cmd)
+        thing, query = get.groups() if get else (None, "")
         if thing in ("ENC", "DEC"):
             endpoints = self.table(thing)
             m = match(r"(\d+) STATUS", query)
@@ -610,24 +728,33 @@ class Controller:
             if not ids:
                 return f"[ERROR]{'Encoder' if thing == 'ENC' else 'Decoder'} {eid:03d} does not exist."
             return self.detail_block(thing, ids)
-        m = match(r"(\d+) (STATUS|LEVEL)$", query)
+        m = match(r"(\d+) (STATUS|LEVEL)( |$)", query)
         if thing == "GPIO" and m:
             port = int(m.group(1))
-            if port not in self.gpio:
+            if port and port not in self.gpio:
                 return "[ERROR]Param range error."
-            gpio = self.gpio[port]
-            if m.group(2) == "LEVEL":
-                return f"[SUCCESS]Get GPIO {port:02d} real input level {gpio['input']}."
-            row = f"{port:02d}     {gpio['direction']:<7}{gpio['level']:<6}{gpio['input']}"
-            return block("X4UH-CB GPIO Info", ["GPIO   DIR    Set   Get", row])
+            # GPIO 0 is all of them.
+            ports = sorted(self.gpio) if port == 0 else [port]
+            if m.group(2) == "STATUS":
+                rows = [self.gpio_row(p) for p in ports]
+                return self.block(
+                    "X4UH-CB GPIO Info", ["GPIO   DIR    Set   Get", *rows]
+                )
+            if port == 0:
+                levels = " ".join(str(self.gpio[p]["input"]) for p in ports)
+                return f"[SUCCESS]Get all GPIO real input level: {levels}."
+            return f"[SUCCESS]Get GPIO {port:02d} real input level {self.gpio[port]['input']}."
         if thing == "SEARCH" and query.startswith("STATUS"):
             return self.search_block()
         m = match(r"(\d+) STATUS", query)
         if thing == "WALL" and m:
-            if not 1 <= int(m.group(1)) <= 9:
+            if int(m.group(1)) > 9:
                 return "[ERROR]Video wall index range: 1~9."
-            return block("X4UH-CB Video Wall Info", ["No Video Wall"])
-        if thing and thing not in GET_OBJECTS:
+            return self.block("X4UH-CB Video Wall Info", ["No Video Wall"])
+        # TOV GET alone, or with a word it does not know in place of the object.
+        if (thing and thing not in GET_OBJECTS) or (
+            not get and (cmd == "TOV GET" or cmd.startswith("TOV GET "))
+        ):
             if self.reference_wording:
                 return unknown("GET")
             return '[ERROR]Unknown parameter. Type "HELP" for more reference.'
@@ -635,47 +762,65 @@ class Controller:
         if m:
             typed = line.decode("latin-1")
             return self.set_endpoint(
-                m.group(1), int(m.group(2)), m.group(3), typed, session
+                m.group(1), int(m.group(2)), m.group(3), typed, session, typed_length
             )
         # The PRESET and NETWORK commands are not implemented, so a valid one
         # gets its family's error as well.
         m = match(r"^TOV SET (ENC|DEC|NETWORK)( |$)", cmd)
         if m:
             return unknown(m.group(1))
-        m = match(r"^TOV SET GPIO (\d+) (LEVEL|DIR) (\w+)$", cmd)
+        m = match(r"^TOV SET GPIO (\d+) (LEVEL|DIR) (\S+)$", cmd)
         if m:
             port, keyword, value = int(m.group(1)), m.group(2), m.group(3)
             if port > 4:
                 return "[ERROR]Param range error."
-            gpio = self.gpio.get(port, {})
             if keyword == "LEVEL" and value in GPIO_LEVELS:
-                gpio["level"] = GPIO_LEVELS[value]
-                return (
-                    f"[SUCCESS]Set GPIO {port:02d} output level {GPIO_LEVELS[value]}."
-                )
+                level = GPIO_LEVELS[value]
+                # Setting a level makes an input an output. What GPIO 0 does
+                # with a level has not been seen, so it sets none.
+                if port:
+                    self.gpio[port].update(level=level, direction="Out")
+                return f"[SUCCESS]Set GPIO {port:02d} output level {level}."
             if keyword == "DIR" and value in ("IN", "OUT"):
-                gpio["direction"] = value.capitalize()
-                return f"[SUCCESS]Set GPIO {port:02d} as {value.capitalize()} port."
+                word = "input" if value == "IN" else "output"
+                for p in sorted(self.gpio) if port == 0 else [port]:
+                    self.gpio[p]["direction"] = value.capitalize()
+                if port == 0:
+                    return f"[SUCCESS]Set all GPIO as {word} port."
+                return f"[SUCCESS]Set GPIO {port:02d} as {word} port."
+        if cmd.startswith("TOV SET GPIO "):
+            return unknown("SET GPIO")
         m = match(r"^TOV APPLY WALL (\d+) PRESET (\d+)$", cmd)
         if m:
-            if not 1 <= int(m.group(1)) <= 9:
+            wall = int(m.group(1))
+            if not 1 <= wall <= 9:
                 return "[ERROR]Video wall index range: 1~9."
+            if not any(d.wall == wall for d in self.decoders.values()):
+                return f"[ERROR]Video wall {wall} does not exist."
             return "[SUCCESS]Apply preset: NULL."
+        # TOV SET alone, or with a word it does not know.
+        if cmd == "TOV SET" or cmd.startswith("TOV SET "):
+            return '[ERROR]Unknown parameter. Type "HELP" for more reference.'
         return "[ERROR]Command not found."
 
-    def set_endpoint(self, kind, eid, args, raw, session=None):
+    def set_endpoint(self, kind, eid, args, raw, session=None, length=0):
         endpoints = self.table(kind)
         noun = "encoder" if kind == "ENC" else "decoder"
         targets = sorted(endpoints) if eid == 0 else [eid]
         if eid != 0 and eid not in endpoints:
             return f"[ERROR]{noun.capitalize()} {eid:03d} does not exist."
-        m = match(r"^SWITCH (\d+) (\w+)$", args)
+        # What a reply calls the endpoints it was for.
+        target = f"all {noun}s" if eid == 0 else f"{noun} {eid:03d}"
+        offline = [t for t in targets if not self.reaches(endpoints[t])]
+        m = match(r"^SWITCH (\d+) (\w+)( |$)", args)
         if kind == "DEC" and m:
             encoder, signal = int(m.group(1)), m.group(2)
             if signal != "ALL" and signal not in SIGNALS:
                 return unknown("DEC")
             if encoder and encoder not in self.encoders:
                 return f"[ERROR]Encoder {encoder:03d} does not exist."
+            if offline:
+                return f"[ERROR]Decoder {offline[0]:03d} is offline."
             # A real X4UH-CB refuses a source for RS232 alone, and takes 000 for
             # it. ALL switches such a decoder, its RS-232 too.
             guests = [t for t in targets if endpoints[t].guest_on]
@@ -695,45 +840,71 @@ class Controller:
             if not encoder:
                 return f"[SUCCESS]Set decoder {eid:03d} unlocking {SIGNAL_WORDS[signal]} signals."
             return f"[SUCCESS]Set decoder {eid:03d} {SIGNAL_WORDS[signal]} from encoder {encoder:03d}."
-        m = match(r"^OUTPUT (ON|OFF)$", args)
+        # An offline decoder still takes OUTPUT ON.
+        m = match(r"^OUTPUT (ON|OFF)( |$)", args)
         if kind == "DEC" and m:
             for t in targets:
                 endpoints[t].output = m.group(1) == "ON"
             return f"[SUCCESS]Set decoder {eid:03d} output {m.group(1).lower()}."
-        m = match(r"^OUTPUT MUTE (ON|OFF)$", args)
+        m = match(r"^OUTPUT MUTE (ON|OFF)( |$)", args)
         if kind == "DEC" and m:
             for t in targets:
                 endpoints[t].mute = m.group(1) == "ON"
             return f"[SUCCESS]Set decoder {eid:03d} output mute {m.group(1).lower()}."
-        m = match(r"^OUTPUT OSD (ON|OFF)$", args)
+        m = match(r"^OUTPUT OSD (ON|OFF)( |$)", args)
         if kind == "DEC" and m:
             verb = "Show" if m.group(1) == "ON" else "Hide"
             return f"[SUCCESS]{verb} OSD on decoder {eid:03d}."
-        m = match(r"^MODE (MX|VW)$", args)
+        m = match(r"^MODE (MX|VW)( |$)", args)
         if kind == "DEC" and m:
+            unassigned = [t for t in targets if endpoints[t].wall is None]
+            if m.group(1) == "VW" and unassigned:
+                return f"[ERROR]Decoder {unassigned[0]:03d} not assign to video wall."
             for t in targets:
                 endpoints[t].mode = m.group(1)
             return f"[SUCCESS]Set decoder {eid:03d} to {'video wall' if m.group(1) == 'VW' else 'matrix'} mode."
-        m = match(r"^OUTPUT RESOLUTION (\d+)$", args)
-        if kind == "DEC" and m and int(m.group(1)) < len(RESOLUTIONS):
+        m = match(r"^OUTPUT RESOLUTION (\d+)( |$)", args)
+        if kind == "DEC" and m:
             code = int(m.group(1))
+            if code >= len(RESOLUTIONS):
+                return '[ERROR]DEC param out of range. Type "HELP" for more reference.'
+            # The status blocks show the new resolution a second after the reply.
             for t in targets:
-                endpoints[t].resolution = code
+                later(1, setattr, endpoints[t], "resolution", code)
             return f"[SUCCESS]Set decoder {eid:03d} resolution to {RESOLUTIONS[code]}."
-        m = match(r"^AUDIO INPUT (HDMI|ANA)$", args)
+        m = match(r"^AUDIO INPUT (HDMI|ANA)( |$)", args)
         if kind == "ENC" and m:
             for t in targets:
                 endpoints[t].audio = m.group(1)
-            return f"[SUCCESS]Set encoder {eid:03d} audio select {m.group(1)}."
+            return f"[SUCCESS]Set encoder {eid:03d} audio select {AUDIO_WORDS[m.group(1)]}."
         m = match(r"^EDID COPY (\d+)$", args)
         if kind == "ENC" and m:
-            return f"[SUCCESS]Copy decoder {int(m.group(1)):03d} edid to encoder {eid:03d}."
-        offline = [t for t in targets if not endpoints[t].online]
-        m = match(r"^IR SEND (.+)$", args)
+            source = int(m.group(1))
+            decoder = self.decoders.get(source)
+            # The EDID comes from the display on the decoder.
+            if not (decoder and decoder.hdmi):
+                return f"[ERROR]Decoder {source:03d} not connect."
+            for t in targets:
+                endpoints[t].edid = f"CP{source:03d}"
+                endpoints[t].edid_copied_at = time.monotonic()
+            return f"[SUCCESS]Copy decoder {source:03d} edid to encoder {eid:03d}."
+        m = match(r"^EDID DEFAULT (\d+)$", args)
+        # The other defaults were never set, so what names them is not known.
+        if kind == "ENC" and m and int(m.group(1)) == 0:
+            for t in targets:
+                endpoints[t].edid = "DF000"
+            return (
+                f"[SUCCESS]Set encoder {eid:03d} edid with default edid:"
+                " 1080P,Stereo Audio 2.0 SDR."
+            )
+        m = match(r"^IR SEND( (.*))?$", args)
         if m:
+            if length > IR_LINE_LIMIT:
+                self.hold = 0.5
+                return "[ERROR]IR data format is illegal."
             if offline:
                 return f"[ERROR]{noun.capitalize()} {offline[0]:03d} is offline."
-            words = m.group(1).split()
+            words = (m.group(2) or "").split()
             log(
                 f"IR -> {kind} {eid:03d}: {len(words)} words: {' '.join(words[:6])} ..."
             )
@@ -741,7 +912,7 @@ class Controller:
             # words behind the 4-word header) 3 s late, and ran nothing else meanwhile.
             if len(words) > 36:
                 self.hold = self.long_ir_delay
-            return f"[SUCCESS]Send IR data to {noun} {eid:03d} done."
+            return f"[SUCCESS]Send IR data to {target} done."
         m = match(r"^SENDGUEST (HEX|ASCII) (.+)$", args)
         if m and self.sendguest:
             # The message as it was typed, not in capitals.
@@ -762,26 +933,38 @@ class Controller:
         if m:
             log(f"CEC -> {kind} {eid:03d}: {m.group(1)}")
             return f"[SUCCESS]Send CEC data to {noun} {eid:03d} done."
-        m = match(r"^GUEST (ON|OFF) BR (\d) BIT (\w+)$", args)
+        m = match(r"^GUEST (ON|OFF) BR (\d+) BIT (\w+)$", args)
         if m:
             baud, bits = int(m.group(2)), m.group(3).lower()
+            if baud >= len(BAUD_RATES):
+                return "[ERROR]Baudrate value error."
+            if bits[0] not in "5678":
+                return "[ERROR]Data bits: 5~8."
+            if offline:
+                return f"[ERROR]{noun.capitalize()} {offline[0]:03d} is offline."
             for t in targets:
                 endpoints[t].guest_on = m.group(1) == "ON"
                 endpoints[t].guest_baud = baud
                 endpoints[t].guest_bits = bits
+                endpoints[t].listener_back_at = time.monotonic() + GUEST_LISTENER_DOWN
             log(
                 f"GUEST CONFIG {kind} {eid:03d}: {m.group(1)} {BAUD_RATES[baud]} {bits}"
             )
             return "[SUCCESS]Set serial guest mode config done."
         if args == "GUEST":
+            # Seen for an encoder on 1.10.03 and for a decoder on 1.10.01, which
+            # has the words of the command it names in another order.
+            words = "ON GUEST" if self.old_firmware else "GUEST ON"
             for t in targets:
                 if not endpoints[t].guest_on:
-                    # Seen for an encoder; a decoder's is the same sentence about a decoder.
                     return (
                         f"[ERROR]Enable {noun} {t:03d} serial guest mode first by "
-                        f'"SET {kind} [{kind.lower()}] GUEST ON BR [br] BIT [bit]".'
+                        f'"SET {kind} [{kind.lower()}] {words} BR [br] BIT [bit]".'
                     )
-                if endpoints[t].guest_port_down:
+                if (
+                    endpoints[t].guest_port_down
+                    or time.monotonic() < endpoints[t].listener_back_at
+                ):
                     # Seen for a decoder; an encoder's is the same sentence about an encoder.
                     return f"[ERROR]Connect to {noun} {t:03d} guest port 6752 failed."
             if offline:
@@ -791,13 +974,19 @@ class Controller:
             log(f"GUEST MODE entered for {kind} {eid:03d}")
             return None
         if args == "REBOOT":
+            self.reboot([endpoints[t] for t in targets])
             return f"[SUCCESS]Set {noun} {eid:03d} reboot and apply all the new config."
-        if args == "LED ON 90":
-            return f"[SUCCESS]Set {'input' if kind == 'ENC' else 'output'} {eid:03d} LED 90 seconds auto off."
-        m = match(r"^RELAY ([12]) (OPEN|CLOSE)$", args)
+        m = match(r"^LED ON (\d+)( |$)", args)
+        if m:
+            return f"[SUCCESS]Flash power LED on {target} and keep {int(m.group(1))} seconds."
+        m = match(r"^RELAY (\d+) (OPEN|CLOSE)$", args)
+        if m and int(m.group(1)) not in (1, 2):
+            return "[ERROR]IO number error."
         if m:
             return f"[SUCCESS]Set {noun} {eid:03d} Relay {m.group(1)} {m.group(2).lower()}."
-        m = match(r"^IO ([12]) OUT ([01])$", args)
+        m = match(r"^IO (\d+) OUT ([01])$", args)
+        if m and int(m.group(1)) not in (1, 2):
+            return "[ERROR]IO number error."
         if m:
             return f"[SUCCESS]Set {noun} {eid:03d} IO {m.group(1)} output level {m.group(2)}."
         return unknown(kind)
@@ -823,6 +1012,9 @@ class Session(asyncio.Protocol):
 
     def connection_made(self, transport):
         self.transport = transport
+        if not self.controller.network:
+            transport.abort()
+            return
         self.controller.sessions.add(self)
         log(f"connect {transport.get_extra_info('peername')}")
         if self.controller.busy:
@@ -834,7 +1026,7 @@ class Session(asyncio.Protocol):
         if self.controller.banner == "none":
             return
         if self.controller.banner == "welcome":
-            self.send(TELNET_OPTIONS + GREETING)
+            self.send(TELNET_OPTIONS + greeting(self.controller.firmware))
         self.send(PROMPT)
         self.flush()
 
@@ -928,6 +1120,8 @@ async def console(controller):
                 controller.table(words[1].upper())[int(words[2])].online = (
                     verb == "online"
                 )
+            elif verb == "network":
+                controller.set_network({"on": True, "off": False}[words[1].lower()])
             elif verb == "signal":
                 controller.encoders[int(words[2])].signal = words[3].lower() == "on"
             elif verb == "hdmi":
@@ -935,6 +1129,11 @@ async def console(controller):
             elif verb == "route":
                 signal = words[5].upper() if len(words) > 5 else "ALL"
                 controller.decoders[int(words[2])].switch(int(words[4]), signal)
+            elif verb == "wall":
+                wall = words[3].lower()
+                controller.decoders[int(words[2])].wall = (
+                    None if wall == "off" else int(wall)
+                )
             elif verb == "guestport":
                 endpoint = controller.table(words[1].upper())[int(words[2])]
                 endpoint.guest_port_down = words[3].lower() != "on"
@@ -1050,10 +1249,25 @@ def parse_args(argv=None):
     parser.add_argument(
         "--long-ir-delay",
         type=float,
-        default=0,
         metavar="SECONDS",
         help="answer an IR code of more than 16 burst pairs this late and take in"
-        " nothing meanwhile, from any client, as firmware 1.10.01 did for 3 s",
+        " nothing meanwhile, from any client (3 with --firmware 1.10.01, and 0 without)",
+    )
+    parser.add_argument(
+        "--network-return",
+        type=float,
+        default=10,
+        metavar="SECONDS",
+        help="how long `network on` lists every endpoint offline, as firmware 1.10.01"
+        " did for 5 to 15 s",
+    )
+    parser.add_argument(
+        "--firmware",
+        choices=FIRMWARES,
+        default=FIRMWARES[0],
+        help="the controller firmware to print and, for 1.10.01, to answer as:"
+        " SENDGUEST rejected, GUEST before GUEST ON refused in its words, and 3 s"
+        " for an IR code of more than 16 burst pairs",
     )
     return parser.parse_args(argv)
 
@@ -1074,6 +1288,8 @@ def build(args):
         banner=args.banner,
         device_echo=args.device_echo,
         long_ir_delay=args.long_ir_delay,
+        network_return=args.network_return,
+        firmware=args.firmware,
     )
 
 
@@ -1084,7 +1300,7 @@ async def main():
         lambda: Session(controller), "0.0.0.0", args.port
     )
     log(
-        f"ToVi emulator on port {args.port}: {args.encoders} encoders, {args.decoders} decoders"
+        f"ToVi emulator on port {args.port}: {args.encoders} encoders, {args.decoders} decoders, firmware {args.firmware}"
     )
     async with server:
         await asyncio.gather(server.serve_forever(), console(controller))

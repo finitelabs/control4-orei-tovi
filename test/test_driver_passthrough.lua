@@ -12,10 +12,11 @@
 --     go out as SENDGUEST HEX. Send Only, the default, they always do, and the
 --     controller is never put in guest mode; the driver takes it back out if
 --     another client does, from a new connection. The bound driver's
---     <serialsettings> configure the port either way. On controller firmware
---     1.10.01 serial is always Two-Way and on 1.10.03 always Send Only, with the
---     property hidden; on any other firmware the property decides. Send Serial
---     goes out the same way, through the endpoint's port;
+--     <serialsettings> configure the port either way, once the endpoint is there
+--     to take them. On controller firmware 1.10.01 serial is always Two-Way and on
+--     1.10.03 always Send Only, with the property hidden; on any other firmware the
+--     property decides. Send Serial goes out the same way, through the endpoint's
+--     port. A status poll waits for its turn behind a stay, and is not skipped;
 --   * RS-232 Follows Video skips a decoder whose port is set up for a bound
 --     driver, which the controller would refuse, and says so once;
 --   * what a controller refuses is logged and costs nothing else: SENDGUEST on
@@ -70,12 +71,12 @@ local function logged(fn)
   return output
 end
 
-local POWER = "0000 006D 0000 0022 0157 00AC 0015 0016 0015 05EF"
-local VOL_UP = "0000 006D 0000 0022 0157 00AC 0015 0040 0015 05EF"
-local TOGGLE_A = "0000 0073 0000 000B 0040 0020 0020 0020 0020 0CA6"
+local POWER = "0000 006D 0000 0003 0157 00AC 0015 0016 0015 05EF"
+local VOL_UP = "0000 006D 0000 0003 0157 00AC 0015 0040 0015 05EF"
+local TOGGLE_A = "0000 0073 0000 0003 0040 0020 0020 0020 0020 0CA6"
 -- 34 burst pairs and 2 to repeat, as a TV's NEC code has.
 local LONG = "0000 006D 0022 0002 " .. string.rep("0016 0016 ", 35) .. "0016 0400"
-local TOGGLE_B = "0000 0073 0000 000B 0040 0020 0020 0040 0020 0CA6"
+local TOGGLE_B = "0000 0073 0000 0003 0040 0020 0020 0040 0020 0CA6"
 
 local function ircode(pattern, extra)
   extra = extra or {}
@@ -115,20 +116,56 @@ end
 
 T.section("IR repeat count")
 do
+  local POWER_PAIRS = " 0157 00AC 0015 0016 0015 05EF"
   emu.irSends = {}
   ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER, { repeatcount = "3" }) })
   Local.advance(500)
-  T.eq("sent three times", #irSentTo("DEC", 1), 3)
+  T.eq("the copies go out as one code", irSentTo("DEC", 1), { "0000 006D 0000 0009" .. POWER_PAIRS:rep(3) })
   emu.irSends = {}
   ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER, { repeatcount = "0" }) })
   Local.advance(500)
-  T.eq("repeat 0 still sends once", #irSentTo("DEC", 1), 1)
+  T.eq("repeat 0 still sends once", irSentTo("DEC", 1), { POWER })
   emu.irSends = {}
   Properties["Honor IR Repeat Count"] = "No"
   ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER, { repeatcount = "3" }) })
   Local.advance(500)
-  T.eq("repeat ignored when told to", #irSentTo("DEC", 1), 1)
+  T.eq("repeat ignored when told to", irSentTo("DEC", 1), { POWER })
   Properties["Honor IR Repeat Count"] = "Yes"
+  emu.irSends = {}
+  ReceivedFromProxy(decoderIr, "START", { data = ircode(POWER, { repeatcount = "2" }) })
+  Local.advance(400)
+  ReceivedFromProxy(decoderIr, "STOP", {})
+  Local.advance(400)
+  local held = irSentTo("DEC", 1)
+  T.check("a held button repeats", #held >= 2, #held .. " sends")
+  T.eq("with every copy each time", held[#held], "0000 006D 0000 0006" .. POWER_PAIRS:rep(2))
+  emu.irSends = {}
+  local RC5 = "5000 0073 0000 0001 0005 000C"
+  ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(RC5, { repeatcount = "3" }) })
+  Local.advance(500)
+  T.eq("a code in a predefined format is sent three times", irSentTo("DEC", 1), { RC5, RC5, RC5 })
+end
+
+T.section("IR codes that cannot be sent")
+do
+  emu.irSends = {}
+  local tooLong = "0000 006D 0000 00FA" .. (" 0030 0010"):rep(250)
+  local output = logged(function()
+    ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(tooLong) })
+    ReceivedFromProxy(decoderIr, "PULSE", { data = "0000 006D 0000" })
+    ReceivedFromProxy(encoderIr, "PULSE", {})
+    Local.advance(500)
+    emu:setOnline("DEC", 1, false)
+    ReceivedFromProxy(decoderIr, "PULSE", { data = ircode(POWER) })
+    Local.advance(500)
+  end)
+  emu:setOnline("DEC", 1, true)
+  Local.advance(1000)
+  T.contains("too long", output, "Decoder 1 IR: cannot send IR code 'CODE': IR code has 504 words")
+  T.contains("not a code", output, "Decoder 1 IR: cannot send an IR code: IR code is too short")
+  T.contains("no code", output, "Encoder 1 IR: the bound device sent no IR code")
+  T.contains("offline", output, "IR send on Decoder 1 IR failed: Decoder 001 is offline")
+  T.eq("none goes out", { irSentTo("DEC", 1), irSentTo("ENC", 1) }, { {}, {} })
 end
 
 T.section("IR macro order and delays")
@@ -322,10 +359,12 @@ do
   Local.advance(400)
   T.eq("nothing goes out while the endpoint restarts its listener", #emu.serialSends, before)
   Local.advance(1600)
-  T.eq("then the writes go out in guest mode, in order", {
+  T.eq("then the writes go out in guest mode, in order, behind a line end", {
     emu.serialSends[before + 1],
     emu.serialSends[before + 2],
+    emu.serialSends[before + 3],
   }, {
+    { kind = "DEC", id = 1, data = "\r", guest = true },
     { kind = "DEC", id = 1, data = "HELD\r", guest = true },
     { kind = "DEC", id = 1, data = "NEXT\r", guest = true },
   })
@@ -363,7 +402,7 @@ do
   end
   local before = entries()
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
-  Local.advance(400)
+  Local.advance(700)
   T.eq("the bytes go out in guest mode", emu.serialSends[#emu.serialSends], {
     kind = "DEC",
     id = 1,
@@ -384,6 +423,28 @@ do
   Local.advance(20 * 1000)
 end
 
+T.section("Serial, Two-Way: a device that takes only the lines it knows")
+do
+  Local.resetRecords()
+  local line, lines = "", {}
+  emu.decoders[1].device = function(bytes)
+    line = line .. bytes
+    local answers = ""
+    for one in line:gmatch("([^\r]*)\r") do
+      lines[#lines + 1] = one
+      answers = answers .. (one == "PWR?" and "PWR=ON\r" or one ~= "" and "ERR\r" or "")
+    end
+    line = line:match("[^\r]*$")
+    return answers
+  end
+  for _ = 1, 3 do
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+    Local.advance(3000)
+  end
+  T.eq("reads each command on a line of its own", lines, { "", "PWR?", "EXITGUEST", "PWR?", "EXITGUEST", "PWR?" })
+  T.eq("and its errors stay out of the replies", returned(), "PWR=ON\rPWR=ON\rPWR=ON\r")
+end
+
 T.section("Serial, Two-Way: sends in a row share one stay")
 do
   Local.resetRecords()
@@ -395,15 +456,39 @@ do
   Local.advance(2000)
   T.eq("one entry", entries() - before, 1)
   T.eq("all three out, in order", {
-    emu.serialSends[sends + 1].data,
     emu.serialSends[sends + 2].data,
     emu.serialSends[sends + 3].data,
+    emu.serialSends[sends + 4].data,
   }, { "VOL?\r", "INP?\r", "MUTE?\r" })
   T.eq("and every reply back", returned(), "VOL?\rINP?\rMUTE?\r")
   Local.resetRecords()
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("\0\255\r") })
   Local.advance(2000)
   T.eq("binary both ways, 0xFF and NUL included", returned(), "\0\255\r")
+end
+
+T.section("Serial, Two-Way: a device asked as often as the system is polled")
+do
+  emu.decoders[1].device = "echo"
+  local function polls(from)
+    local count = 0
+    for index = from + 1, #emu.log do
+      count = count + (emu.log[index] == "TOV GET STATUS" and 1 or 0)
+    end
+    return count
+  end
+  local from = #emu.log
+  while polls(from) == 0 do
+    Local.advance(50)
+  end
+  -- Each tick of the poll timer from here falls in a turn in guest mode.
+  Local.advance(9100)
+  from = #emu.log
+  for _ = 1, 6 do
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+    Local.advance(10 * 1000)
+  end
+  T.eq("leaves every poll its turn", polls(from), 6)
 end
 
 T.section("Serial, Two-Way: a route waits only until the device has answered")
@@ -745,8 +830,8 @@ do
   ExecuteCommand("Send Serial", { Endpoint = "Decoder 1 - RX1", Format = "Text", Data = "VOL?\\r" })
   Local.advance(3000)
   T.eq("a bound driver's send and a programming send go out in guest mode, though the property says Send Only", {
-    emu.serialSends[sends + 1],
     emu.serialSends[sends + 2],
+    emu.serialSends[sends + 3],
   }, {
     { kind = "DEC", id = 1, data = "PWR?\r", guest = true },
     { kind = "DEC", id = 1, data = "VOL?\r", guest = true },
@@ -777,6 +862,80 @@ do
   T.eq("on firmware with no entry, the property is shown again", Local.attribs["Serial Pass-Through"], 0)
   T.eq("and decides", Local.attribs["Serial Reply Wait (Milliseconds)"], 0)
   emu.decoders[1].device = nil
+end
+
+T.section("Serial settings refused while the endpoint was offline go out once it is back")
+do
+  --- The serial settings sent since a point in the log, and the writes after each.
+  local function portLines(from)
+    local lines = {}
+    for index = from + 1, #emu.log do
+      local said = emu.log[index]:match("^TOV SET DEC 001 (GUEST ON BR.*)$")
+      if said then
+        lines[#lines + 1] = said
+      end
+    end
+    return lines
+  end
+  local NINE_SIX = "GUEST ON BR 5 BIT 8n1"
+  --- Drops the connection, and waits for the next to find every endpoint offline.
+  local function reconnect(ms)
+    emu.decoders[1].guest = { enabled = false, baudIndex = 9, bits = "8n1" }
+    emu:networkReturned(math.huge)
+    h.net.current():drop()
+    Local.advance(4000)
+    emu:networkReturned(ms)
+  end
+
+  Local.resetRecords()
+  local from = #emu.log
+  reconnect(5000)
+  T.eq("the connect's are refused", { portLines(from), emu.decoders[1].guest.enabled }, { { NINE_SIX }, false })
+  Local.advance(30 * 1000)
+  T.eq("sent again once the endpoint is back, and once only", portLines(from), { NINE_SIX, NINE_SIX })
+  T.eq("so the port has them", emu.decoders[1].guest, { enabled = true, baudIndex = 5, bits = "8n1" })
+  T.falsy("with no outage reported", Local.fired("Endpoint Offline"))
+
+  from = #emu.log
+  emu:setOnline("DEC", 1, false)
+  Local.advance(30 * 1000)
+  emu:setOnline("DEC", 1, true)
+  Local.advance(30 * 1000)
+  T.truthy("an outage later", Local.fired("Endpoint Online"))
+  T.eq("needs none, as the port still has them", portLines(from), {})
+
+  reconnect(0)
+  local sends = #emu.serialSends
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("FIRST\r") })
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("SECOND\r") })
+  Local.advance(1000)
+  T.eq("a write before the next poll sends them first", emu.decoders[1].guest.enabled, true)
+  T.eq("and waits", #emu.serialSends, sends)
+  Local.advance(3000)
+  T.eq("then both writes go out, in order", {
+    emu.serialSends[sends + 2],
+    emu.serialSends[sends + 3],
+  }, {
+    { kind = "DEC", id = 1, data = "FIRST\r", guest = true },
+    { kind = "DEC", id = 1, data = "SECOND\r", guest = true },
+  })
+  Local.advance(30 * 1000)
+
+  -- Bound while the decoder is offline, and unbound before it is back.
+  emu:setOnline("DEC", 1, false)
+  emu.decoders[1].guest = { enabled = false, baudIndex = 9, bits = "8n1" }
+  from = #emu.log
+  OnBindingChanged(decoderSerial, "RS_232", true, 900, 1)
+  Local.advance(1000)
+  T.eq("a new binding's are refused too", { #portLines(from), emu.decoders[1].guest.enabled }, { 1, false })
+  C4:Unbind(900, 1)
+  OnBindingChanged(decoderSerial, "RS_232", false, 900, 1)
+  emu:setOnline("DEC", 1, true)
+  Local.advance(30 * 1000)
+  T.eq("and not sent again for a device that is gone", #portLines(from), 1)
+  C4:Bind(C4:GetDeviceID(), decoderSerial, 900, 1, "RS_232")
+  OnBindingChanged(decoderSerial, "RS_232", true, 900, 1)
+  Local.advance(3000)
 end
 
 T.section("Unbinding")
@@ -834,6 +993,35 @@ do
   ExecuteCommand("Send Serial", { Endpoint = "Encoder 1 - TX1", Format = "Text", Data = "4G" })
   Local.advance(1000)
   T.eq("the same characters as text are", emu.serialSends[1].data, "4G")
+end
+
+T.section("Send CEC and Send IR with a code that is none")
+do
+  local TV = "Decoder 1 - RX1"
+  for _, case in ipairs({
+    { "Send CEC", { Endpoint = TV, ["Hex Bytes"] = "4G" }, "Send CEC: '4G' is not hex" },
+    { "Send CEC", { Endpoint = TV, ["Hex Bytes"] = "40 3" }, "Send CEC: '40 3' is not hex" },
+    { "Send CEC", { Endpoint = TV, ["Hex Bytes"] = "" }, "Send CEC: '' is not hex" },
+    { "Send CEC", { Endpoint = TV }, "Send CEC: 'nil' is not hex" },
+    { "Send CEC", { Endpoint = "TV", ["Hex Bytes"] = "40 36" }, "Unrecognized endpoint 'TV'" },
+    {
+      "Send IR",
+      { Endpoint = TV, ["Pronto Code"] = POWER .. " 00G0" },
+      "Send IR: '00G0' is not a 4-digit hex word",
+    },
+    { "Send IR", { Endpoint = TV, ["Pronto Code"] = "0000 006D 0000" }, "Send IR: IR code is too short" },
+    { "Send IR", { Endpoint = TV, ["Pronto Code"] = "" }, "Send IR: IR code is too short" },
+    { "Send IR", { Endpoint = TV }, "Send IR: missing IR code" },
+    { "Send IR", { Endpoint = "TV", ["Pronto Code"] = POWER }, "Unrecognized endpoint 'TV'" },
+  }) do
+    local from = #emu.log
+    local output = logged(function()
+      ExecuteCommand(case[1], case[2])
+      Local.advance(1000)
+    end)
+    T.contains(case[3], output, case[3])
+    T.excludes("and nothing is sent", table.concat(emu.log, "|", from + 1), " SEND")
+  end
 end
 
 T.finish()

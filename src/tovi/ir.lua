@@ -8,7 +8,8 @@
 -- with tParams.data holding XML: a single <ircode> (pattern, altpattern,
 -- repeatcount, delayafter) or a <codes> macro of <ircode> and <delay> nodes. The
 -- pattern is Pronto hex, which is exactly the "hex words" the controller's
--- "IR SEND" takes, so codes pass through unconverted.
+-- "IR SEND" takes, so codes pass through unconverted, except that a code's repeats
+-- are joined into one longer code.
 --
 -- Jobs run one at a time in arrival order, so a multi-digit channel macro or a
 -- fast run of presses comes out in order. A held button re-sends on an interval,
@@ -81,23 +82,27 @@ end
 
 --- Parses the XML Director sends with an IR command.
 --- @param data string|nil The tParams.data payload.
+--- @param name string The emitter's name, for the warning when a code cannot be sent.
 --- @return IrStep[] steps The steps, empty when nothing usable was sent.
-function IrEmitter.parse(data)
+function IrEmitter.parse(data, name)
   local steps = {}
   if type(data) ~= "string" or data == "" then
+    log:warn("%s: the bound device sent no IR code", name)
     return steps
   end
   if not data:find("<", 1, true) then
     -- Not XML: accept a bare Pronto code (as a programming command sends it).
-    local words = Protocol.normalizePronto(data)
+    local words, err = Protocol.normalizePronto(data)
     if words then
       steps[1] = { pattern = words, repeatCount = 1, delayAfterMs = 0 }
+    else
+      log:warn("%s: cannot send an IR code: %s", name, err)
     end
     return steps
   end
   local ok, root = pcall(C4.ParseXml, C4, data)
   if not ok or type(root) ~= "table" then
-    log:warn("Unreadable IR payload: %s", data)
+    log:warn("%s: unreadable IR payload: %s", name, data)
     return steps
   end
   local function readCode(node)
@@ -107,7 +112,7 @@ function IrEmitter.parse(data)
     end
     local words, err = Protocol.normalizePronto(fields.pattern)
     if not words then
-      log:warn("Skipping IR code '%s': %s", fields.name or fields.id or "?", err)
+      log:warn("%s: cannot send IR code '%s': %s", name, fields.name or fields.id or "?", err)
       return nil
     end
     local alt = nil
@@ -155,7 +160,7 @@ function IrEmitter:handle(command, data)
     log:debug("Ignoring IR command %s on %s", command, self._name)
     return
   end
-  local steps = IrEmitter.parse(data)
+  local steps = IrEmitter.parse(data, self._name)
   if #steps == 0 then
     return
   end
@@ -190,12 +195,16 @@ end
 --- every press, whether or not that code has an alternate. A held button is one
 --- press, so the flag stays put while it repeats and flips when it is released.
 --- @param step IrStep The step.
---- @return string words The code.
+--- @return string words The code, holding its repeats where it can.
+--- @return integer times How many times to send it.
 function IrEmitter:_codeFor(step)
-  if self._useAlt and step.altPattern then
-    return step.altPattern
+  local words = self._useAlt and step.altPattern or step.pattern --[[@as string]]
+  local times = self._honorRepeat() and step.repeatCount or 1
+  local joined = Protocol.repeatPronto(words, times)
+  if joined then
+    return joined, 1
   end
-  return step.pattern
+  return words, times
 end
 
 --- @private
@@ -236,7 +245,7 @@ function IrEmitter:_next()
       delay(step.delayAfterMs):next(advance)
       return
     end
-    local times = self._honorRepeat() and step.repeatCount or 1
+    local words, times = self:_codeFor(step)
     if job.hold and sent >= 1 then
       -- Held: keep re-sending until STOP or the safety cap. The cap runs on the
       -- clock, because sends that time out take far longer than the gaps; a clock
@@ -256,7 +265,7 @@ function IrEmitter:_next()
           return finish()
         end
         sent = sent + 1
-        self._send(self:_codeFor(step)):next(advance, advance)
+        self._send(words):next(advance, advance)
       end)
       return
     end
@@ -267,7 +276,7 @@ function IrEmitter:_next()
       return
     end
     sent = sent + 1
-    self._send(self:_codeFor(step)):next(advance, function(err)
+    self._send(words):next(advance, function(err)
       log:warn("IR send on %s failed: %s", self._name, err)
       advance()
     end)

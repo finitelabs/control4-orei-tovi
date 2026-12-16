@@ -404,7 +404,11 @@ end
 
 -- Pins endpoint health monitoring, which programming relies on to power-cycle a
 -- PoE switch port when a decoder drops off the network:
---   * one bad poll never reports an endpoint offline (two in a row do);
+--   * one bad poll never reports an endpoint offline (two in a row do), and a
+--     reading taken between polls, on a connect or by Refresh Status, is not one;
+--   * a controller whose network was down lists every endpoint offline for a
+--     while once it is back: one it finds again within two polls of the connect
+--     fires nothing, and one that is gone fires Endpoint Offline at the second;
 --   * Endpoint Offline / Endpoint Online / Endpoint Offline Alert fire on
 --     transitions only, each naming its endpoint, and the alert fires once per
 --     outage unless a repeat interval is set;
@@ -412,6 +416,8 @@ end
 --   * an endpoint the driver itself rebooted does not raise alarms, unless it is
 --     still offline when the grace period ends: then it is announced, and its
 --     alert has not been used up;
+--   * an encoder's source that drops its signal to read a copied EDID fires
+--     Encoder Signal Changed twice, and nothing else;
 --   * a driver reload neither re-announces nor forgets an outage, re-reads signal
 --     and display without firing their events, fetches every endpoint's detail
 --     again at once, and destroying the driver does not announce a controller
@@ -549,6 +555,24 @@ do
     )
   end
 
+  T.section("An EDID copy whose source drops its signal to read it")
+  do
+    -- Sent straight after a poll, so that the next falls while the signal is gone.
+    local from = #emu.log
+    repeat
+      Local.advance(100)
+    until table.concat(emu.log, "|", from + 1):find("TOV GET STATUS", 1, true)
+    Fixtures.clearFires()
+    ExecuteCommand("Copy EDID", { Encoder = "Encoder 2 - TX2", Decoder = "Decoder 1 - RX1" })
+    Local.advance(POLL_MS)
+    T.eq("the encoder has the EDID", { emu.encoders[1].edid, emu.encoders[2].edid }, { "DF000", "CP001" })
+    T.eq("its signal is lost", Fixtures.firesOf("Encoder Signal Changed"), { "Encoder 2 Absent" })
+    T.contains("as the report shows", Fixtures.reportLine("Encoder 2"), "signal no")
+    Local.advance(2 * POLL_MS)
+    T.eq("and found again", Fixtures.firesOf("Encoder Signal Changed"), { "Encoder 2 Absent", "Encoder 2 Present" })
+    T.eq("with no other event", #Fixtures.fires, 2)
+  end
+
   T.section("An endpoint the driver rebooted raises no alarms")
   do
     Fixtures.clearFires()
@@ -565,6 +589,30 @@ do
     Local.advance(4 * MINUTE_MS)
     T.eq("nor an offline event once the grace ends", Fixtures.firesOf("Endpoint Offline"), {})
     T.eq("nor an alert", Fixtures.firesOf("Endpoint Offline Alert"), {})
+  end
+
+  T.section("An endpoint the driver rebooted raises no alarms when it reboots as a controller's did")
+  do
+    -- Offline from 12 s after the command to 44 s, as a decoder on firmware 1.10.01 was.
+    emu.rebootMs = Fixtures.REBOOT_MS
+    Fixtures.clearFires()
+    ExecuteCommand("Reboot Endpoint", { Endpoint = "Decoder 3 - RX3" })
+    Local.advance(42 * 1000)
+    T.eq(
+      "the conditional reads offline while it is down",
+      Fixtures.test("Endpoint is offline", "Decoder 3 - RX3"),
+      true
+    )
+    Local.advance(2000 + POLL_MS)
+    T.eq("and online once it is back", Fixtures.test("Endpoint is online", "Decoder 3 - RX3"), true)
+    Local.advance(4 * MINUTE_MS)
+    T.eq(
+      "with no offline or online event",
+      { count("Endpoint Offline", "Decoder 3"), count("Endpoint Online", "Decoder 3") },
+      { 0, 0 }
+    )
+    T.eq("nor an alert", Fixtures.firesOf("Endpoint Offline Alert"), {})
+    emu.rebootMs = nil
   end
 
   T.section("An endpoint that does not come back from its reboot")
@@ -650,6 +698,173 @@ do
     T.eq("the alert follows after its own time", Fixtures.firesOf("Endpoint Offline Alert"), { "Decoder 2" })
     emu:setOnline("DEC", 2, true)
     Local.advance(POLL_MS)
+  end
+
+  --- Takes the controller off the network and waits for the driver to reconnect. It
+  --- then lists every endpoint offline for `ms` after the connect.
+  local function networkOutage(ms)
+    h.net.refuse = true
+    h.net.current():drop()
+    Local.advance(25 * 1000)
+    h.net.refuse = false
+    emu:networkReturned(math.huge)
+    local waited = 0
+    while Variables["Controller Online"] ~= "1" and waited < 60 * 1000 do
+      Local.advance(100)
+      waited = waited + 100
+    end
+    emu:networkReturned(ms)
+  end
+
+  --- The endpoint events fired since the fires were cleared.
+  local function endpointFires()
+    local fired = {}
+    for _, fire in ipairs(Fixtures.fires) do
+      if not fire.event:match("^Controller ") then
+        fired[#fired + 1] = fire.event .. ": " .. tostring(fire.endpoint)
+      end
+    end
+    return fired
+  end
+
+  T.section("The controller's network returns, and it finds its endpoints a while later")
+  do
+    -- The connect falls anywhere between two ticks of the poll timer: on the bench
+    -- it was 0.3 s ahead of one.
+    for second = 0, 9 do
+      local ms = second % 2 == 0 and 9700 or 19000
+      Local.advance(1000)
+      Fixtures.clearFires()
+      networkOutage(ms)
+      Local.advance(3 * POLL_MS)
+      T.eq(string.format("found after %d ms, %d s into a poll: no event", ms, second), endpointFires(), {})
+    end
+    Fixtures.clearFires()
+    emu.unresponsive = true
+    Local.advance(POLL_MS)
+    emu.unresponsive = false
+    networkOutage(11000)
+    Local.advance(3 * POLL_MS)
+    T.eq("nor when the connection was lost with a poll unanswered", endpointFires(), {})
+    T.eq("and every endpoint is online", Variables["Offline Endpoints"], "0")
+  end
+
+  T.section("An outage too short to lose the connection")
+  do
+    for second = 18, 32 do
+      Local.advance(1000)
+      Fixtures.clearFires()
+      emu:cutNetwork()
+      Local.advance(second * 1000)
+      emu:restoreNetwork(14000)
+      Local.advance(5 * POLL_MS)
+      T.eq(string.format("back after %d s: no event", second), Fixtures.fires, {})
+    end
+    emu:cutNetwork()
+    Local.advance(20 * 1000)
+    emu:setOnline("DEC", 2, false)
+    emu:restoreNetwork(9700)
+    Local.advance(5 * POLL_MS)
+    T.eq("one that is gone after it is reported", endpointFires(), { "Endpoint Offline: Decoder 2" })
+    emu:setOnline("DEC", 2, true)
+    Local.advance(2 * POLL_MS)
+  end
+
+  T.section("A bad poll, one with no answer, and another bad one")
+  do
+    local polls = 0
+    local handle = emu.handle
+    emu.handle = function(self, line, ...)
+      polls = polls + (line == "TOV GET STATUS" and 1 or 0)
+      return handle(self, line, ...)
+    end
+    Fixtures.clearFires()
+    emu:setOnline("DEC", 2, false)
+    Local.advance(POLL_MS)
+    T.eq("one bad poll", polls, 1)
+    -- Past the unanswered poll and the status the session then asks for, so that
+    -- the next one answered is a poll.
+    emu.unresponsive = true
+    Local.advance(POLL_MS + 23 * 1000)
+    emu.unresponsive = false
+    polls = 0
+    for _ = 1, 400 do
+      if polls == 0 then
+        Local.advance(100)
+      end
+    end
+    Local.advance(1000)
+    T.eq("another", polls, 1)
+    emu:setOnline("DEC", 2, true)
+    emu.handle = handle
+    Local.advance(3 * POLL_MS)
+    T.eq("are not two in a row", endpointFires(), {})
+  end
+
+  T.section("The controller's network returns, and an endpoint does not")
+  do
+    Fixtures.clearFires()
+    emu:setOnline("DEC", 2, false)
+    networkOutage(9700)
+    Local.advance(POLL_MS + 5000)
+    T.eq("nothing at the first poll after the connect", endpointFires(), {})
+    Local.advance(5500)
+    T.eq("Endpoint Offline at the second, for it alone", endpointFires(), { "Endpoint Offline: Decoder 2" })
+    Local.advance(5 * MINUTE_MS - 2 * POLL_MS - 5000)
+    T.eq("no alert yet", Fixtures.firesOf("Endpoint Offline Alert"), {})
+    Local.advance(POLL_MS + 5000)
+    T.eq("its alert comes five minutes after the connect", Fixtures.firesOf("Endpoint Offline Alert"), { "Decoder 2" })
+    T.eq("and each event once", #endpointFires(), 2)
+    emu:setOnline("DEC", 2, true)
+    Local.advance(POLL_MS)
+  end
+
+  T.section("A status that takes longer than a poll still counts")
+  do
+    Fixtures.clearFires()
+    emu:setOnline("DEC", 2, false)
+    emu.statusDelayMs = 12 * 1000
+    networkOutage(0)
+    Local.advance(34 * 1000)
+    T.eq("offline at the second answer", Fixtures.firesOf("Endpoint Offline"), { "Decoder 2" })
+    emu.statusDelayMs = nil
+    emu:setOnline("DEC", 2, true)
+    Local.advance(4 * POLL_MS)
+    T.eq("and back", Fixtures.firesOf("Endpoint Online"), { "Decoder 2" })
+  end
+
+  T.section("Refresh Status is not a poll")
+  do
+    Fixtures.clearFires()
+    emu:setOnline("DEC", 2, false)
+    Local.advance(POLL_MS)
+    ExecuteCommand("Refresh Status", {})
+    Local.advance(500)
+    ExecuteCommand("Refresh Status", {})
+    Local.advance(500)
+    emu:setOnline("DEC", 2, true)
+    Local.advance(2 * POLL_MS)
+    T.eq("one bad poll and two refreshes are no outage", endpointFires(), {})
+  end
+
+  T.section("An endpoint the driver rebooted, and a network outage meanwhile")
+  do
+    Fixtures.clearFires()
+    ExecuteCommand("Reboot Endpoint", { Endpoint = "Decoder 3 - RX3" })
+    Local.advance(500)
+    emu:setOnline("DEC", 3, false)
+    networkOutage(9700)
+    Local.advance(3 * POLL_MS)
+    T.eq("it is offline", Fixtures.test("Endpoint is offline", "Decoder 3 - RX3"), true)
+    T.eq("with nothing fired while the grace lasts", endpointFires(), {})
+    emu:setOnline("DEC", 3, true)
+    Local.advance(4 * MINUTE_MS)
+    T.eq(
+      "nor once it is back",
+      { count("Endpoint Offline", "Decoder 3"), count("Endpoint Online", "Decoder 3") },
+      { 0, 0 }
+    )
+    T.eq("nor an alert", Fixtures.firesOf("Endpoint Offline Alert"), {})
   end
 
   T.section("A vanished endpoint counts as offline")

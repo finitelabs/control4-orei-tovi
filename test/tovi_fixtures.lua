@@ -81,9 +81,33 @@
 -- not know SENDGUEST (`sendGuest = "reject"`), how long the greeting takes to
 -- come (`bannerDelayMs`; 75 to 340 ms was seen), how long an answer takes
 -- (`answerDelayMs`, `statusDelayMs`, and `longIrDelayMs` for an IR code of more
--- than 16 burst pairs, which firmware 1.10.01 took 3 s over), and how long the prompt trails the block
--- it follows (`promptDelayMs`; 300 ms was seen). Output is never reordered: what
--- takes longer holds back what was asked after it.
+-- than 16 burst pairs: by default 3 s as firmware 1.10.01, and no time as any
+-- other), how long the prompt trails the block it follows (`promptDelayMs`; 300 ms
+-- was seen), whether a rebooted endpoint drops offline and returns by itself
+-- (`rebootMs`; `Fixtures.REBOOT_MS` is when a decoder on firmware 1.10.01 did),
+-- when an encoder's source drops its signal to read an EDID that was copied to it
+-- and has it back (`edidSignalMs`, or `false` for one that keeps it;
+-- `Fixtures.EDID_SIGNAL_MS` by default), and how long a controller whose network
+-- was down lists every endpoint offline once it is back (`networkReturnMs`, started
+-- by `emu:networkReturned()`; `Fixtures.NETWORK_RETURN_MS` by default, as firmware
+-- 1.10.01 did). Output is never reordered: what takes longer holds back what was
+-- asked after it.
+--
+-- `firmware` is what TOV GET STATUS gives as the controller's firmware, and the
+-- greeting and the other blocks print its version. Firmware 1.10.01 ("1.10.01(L)")
+-- words the refusal of GUEST before GUEST ON its own way, and does not know
+-- SENDGUEST unless `sendGuest` says otherwise.
+--
+-- Where an X4UH-CB on firmware 1.10.01 answered what no 1.10.03 controller was
+-- asked, the emulator answers as it did, by default: a route to an offline
+-- decoder, video-wall mode and presets with no wall (a decoder joins one with
+-- `wall = n`), EDID copies, default EDID 00 and the code they leave in the EDID
+-- column, resolutions and their range, audio inputs, LED, relay, IO, guest
+-- settings, IR codes with no data or too long a line, GPIO 0 and a level driven on
+-- an input, `TOV GET` and `TOV SET` alone, tabs between words, and a line cut at
+-- 1999 bytes. A new resolution shows in the status blocks a second after it is set.
+-- Words after a complete SWITCH, OUTPUT, MODE, LED ON or AUDIO INPUT are ignored;
+-- no other SET command was sent with any, and those are refused here.
 --
 -- test/emulator/tovi_emulator.py serves the same command line over real Telnet
 -- for testing against a live Control4 controller. Its flags are options here:
@@ -92,13 +116,19 @@
 -- `echo = "fragments"`, --reference-wording `wording = "reference"`,
 -- --no-cr-prompt `answerBlank = false`, --no-blank-line
 -- `blankBeforePrompt = false`, --no-sendguest `sendGuest = "reject"`, --long-ir-delay 3
--- `longIrDelayMs = 3000`,
+-- `longIrDelayMs = 3000`, --network-return 10 `networkReturnMs = 10000`,
+-- --firmware 1.10.01 `firmware = "1.10.01(L)"`,
 -- --guest-per-session `guestScope = "session"`, and --banner welcome|prompt|none
--- `banner = true | "prompt" | false`. Every other option is at its default there.
--- Three endpoint settings are typed on its stdin while it runs: `route dec 2 enc 3`
--- is `emu:switch(2, 3, "ALL")`, `guestport dec 2 off` is `guestPortDown = true`, and
--- `device dec 2 echo` is `device = "echo"` (--device-echo sets it on every
--- port). `serial dec 2 ...` there is `emu:fromPort("DEC", 2, ...)`.
+-- `banner = true | "prompt" | false`. Every other option is at its default there,
+-- except that a rebooted endpoint drops offline and returns there as with
+-- `rebootMs = Fixtures.REBOOT_MS`.
+-- Four endpoint settings are typed on its stdin while it runs: `route dec 2 enc 3`
+-- is `emu:switch(2, 3, "ALL")`, `guestport dec 2 off` is `guestPortDown = true`,
+-- `wall dec 2 1` is `wall = 1`, and `device dec 2 echo` is `device = "echo"`
+-- (--device-echo sets it on every port). `serial dec 2 ...` there is
+-- `emu:fromPort("DEC", 2, ...)`, `network off` drops every client and refuses new
+-- ones, as `net.refuse = true` and `client:drop()` do here, and `network on` is
+-- `net.refuse = false` and `emu:networkReturned()`.
 
 local Local = require("c4_local")
 
@@ -113,15 +143,26 @@ local PROMPT = "X4UH-CB> "
 local RULE = string.rep("=", 64)
 --- IAC WILL SGA, IAC WILL ECHO, IAC DONT ECHO, IAC DO BINARY.
 local TELNET_OPTIONS = "\255\251\3\255\251\1\255\254\1\255\253\0"
-local GREETING = table.concat({
-  "",
-  RULE,
-  "Welcome To X4UH-CB Terminal Control System",
-  "FW Version: 1.10.03",
-  'Type "HELP" For More Information',
-  RULE,
-  PROMPT,
-}, "\r\n")
+--- The greeting a controller on a firmware version sends, the prompt last.
+local function greetingFor(version)
+  return table.concat({
+    "",
+    RULE,
+    "Welcome To X4UH-CB Terminal Control System",
+    "FW Version: " .. version,
+    'Type "HELP" For More Information',
+    RULE,
+    PROMPT,
+  }, "\r\n")
+end
+--- The longest line the command line takes; what is typed beyond it is dropped.
+local MAX_LINE = 1999
+--- The longest IR SEND line, CR aside, that firmware 1.10.01 took.
+local MAX_IR_LINE = 1984
+--- How long firmware 1.10.01 took to refuse a longer one.
+local IR_REFUSAL_MS = 500
+--- How long it took over an IR code of more than 16 burst pairs.
+local LONG_IR_MS = 3000
 local SIGNAL_FIELDS = { VIDEO = "video", AUDIO = "audio", IR = "ir", RS232 = "serial", USB = "usb", CEC = "cec" }
 -- Each signal's word in a controller's routing replies, and the reference's.
 local SIGNAL_WORDS = { VIDEO = "video", AUDIO = "audio", IR = "IR", RS232 = "RS232", USB = "USB", CEC = "CEC" }
@@ -141,26 +182,40 @@ local GET_OBJECTS = { STATUS = true, ENC = true, DEC = true, WALL = true, SEARCH
 --- How much of a typed line each of the first reads of its echo carries.
 local ECHO_FRAGMENTS = { 6, 1, 3 }
 
--- The reference shows each of these replies for one value only, so the wording
--- for the others is a guess: the resolution names after Bypass come from its
--- parameter list, and "Show", "close", "ANA", "In" and level 1 from its keywords.
+-- A controller on firmware 1.10.01 named Bypass, 01 and 13 so; the others follow
+-- their pattern. "Show" and "close" are a guess from the reference's keywords.
 local RESOLUTIONS = {
   "Bypass",
-  "1080p50",
-  "1080p60",
-  "720p50",
-  "720p60",
-  "2160p24",
-  "2160p30",
-  "2160p50",
-  "2160p60",
-  "1280x1024",
-  "1360x768",
-  "1440x900",
-  "1680x1050",
-  "1920x1200",
+  "1080p@50Hz",
+  "1080p@60Hz",
+  "720p@50Hz",
+  "720p@60Hz",
+  "2160p@24Hz",
+  "2160p@30Hz",
+  "2160p@50Hz",
+  "2160p@60Hz",
+  "1280x1024@60Hz",
+  "1360x768@60Hz",
+  "1440x900@60Hz",
+  "1680x1050@60Hz",
+  "1920x1200@60Hz",
 }
+local AUDIO_INPUTS = { HDMI = "hdmi", ANA = "analog" }
 local GPIO_LEVELS = { LOW = 0, HIGH = 1 }
+local GPIO_DIRECTIONS = { IN = "In", OUT = "Out" }
+
+--- When a decoder on firmware 1.10.01 went offline after REBOOT, and when it was
+--- back, in ms from the command.
+Fixtures.REBOOT_MS = { offline = 12000, online = 44000 }
+
+--- How long a controller whose network came back lists every endpoint offline. One
+--- on firmware 1.10.01 still did 5 s after it answered again, and no longer at 15 s.
+Fixtures.NETWORK_RETURN_MS = 10000
+
+--- When the source of an encoder on firmware 1.10.01 drops its signal after EDID
+--- COPY, and when it is back, in ms from the command. One still had it at 3 s, had
+--- dropped it at 6.5 s, and had it again at 16 s.
+Fixtures.EDID_SIGNAL_MS = { off = 5000, on = 11000 }
 
 --- Pads every IPv4 octet to three digits, as the controller prints them.
 local function padIp(ip)
@@ -222,8 +277,10 @@ Emulator.__index = Emulator
 ---   exitAtPrompt = "close" | "success" | "error" | "silent", exitInGuest = "success" | "close" | "refuse",
 ---   promptAfterExit = bool, answerBlank = bool, blankPrefix = string, executes = bool,
 ---   answerDelayMs = integer, statusDelayMs = integer, longIrDelayMs = integer, promptDelayMs = integer,
----   deviceDelayMs = integer }
----   Each encoder and decoder can also take `device = "echo" | fun(bytes): string|nil`.
+---   deviceDelayMs = integer, rebootMs = { offline = integer, online = integer },
+---   networkReturnMs = integer, edidSignalMs = { off = integer, on = integer } | false }
+---   Each encoder and decoder can also take `device = "echo" | fun(bytes): string|nil`, and
+---   a decoder `wall = n` for the video wall it is assigned to.
 function Fixtures.emulator(opts)
   opts = opts or {}
   local emu = setmetatable({}, Emulator)
@@ -234,7 +291,8 @@ function Fixtures.emulator(opts)
   -- Whether what is typed at the prompt is echoed: in one piece, not at all
   -- (false), or in pieces that each arrive alone ("fragments").
   emu.echo = opts.echo == nil or opts.echo
-  -- What TOV GET STATUS gives as the controller's firmware.
+  -- What TOV GET STATUS gives as the controller's firmware; the greeting and the
+  -- other blocks print its version.
   emu.firmware = opts.firmware or "1.10.03(L)"
   emu.encoders = {}
   emu.decoders = {}
@@ -248,6 +306,8 @@ function Fixtures.emulator(opts)
   -- The clients in guest mode of their own, with `guestScope = "session"`.
   emu.guestClients = {}
   emu.unresponsive = false
+  -- What clients wrote while the network was cut, or nil when it is not.
+  emu.held = nil
   -- The one command line: its state, who hears its output, and the output that
   -- is still on its way. `port` is whoever feeds it without a connection.
   emu.console = {}
@@ -258,8 +318,8 @@ function Fixtures.emulator(opts)
   emu.blankBeforePrompt = opts.blankBeforePrompt ~= false
   -- "reference" for the replies the reference words differently.
   emu.wording = opts.wording or "hardware"
-  -- "reject" for firmware that does not know SENDGUEST.
-  emu.sendGuest = opts.sendGuest or "accept"
+  -- "reject" for firmware that does not know SENDGUEST, as 1.10.01 did not.
+  emu.sendGuest = opts.sendGuest or (emu:_on1_10_01() and "reject" or "accept")
   -- Whose guest mode is: the command line's, or the client's that asked for it.
   emu.guestScope = opts.guestScope or "line"
   -- Where guest mode looks for EXITGUEST: anywhere in what a client sends, in
@@ -286,11 +346,20 @@ function Fixtures.emulator(opts)
   emu.answerDelayMs = opts.answerDelayMs or 0
   -- How long TOV GET STATUS takes, when that differs from everything else.
   emu.statusDelayMs = opts.statusDelayMs
-  -- How long IR SEND takes for a code of more than 16 burst pairs, when that
-  -- differs from everything else.
+  -- How long IR SEND takes for a code of more than 16 burst pairs: nil for as long
+  -- as the firmware does.
   emu.longIrDelayMs = opts.longIrDelayMs
   -- How long the prompt trails the block it follows.
   emu.promptDelayMs = opts.promptDelayMs or 0
+  -- When a rebooted endpoint goes offline and is back, in ms after REBOOT; nil
+  -- for one that stays as a test sets it.
+  emu.rebootMs = opts.rebootMs
+  -- How long networkReturned() lists every endpoint offline, and when that ends.
+  emu.networkReturnMs = opts.networkReturnMs or Fixtures.NETWORK_RETURN_MS
+  emu.endpointsBackAt = 0
+  -- When a source that reads a new EDID drops its signal and has it back, in ms
+  -- after EDID COPY; false for one that keeps it.
+  emu.edidSignalMs = opts.edidSignalMs == nil and Fixtures.EDID_SIGNAL_MS or opts.edidSignalMs
   -- False for the short text where the command list would be.
   if opts.help ~= false then
     emu.help = opts.help or readHelp()
@@ -313,8 +382,9 @@ function Fixtures.emulator(opts)
   -- where it is not by id.
   emu.searchOrder = opts.searchOrder or {}
   emu.gpio = {}
+  -- A port keeps the last level driven on it, 1 at first, and shows it once it is an output.
   for port = 1, 4 do
-    emu.gpio[port] = { direction = "In", input = 1 }
+    emu.gpio[port] = { direction = "In", level = 1, input = 1 }
   end
   for id, e in pairs(opts.encoders or { [1] = {}, [2] = {} }) do
     emu.encoders[id] = {
@@ -368,9 +438,22 @@ function Fixtures.emulator(opts)
       guest = d.guest or { enabled = false, baudIndex = 9, bits = "8n1" },
       guestPortDown = d.guestPortDown == true,
       device = d.device,
+      wall = d.wall,
     }
   end
   return emu
+end
+
+--- Whether the controller runs firmware 1.10.01.
+--- @private
+function Emulator:_on1_10_01()
+  return self.firmware:match("^1%.10%.01") ~= nil
+end
+
+--- The firmware version the greeting and the blocks other than TOV GET STATUS print.
+--- @private
+function Emulator:_version()
+  return self.firmware:match("^[%d%.]+") or self.firmware
 end
 
 --- Switches a decoder as SWITCH does, as another client would.
@@ -399,20 +482,20 @@ function Emulator:statusBlock()
   for _, id in ipairs(sortedIds(self.encoders)) do
     local e = self.encoders[id]
     lines[#lines + 1] = string.format(
-      "%03d     %-16s%-8s%-17s%s /%-3s",
+      "%03d     %-16s%-8s%-17s%-3s/%-3s",
       id,
       e.type,
       e.edid,
       padIp(e.ip),
-      onOff(e.online),
-      onOff(e.signal)
+      onOff(self:_reaches(e)),
+      onOff(self:_hasSignal(e))
     )
   end
   lines[#lines + 1] = ""
   lines[#lines + 1] = "DEC     Type            From    IP               NET/HDMI  Res  Mode"
   for _, id in ipairs(sortedIds(self.decoders)) do
     local d = self.decoders[id]
-    local pair = string.format("%s /%s", onOff(d.online), onOff(d.hdmi))
+    local pair = string.format("%-3s/%s", onOff(self:_reaches(d)), onOff(d.online and d.hdmi))
     lines[#lines + 1] = string.format(
       "%03d     %-16s%03d     %-17s%-10s%02d   %s",
       id,
@@ -482,8 +565,8 @@ function Emulator:_detailRows(kind, id, lines)
         "%03d   %-16s%-7s%-6s%-9s%-7s%-6sOn      %s",
         id,
         e.type,
-        onOff(e.online),
-        onOff(e.signal),
+        onOff(self:_reaches(e)),
+        onOff(self:_hasSignal(e)),
         e.version,
         e.edid,
         e.audioInput,
@@ -505,8 +588,8 @@ function Emulator:_detailRows(kind, id, lines)
         "%03d   %-16s%-7s%-6s%-9s%-7s%02d    0       %s",
         id,
         d.type,
-        onOff(d.online),
-        onOff(d.hdmi),
+        onOff(self:_reaches(d)),
+        onOff(d.online and d.hdmi),
         d.version,
         d.mode,
         d.resolution,
@@ -557,7 +640,7 @@ function Emulator:detailBlock(kind, ids)
   local lines = {
     RULE,
     string.format("              X4UH-CB %s Info", kind == "ENC" and "Encoder" or "Decoder"),
-    "              FW Version: 1.10.03",
+    "              FW Version: " .. self:_version(),
     "",
   }
   for index, id in ipairs(ids) do
@@ -571,21 +654,25 @@ function Emulator:detailBlock(kind, ids)
   return table.concat(lines, "\r\n")
 end
 
---- The TOV GET GPIO n STATUS block. A controller has only been seen to print it
---- for an input; what the Set column holds for an output is a guess.
---- @param port integer The GPIO port.
+--- The TOV GET GPIO n STATUS block: an input's Set column is a dash, an
+--- output's its level.
+--- @param port integer The GPIO port, or 0 for all four.
 function Emulator:gpioBlock(port)
-  local gpio = self.gpio[port]
-  return table.concat({
+  local lines = {
     RULE,
     "              X4UH-CB GPIO Info",
-    "              FW Version: 1.10.03",
+    "              FW Version: " .. self:_version(),
     "",
     "GPIO   DIR    Set   Get",
-    string.format("%02d     %-7s%-6s%d", port, gpio.direction, gpio.level or "-", gpio.input),
-    RULE,
-    "",
-  }, "\r\n")
+  }
+  for each = port == 0 and 1 or port, port == 0 and 4 or port do
+    local gpio = self.gpio[each]
+    local set = gpio.direction == "In" and "-" or tostring(gpio.level)
+    lines[#lines + 1] = string.format("%02d     %-7s%-6s%d", each, gpio.direction, set, gpio.input)
+  end
+  lines[#lines + 1] = RULE
+  lines[#lines + 1] = ""
+  return table.concat(lines, "\r\n")
 end
 
 --- The TOV GET SEARCH STATUS block.
@@ -635,7 +722,7 @@ function Emulator:wallBlock()
   return table.concat({
     RULE,
     "              X4UH-CB Video Wall Info",
-    "              FW Version: 1.10.03",
+    "              FW Version: " .. self:_version(),
     "",
     "No Video Wall",
     RULE,
@@ -709,6 +796,7 @@ end
 --- @param data string One write's bytes.
 --- @return string forwarded The bytes that go out of the port.
 --- @return string|nil rest What followed the token, or nil when guest mode goes on.
+--- @return string|nil token The token, or the end of it, which goes out of the port as well.
 function Emulator:_scanGuest(guest, conn, data)
   local match = self.exitMatch
   if match == "anywhere" then
@@ -717,12 +805,13 @@ function Emulator:_scanGuest(guest, conn, data)
     local start, finish = seen:find("EXITGUEST", 1, true)
     if start then
       conn.guestTail = nil
-      return data:sub(1, math.max(0, start - 1 - #tail)), data:sub(finish - #tail + 1)
+      local from, to = math.max(1, start - #tail), finish - #tail
+      return data:sub(1, from - 1), data:sub(to + 1), data:sub(from, to)
     end
     conn.guestTail = seen:sub(-8)
   elseif match == "write" then
     if data:sub(1, 9) == "EXITGUEST" then
-      return "", data:sub(10)
+      return "", data:sub(10), data:sub(1, 9)
     end
   elseif match == "line" then
     -- Line buffered: a line goes out of the port when its CR arrives.
@@ -736,7 +825,7 @@ function Emulator:_scanGuest(guest, conn, data)
       guest.line = rest
       if line == "EXITGUEST" then
         guest.line = nil
-        return table.concat(forwarded), rest
+        return table.concat(forwarded), rest, line
       end
       forwarded[#forwarded + 1] = line .. "\r"
     end
@@ -798,7 +887,11 @@ function Emulator:_type(conn, data)
   local cr = data:find("\r", 1, true)
   local typed = ((cr and data:sub(1, cr - 1) or data):gsub("\n", ""))
   local rest = cr and data:sub(cr + 1) or ""
+  -- What is typed past the longest line is neither kept nor echoed.
+  typed = typed:sub(1, math.max(0, MAX_LINE - #(conn.input or "")))
   conn.input = (conn.input or "") .. typed
+  -- A tab separates words, but is not echoed.
+  local shown = typed:gsub("\t", "")
   if self.unresponsive then
     if cr then
       conn.input = ""
@@ -806,12 +899,12 @@ function Emulator:_type(conn, data)
     return rest
   end
   if not cr then
-    self:_echo(typed, "")
+    self:_echo(shown, "")
     return rest
   end
   local line = conn.input
   conn.input = ""
-  self:_echo(typed, "\r\n")
+  self:_echo(shown, "\r\n")
   local response, trait = self:handle(line, self.console)
   local after = nil
   if trait == "close" then
@@ -832,10 +925,14 @@ function Emulator:_type(conn, data)
   if self.statusDelayMs and line:upper():match("^%s*TOV GET STATUS") then
     delay = self.statusDelayMs
   end
-  local irWords = self.longIrDelayMs and line:upper():match("^%s*TOV SET %u+ %d+ IR SEND (.+)$")
+  local command = line:gsub("\t", " "):upper()
+  local longIrDelayMs = self.longIrDelayMs or (self:_on1_10_01() and LONG_IR_MS)
+  local irWords = longIrDelayMs and command:match("^%s*TOV SET %u+ %d+ IR SEND (.+)$")
+  if command:match("^%s*TOV SET %u+ %d+ IR SEND") and #line > MAX_IR_LINE then
+    delay = IR_REFUSAL_MS
   -- 16 burst pairs are 32 words, behind the Pronto header's 4.
-  if irWords and select(2, irWords:gsub("%S+", "")) > 36 then
-    delay = self.longIrDelayMs
+  elseif irWords and select(2, irWords:gsub("%S+", "")) > 36 then
+    delay = longIrDelayMs
   end
   if block and self.promptDelayMs > 0 then
     self:_print(body, { delayMs = delay })
@@ -851,6 +948,10 @@ end
 --- @param data string One write's bytes.
 function Emulator:receive(data)
   local conn = self.writer or self.port
+  if self.held then
+    table.insert(self.held, { writer = self.writer, data = data })
+    return
+  end
   local owner = self:_guestOwner()
   while data ~= "" do
     local guest = owner.guest
@@ -858,7 +959,7 @@ function Emulator:receive(data)
       if self.unresponsive then
         return
       end
-      local forwarded, rest = self:_scanGuest(guest, conn, data)
+      local forwarded, rest, token = self:_scanGuest(guest, conn, data)
       if forwarded ~= "" then
         table.insert(self.serialSends, { kind = guest.kind, id = guest.id, data = forwarded, guest = true })
         self:_toDevice(guest.kind, guest.id, forwarded)
@@ -871,6 +972,7 @@ function Emulator:receive(data)
         return
       end
       owner.guest = nil
+      self:_toDevice(guest.kind, guest.id, token)
       if self.exitInGuest == "close" then
         self:_hangUp(conn)
         return
@@ -897,7 +999,7 @@ end
 ---   the sender's connection is closed after the reply.
 function Emulator:handle(line, conn)
   table.insert(self.log, line)
-  local text = line:gsub("^%s+", ""):gsub("%s+$", "")
+  local text = line:gsub("\t", " "):gsub("^%s+", ""):gsub("%s+$", "")
   local upper = text:upper()
   if upper == "" then
     if self.answerBlank then
@@ -963,14 +1065,22 @@ function Emulator:handle(line, conn)
     return self:detailBlock(object, ids)
   end
   if object == "GPIO" then
-    local port, what = query:match("^(%d+) (%u+)$")
+    -- Words after the last one are ignored. Port 0 is all four.
+    local port, what = query:match("^(%d+) (%u+)")
     port = tonumber(port)
     if what == "LEVEL" or what == "STATUS" then
-      if not self.gpio[port] then
+      if port ~= 0 and not self.gpio[port] then
         return "[ERROR]Param range error."
       end
       if what == "STATUS" then
         return self:gpioBlock(port)
+      end
+      if port == 0 then
+        local levels = {}
+        for each = 1, 4 do
+          levels[each] = tostring(self.gpio[each].input)
+        end
+        return "[SUCCESS]Get all GPIO real input level: " .. table.concat(levels, " ") .. "."
       end
       return string.format("[SUCCESS]Get GPIO %02d real input level %d.", port, self.gpio[port].input)
     end
@@ -981,13 +1091,14 @@ function Emulator:handle(line, conn)
   if object == "WALL" then
     local wall = tonumber(query:match("^(%d+) STATUS"))
     if wall then
-      if wall < 1 or wall > 9 then
+      -- Wall 0 prints the same block as the others.
+      if wall > 9 then
         return "[ERROR]Video wall index range: 1~9."
       end
       return self:wallBlock()
     end
   end
-  if object and not GET_OBJECTS[object] then
+  if upper == "TOV GET" or (object and not GET_OBJECTS[object]) then
     if self.wording == "reference" then
       return unknown("GET")
     end
@@ -995,7 +1106,7 @@ function Emulator:handle(line, conn)
   end
   local setKind, setId, args = upper:match("^TOV SET (%u+) (%d+) (.*)$")
   if setKind == "DEC" or setKind == "ENC" then
-    return self:_setEndpoint(setKind, tonumber(setId), args, text)
+    return self:_setEndpoint(setKind, tonumber(setId), args, text, #line)
   end
   -- The PRESET and NETWORK commands are not implemented, so a valid one gets its
   -- family's error as well.
@@ -1003,7 +1114,7 @@ function Emulator:handle(line, conn)
   if family == "ENC" or family == "DEC" or family == "NETWORK" then
     return unknown(family)
   end
-  local port, keyword, value = upper:match("^TOV SET GPIO (%d+) (%u+) (%u+)$")
+  local port, keyword, value = upper:match("^TOV SET GPIO (%d+) (%u+) (%S+)$")
   if keyword == "LEVEL" or keyword == "DIR" then
     port = tonumber(port)
     if port > 4 then
@@ -1011,16 +1122,23 @@ function Emulator:handle(line, conn)
     end
     if keyword == "LEVEL" and GPIO_LEVELS[value] then
       if self.gpio[port] then
+        -- Driving a level makes an input an output.
         self.gpio[port].level = GPIO_LEVELS[value]
+        self.gpio[port].direction = "Out"
       end
       return string.format("[SUCCESS]Set GPIO %02d output level %d.", port, GPIO_LEVELS[value])
     end
-    if keyword == "DIR" and (value == "IN" or value == "OUT") then
-      if self.gpio[port] then
-        self.gpio[port].direction = value == "IN" and "In" or "Out"
+    if keyword == "DIR" and GPIO_DIRECTIONS[value] then
+      for each = port == 0 and 1 or port, port == 0 and 4 or port do
+        self.gpio[each].direction = GPIO_DIRECTIONS[value]
       end
-      return string.format("[SUCCESS]Set GPIO %02d as %s port.", port, value == "IN" and "In" or "Out")
+      local word = value == "IN" and "input" or "output"
+      if port == 0 then
+        return string.format("[SUCCESS]Set all GPIO as %s port.", word)
+      end
+      return string.format("[SUCCESS]Set GPIO %02d as %s port.", port, word)
     end
+    return unknown("SET GPIO")
   end
   local wall = upper:match("^TOV APPLY WALL (%d+) PRESET %d+$")
   if wall then
@@ -1028,9 +1146,27 @@ function Emulator:handle(line, conn)
     if wall < 1 or wall > 9 then
       return "[ERROR]Video wall index range: 1~9."
     end
+    if not self:_wallExists(wall) then
+      return string.format("[ERROR]Video wall %d does not exist.", wall)
+    end
     return "[SUCCESS]Apply preset: NULL."
   end
+  if upper == "TOV SET" or upper:match("^TOV SET %S") then
+    return '[ERROR]Unknown parameter. Type "HELP" for more reference.'
+  end
   return "[ERROR]Command not found."
+end
+
+--- Whether a decoder is assigned to a video wall.
+--- @private
+--- @param wall integer The wall number.
+function Emulator:_wallExists(wall)
+  for _, decoder in pairs(self.decoders) do
+    if decoder.wall == wall then
+      return true
+    end
+  end
+  return false
 end
 
 --- Handles TOV SET ENC|DEC <id> <args>.
@@ -1038,11 +1174,14 @@ end
 --- @param id integer The endpoint id, or 0 for every endpoint of the kind.
 --- @param args string What follows the id, in capitals.
 --- @param text string The whole command as it was typed.
+--- @param length integer How long the line was as it was typed.
 --- @return string|nil response The reply text, or nil for no reply at all.
-function Emulator:_setEndpoint(kind, id, args, text)
+function Emulator:_setEndpoint(kind, id, args, text, length)
   local endpoints = kind == "ENC" and self.encoders or self.decoders
   local noun = kind == "ENC" and "encoder" or "decoder"
   local title = kind == "ENC" and "Encoder" or "Decoder"
+  -- How firmware 1.10.01 named the endpoint or endpoints in its newer replies.
+  local named = id == 0 and string.format("all %ss", noun) or string.format("%s %03d", noun, id)
   local targets = {}
   if id == 0 then
     targets = sortedIds(endpoints)
@@ -1053,13 +1192,15 @@ function Emulator:_setEndpoint(kind, id, args, text)
   end
   local function offline()
     for _, targetId in ipairs(targets) do
-      if not endpoints[targetId].online then
+      if not self:_reaches(endpoints[targetId]) then
         return string.format("[ERROR]%s %03d is offline.", title, targetId)
       end
     end
   end
+  -- Where a word ends in one of these, the rest of the line is ignored.
+  local words = args .. " "
   if kind == "DEC" then
-    local encoder, signal = args:match("^SWITCH (%d+) (%u+%d*)$")
+    local encoder, signal = words:match("^SWITCH (%d+) (%u+%d*) ")
     if encoder then
       encoder = tonumber(encoder)
       if signal ~= "ALL" and not SIGNAL_FIELDS[signal] then
@@ -1076,6 +1217,10 @@ function Emulator:_setEndpoint(kind, id, args, text)
             return string.format("[ERROR]Decoder %03d can not change source in guest mode.", targetId)
           end
         end
+      end
+      local err = offline()
+      if err then
+        return err
       end
       for _, targetId in ipairs(targets) do
         self:switch(targetId, encoder, signal)
@@ -1095,61 +1240,92 @@ function Emulator:_setEndpoint(kind, id, args, text)
       end
       return string.format("[SUCCESS]Set decoder %03d %s from encoder %03d.", id, SIGNAL_WORDS[signal], encoder)
     end
-    local output = args:match("^OUTPUT (%u+)$")
+    local output = words:match("^OUTPUT (%u+) ")
     if output == "ON" or output == "OFF" then
       for _, targetId in ipairs(targets) do
         endpoints[targetId].output = output == "ON"
       end
       return string.format("[SUCCESS]Set decoder %03d output %s.", id, output:lower())
     end
-    local mute = args:match("^OUTPUT MUTE (%u+)$")
+    local mute = words:match("^OUTPUT MUTE (%u+) ")
     if mute == "ON" or mute == "OFF" then
       for _, targetId in ipairs(targets) do
         endpoints[targetId].mute = mute == "ON"
       end
       return string.format("[SUCCESS]Set decoder %03d output mute %s.", id, mute:lower())
     end
-    local osd = args:match("^OUTPUT OSD (%u+)$")
+    local osd = words:match("^OUTPUT OSD (%u+) ")
     if osd == "ON" or osd == "OFF" then
       return string.format("[SUCCESS]%s OSD on decoder %03d.", osd == "ON" and "Show" or "Hide", id)
     end
-    local resolution = tonumber(args:match("^OUTPUT RESOLUTION (%d+)$"))
-    if resolution and RESOLUTIONS[resolution + 1] then
-      for _, targetId in ipairs(targets) do
-        endpoints[targetId].resolution = resolution
+    local resolution = tonumber(words:match("^OUTPUT RESOLUTION (%d+) "))
+    if resolution then
+      if not RESOLUTIONS[resolution + 1] then
+        return '[ERROR]DEC param out of range. Type "HELP" for more reference.'
       end
+      -- The status blocks show the old resolution for about a second.
+      C4:SetTimer(1000, function()
+        for _, targetId in ipairs(targets) do
+          if endpoints[targetId] then
+            endpoints[targetId].resolution = resolution
+          end
+        end
+      end)
       return string.format("[SUCCESS]Set decoder %03d resolution to %s.", id, RESOLUTIONS[resolution + 1])
     end
-    local mode = args:match("^MODE (%u+)$")
+    local mode = words:match("^MODE (%u+) ")
     if mode == "MX" or mode == "VW" then
       -- The reference takes id 000 only "where broadcast is supported" and does
       -- not say whether MODE is; it is taken to be.
+      for _, targetId in ipairs(targets) do
+        if mode == "VW" and not endpoints[targetId].wall then
+          return string.format("[ERROR]Decoder %03d not assign to video wall.", targetId)
+        end
+      end
       for _, targetId in ipairs(targets) do
         endpoints[targetId].mode = mode
       end
       return string.format("[SUCCESS]Set decoder %03d to %s mode.", id, mode == "VW" and "video wall" or "matrix")
     end
   else
-    local input = args:match("^AUDIO INPUT (%u+)$")
+    local input = words:match("^AUDIO INPUT (%u+) ")
     if input == "HDMI" or input == "ANA" then
       for _, targetId in ipairs(targets) do
         endpoints[targetId].audioInput = input
       end
-      return string.format("[SUCCESS]Set encoder %03d audio select %s.", id, input)
+      return string.format("[SUCCESS]Set encoder %03d audio select %s.", id, AUDIO_INPUTS[input])
     end
-    local decoder = args:match("^EDID COPY (%d+)$")
+    local decoder = tonumber(args:match("^EDID COPY (%d+)$"))
     if decoder then
-      return string.format("[SUCCESS]Copy decoder %03d edid to encoder %03d.", tonumber(decoder), id)
+      -- The EDID comes from the display on the decoder.
+      if not (self.decoders[decoder] and self.decoders[decoder].hdmi) then
+        return string.format("[ERROR]Decoder %03d not connect.", decoder)
+      end
+      for _, targetId in ipairs(targets) do
+        endpoints[targetId].edid = string.format("CP%03d", decoder)
+        endpoints[targetId].edidCopiedAt = Local.now()
+      end
+      return string.format("[SUCCESS]Copy decoder %03d edid to encoder %03d.", decoder, id)
+    end
+    -- The other defaults were never set, so what names them is not known.
+    if tonumber(args:match("^EDID DEFAULT (%d+)$")) == 0 then
+      for _, targetId in ipairs(targets) do
+        endpoints[targetId].edid = "DF000"
+      end
+      return string.format("[SUCCESS]Set encoder %03d edid with default edid: 1080P,Stereo Audio 2.0 SDR.", id)
     end
   end
-  local words = args:match("^IR SEND (.+)$")
-  if words then
+  local code = args:match("^IR SEND (.+)$") or (args == "IR SEND" and "")
+  if code then
+    if length > MAX_IR_LINE then
+      return "[ERROR]IR data format is illegal."
+    end
     local err = offline()
     if err then
       return err
     end
-    table.insert(self.irSends, { kind = kind, id = id, words = words })
-    return string.format("[SUCCESS]Send IR data to %s %03d done.", noun, id)
+    table.insert(self.irSends, { kind = kind, id = id, words = code })
+    return string.format("[SUCCESS]Send IR data to %s done.", named)
   end
   local hex = args:match("^SENDGUEST HEX (.+)$")
   local ascii = args:match("^SENDGUEST ASCII (.+)$")
@@ -1172,8 +1348,19 @@ function Emulator:_setEndpoint(kind, id, args, text)
     table.insert(self.cecSends, { kind = kind, id = id, bytes = cec })
     return string.format("[SUCCESS]Send CEC data to %s %03d done.", noun, id)
   end
-  local state, baud, bits = args:match("^GUEST (%u+) BR (%d) BIT (%w+)$")
+  local state, baud, bits = args:match("^GUEST (%u+) BR (%d+) BIT (%w+)$")
   if state == "ON" or state == "OFF" then
+    if tonumber(baud) > 9 then
+      return "[ERROR]Baudrate value error."
+    end
+    local dataBits = tonumber(bits:match("^%d"))
+    if not dataBits or dataBits < 5 or dataBits > 8 then
+      return "[ERROR]Data bits: 5~8."
+    end
+    local err = offline()
+    if err then
+      return err
+    end
     for _, targetId in ipairs(targets) do
       endpoints[targetId].guest = { enabled = state == "ON", baudIndex = tonumber(baud), bits = bits:lower() }
       endpoints[targetId].listenerBackAt = Local.now() + 1000
@@ -1183,13 +1370,14 @@ function Emulator:_setEndpoint(kind, id, args, text)
   if args == "GUEST" then
     for _, targetId in ipairs(targets) do
       if not endpoints[targetId].guest.enabled then
-        -- Seen for an encoder; a decoder's is the same sentence about a decoder.
+        -- Firmware 1.10.01 swaps GUEST and ON in its hint.
         return string.format(
-          '[ERROR]Enable %s %03d serial guest mode first by "SET %s [%s] GUEST ON BR [br] BIT [bit]".',
+          '[ERROR]Enable %s %03d serial guest mode first by "SET %s [%s] %s BR [br] BIT [bit]".',
           noun,
           targetId,
           kind,
-          kind:lower()
+          kind:lower(),
+          self:_on1_10_01() and "ON GUEST" or "GUEST ON"
         )
       end
       if endpoints[targetId].guestPortDown or Local.now() < (endpoints[targetId].listenerBackAt or 0) then
@@ -1208,17 +1396,35 @@ function Emulator:_setEndpoint(kind, id, args, text)
     return nil
   end
   if args == "REBOOT" then
+    local reboot = self.rebootMs
+    if reboot then
+      for _, targetId in ipairs(targets) do
+        C4:SetTimer(reboot.offline, function()
+          self:setOnline(kind, targetId, false)
+        end)
+        C4:SetTimer(reboot.online, function()
+          self:setOnline(kind, targetId, true)
+        end)
+      end
+    end
     return string.format("[SUCCESS]Set %s %03d reboot and apply all the new config.", noun, id)
   end
-  if args == "LED ON 90" then
-    return string.format("[SUCCESS]Set %s %03d LED 90 seconds auto off.", kind == "ENC" and "input" or "output", id)
+  local seconds = tonumber(words:match("^LED ON (%d+) "))
+  if seconds then
+    return string.format("[SUCCESS]Flash power LED on %s and keep %d seconds.", named, seconds)
   end
-  local relay, contact = args:match("^RELAY ([12]) (%u+)$")
+  local relay, contact = args:match("^RELAY (%d+) (%u+)$")
+  if relay and relay ~= "1" and relay ~= "2" then
+    return "[ERROR]IO number error."
+  end
   if contact == "OPEN" or contact == "CLOSE" then
     return string.format("[SUCCESS]Set %s %03d Relay %s %s.", noun, id, relay, contact:lower())
   end
-  local pin, level = args:match("^IO ([12]) OUT ([01])$")
-  if pin then
+  local pin, level = args:match("^IO (%d+) OUT (%d+)$")
+  if pin and pin ~= "1" and pin ~= "2" then
+    return "[ERROR]IO number error."
+  end
+  if level == "0" or level == "1" then
     return string.format("[SUCCESS]Set %s %03d IO %s output level %s.", noun, id, pin, level)
   end
   return unknown(kind)
@@ -1270,7 +1476,56 @@ end
 --- Sets an endpoint's reachability.
 function Emulator:setOnline(kind, id, online)
   local endpoint = (kind == "ENC" and self.encoders or self.decoders)[id]
-  endpoint.online = online
+  if endpoint then
+    endpoint.online = online
+  end
+end
+
+--- The controller's network is back after being down: it lists every endpoint
+--- offline, and refuses what it refuses for an offline one, until it has found them.
+--- @param ms number|nil How long from now; `networkReturnMs` by default.
+function Emulator:networkReturned(ms)
+  self.endpointsBackAt = Local.now() + (ms or self.networkReturnMs)
+end
+
+--- Cuts the controller's network with its connections left open. What its clients
+--- write from then on reaches it when the network returns, as TCP sends it again.
+function Emulator:cutNetwork()
+  self.held = {}
+end
+
+--- Ends cutNetwork().
+--- @param ms number|nil As for networkReturned().
+function Emulator:restoreNetwork(ms)
+  local held = self.held
+  self.held = nil
+  self:networkReturned(ms)
+  for _, write in ipairs(held) do
+    self.writer = write.writer
+    self:receive(write.data)
+  end
+  self.writer = nil
+end
+
+--- Whether the controller reaches an endpoint.
+--- @private
+--- @param endpoint table The endpoint.
+--- @return boolean reached
+function Emulator:_reaches(endpoint)
+  return endpoint.online and Local.now() >= self.endpointsBackAt
+end
+
+--- Whether an encoder has a signal from its source, which drops it for some seconds
+--- to read an EDID that was copied to the encoder. One that is gone reads as having
+--- none; while the controller's network is back and it has not found its endpoints,
+--- each still reads the signal or display it had.
+--- @private
+--- @param encoder table The encoder.
+--- @return boolean signal
+function Emulator:_hasSignal(encoder)
+  local timing, since = self.edidSignalMs, Local.now() - (encoder.edidCopiedAt or -math.huge)
+  local reading = timing and since >= timing.off and since < timing.on
+  return encoder.online and encoder.signal and not reading
 end
 
 --- Removes an endpoint from the system (as TOV SET ... DELETE would).
@@ -1409,7 +1664,7 @@ function Fixtures.network(emu, opts)
         if emu.banner == "prompt" then
           greeting = PROMPT
         elseif emu.banner then
-          greeting = TELNET_OPTIONS .. GREETING
+          greeting = TELNET_OPTIONS .. greetingFor(emu:_version())
         end
         if greeting and emu.bannerDelayMs > 0 then
           -- What the client sends meanwhile is read once it has been greeted.
