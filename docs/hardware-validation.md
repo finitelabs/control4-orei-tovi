@@ -32,7 +32,9 @@ action cover most of the checks.
 
 Keep raw captures, the API reference and other drivers' files out of the
 repository. A test fixture made from a capture has the names, addresses and
-other details of the site it came from taken out. A change to how
+other details of the site it came from taken out. Nothing in the repository
+names that site, its people or its network, or describes other drivers'
+implementations. A change to how
 `src/tovi/session.lua` connects keeps `test/test_session_replay.lua`, which
 replays real exchanges, and `test/test_session_fuzz.lua` passing.
 
