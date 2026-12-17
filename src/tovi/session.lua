@@ -190,7 +190,8 @@ local GUEST_ANSWER_QUIET_MS = 200
 
 --- How long a device that has not answered is listened to after a write before
 --- a stay in guest mode ends early for urgent work, such as a route, that is
---- waiting. A device on a decoder's port answers within a tenth of a second.
+--- waiting. Devices on a decoder's port have answered in 45 to 70 ms; a reply
+--- later than this is lost while a route waits.
 local GUEST_SILENT_MS = 300
 
 --- How long a device gets to object to the line that EXITGUEST left unfinished,
@@ -207,9 +208,15 @@ local GUEST_EXIT_IN_DATA = "The bytes hold EXITGUEST"
 --- Why an entry was answered with a prompt and no [ERROR].
 local GUEST_NOT_ENTERED = "The controller did not enter guest mode"
 
---- URGENT is for the matrix's own controls a person waits on, such as routes. It
---- goes ahead of HIGH, which device pass-through uses: a serial send holds the
---- command line for a second or more, and a device driver can keep several queued.
+--- URGENT is for what a person waits on at a decoder: routes, its output, mute and
+--- display power. It goes ahead of HIGH, which device pass-through uses: a serial
+--- send holds the command line for a second or more, and a device driver can keep
+--- several queued.
+--- How many urgent commands queued after a pass-through command may go ahead of
+--- it before it goes next: more than a room selection sends, so a source change
+--- goes ahead whole, but routing many decoders cannot hold IR and serial off.
+local URGENT_AHEAD = 8
+
 --- @enum SessionPriority
 local Priority = {
   URGENT = 1,
@@ -229,6 +236,7 @@ local Priority = {
 --- @field sentMs number|nil When it was written.
 --- @field exchange SessionExchange|nil For bytes sent in guest mode: the command is the entry.
 --- @field stayWaited boolean|nil Whether it waited through a stay in guest mode, so no stay begins before it is sent.
+--- @field overtaken integer|nil How many urgent commands queued after it have been sent while it waited.
 
 --- @class SessionExchange
 --- @field kind EndpointKind The endpoint kind.
@@ -1054,10 +1062,22 @@ function Session:_pump()
     end
   end
   -- Only commands carry stayWaited, so while one waits there is a command to send.
-  local nextIndex = nil
+  local nextIndex, nextPriority = nil, nil
   for i, queued in ipairs(self._queue) do
-    if not (stayHeld and queued.exchange) and (not nextIndex or queued.priority < self._queue[nextIndex].priority) then
-      nextIndex = i
+    local priority = queued.priority
+    if priority == Priority.HIGH and (queued.overtaken or 0) >= URGENT_AHEAD then
+      priority = Priority.URGENT
+    end
+    if not (stayHeld and queued.exchange) and (not nextPriority or priority < nextPriority) then
+      nextIndex, nextPriority = i, priority
+    end
+  end
+  if self._queue[nextIndex].priority == Priority.URGENT then
+    for i = 1, nextIndex - 1 do
+      local queued = self._queue[i]
+      if queued.priority == Priority.HIGH then
+        queued.overtaken = (queued.overtaken or 0) + 1
+      end
     end
   end
   local request = table.remove(self._queue, nextIndex)

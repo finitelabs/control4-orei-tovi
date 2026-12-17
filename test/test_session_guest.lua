@@ -10,8 +10,8 @@
 -- nothing else waits. The stay ends the reply wait after the last write, or 200 ms
 -- after the device has answered when other work waits, or 300 ms after the last
 -- write when a route waits and the device has not answered. A route goes ahead
--- of serial sends, and what waited through a stay runs before the next stay
--- begins. EXITGUEST goes
+-- of serial sends, but no more than eight urgent commands go ahead of any one,
+-- and what waited through a stay runs before the next stay begins. EXITGUEST goes
 -- out alone, bytes ahead of its verdict still go to the receiver, and only
 -- behind the verdict does a bare CR bring the prompt back. With no verdict in a
 -- second, the CR goes out anyway and the session synchronizes as after a
@@ -361,6 +361,31 @@ do
   h.wrote()
   h.session:feed(GPIO_REPLY)
   T.eq("a serial send still goes ahead of a status poll queued before it", h.wrote(), { ENTRY .. "\r" })
+
+  h = ready()
+  h.session:request("TOV GET GPIO 1 LEVEL")
+  h.session:request("TOV SET DEC 001 SWITCH 001 VIDEO", { priority = URGENT })
+  h.send("PWR?\r", { priority = HIGH })
+  for i = 2, 11 do
+    h.session:request(string.format("TOV SET DEC %03d SWITCH 001 VIDEO", i), { priority = URGENT })
+  end
+  h.wrote()
+  h.session:feed(GPIO_REPLY)
+  local sent = {}
+  for _ = 1, 10 do
+    local command = h.wrote()[1]
+    sent[#sent + 1] = command
+    if command == ENTRY .. "\r" then
+      break
+    end
+    h.session:feed(command .. "\n[SUCCESS]Set.\r\n\r\n" .. PROMPT)
+  end
+  T.eq(
+    "an urgent command queued before a send does not count against it",
+    sent[1],
+    "TOV SET DEC 001 SWITCH 001 VIDEO\r"
+  )
+  T.eq("eight queued after it go ahead of it, and then it goes", { #sent, sent[#sent] }, { 10, ENTRY .. "\r" })
 end
 
 T.section("A route ends the stay for a device that does not answer")
@@ -522,6 +547,29 @@ do
   h.session:feed("\r\n" .. PROMPT)
   Local.advance(400)
   T.eq("and a route asked meanwhile still goes ahead of it", h.wrote(), { "EXITGUEST", "\r", ROUTE .. "\r" })
+
+  h = ready()
+  enter(h, "PWR?\r", { waitMs = 200 })
+  h.wrote()
+  h.send("PWR?\r", { id = 4, priority = HIGH })
+  for id = 1, 8 do
+    h.session:request(string.format("TOV GET DEC %03d STATUS", id), { priority = LOW })
+  end
+  Local.advance(200)
+  leave(h)
+  local sent = { h.wrote()[3] }
+  for _ = 1, 7 do
+    h.session:feed(sent[#sent] .. "\n[SUCCESS]Status.\r\n\r\n" .. PROMPT)
+    sent[#sent + 1] = h.wrote()[1]
+  end
+  T.eq("eight commands that waited through a stay go first", sent[8], "TOV GET DEC 008 STATUS\r")
+  h.session:request(ROUTE, { priority = URGENT })
+  h.session:feed(sent[8] .. "\n[SUCCESS]Status.\r\n\r\n" .. PROMPT)
+  T.eq(
+    "and do not count against the send they held back, so a route still goes ahead of it",
+    h.wrote(),
+    { ROUTE .. "\r" }
+  )
 end
 
 T.section("Output still arriving behind the entry holds the wait")

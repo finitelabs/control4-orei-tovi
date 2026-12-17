@@ -528,7 +528,7 @@ do
   Local.advance(1000)
 end
 
-T.section("Serial, Two-Way: a route waits a third of a second for a device that does not answer")
+T.section("Serial, Two-Way: a route cuts short the turn of a device that does not answer")
 do
   emu.decoders[1].device = nil
   ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
@@ -548,7 +548,7 @@ do
   Local.advance(1000)
 end
 
-T.section("Serial, Two-Way: routes, output and mute go ahead of a serial send asked before them")
+T.section("Serial, Two-Way: routes, output, mute and display power go ahead of a serial send asked before them")
 do
   emu.decoders[1].device = "echo"
   local DECODER = "Decoder 1 - RX1"
@@ -583,6 +583,14 @@ do
         ExecuteCommand("Decoder Mute", { Decoder = DECODER, State = "Off" })
       end,
     },
+    {
+      "display power",
+      function()
+        ExecuteCommand("Display Power", { Decoder = DECODER, State = "Off" })
+      end,
+      "TOV SET DEC 001 CEC SEND 40 36",
+      function() end,
+    },
   }) do
     ExecuteCommand("Send IR", { Endpoint = DECODER, ["Pronto Code"] = LONG })
     Local.advance(500)
@@ -605,8 +613,8 @@ end
 
 T.section("Serial, Two-Way: a device driver that sends again as soon as it has its reply")
 do
-  -- Like a TV driver: one command at a time, the next 100 ms after the reply, or
-  -- after 2 s with none.
+  -- One command at a time: the next 100 ms after the reply, or 2 s after the
+  -- send when none comes.
   local QUERY, REPLY = "ka 01 ff\r", "a 01 OK01x"
   emu.decoders[1].device = function(bytes)
     return bytes == QUERY and REPLY or nil
@@ -614,7 +622,10 @@ do
   Local.resetRecords()
   local from, before = #emu.log, entries()
   local sends, replies, latencies = 0, 0, {}
-  local sentAt, nextAt = nil, Local.now()
+  --- @type number|nil
+  local sentAt = nil
+  --- @type number|nil
+  local nextAt = Local.now()
   local stop = Local.now() + 30 * 1000
   while Local.now() < stop do
     if nextAt and Local.now() >= nextAt then

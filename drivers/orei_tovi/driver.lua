@@ -2244,7 +2244,7 @@ function EC.Display_Power(tParams)
   local _, id = endpointParam(tParams, "Decoder", DEC)
   if id then
     local frame = Select(tParams, "State") == "Off" and CEC_DISPLAY_OFF or CEC_DISPLAY_ON
-    sendCommand(Protocol.cecSend(DEC, id, frame), HIGH)
+    sendCommand(Protocol.cecSend(DEC, id, frame), URGENT)
   end
 end
 
