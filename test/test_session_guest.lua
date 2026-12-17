@@ -8,7 +8,10 @@
 -- bytes go out as they are, with no CR added, what arrives goes to the receiver
 -- as it arrives, and sends for the same port go out in the same stay while
 -- nothing else waits. The stay ends the reply wait after the last write, or 200 ms
--- after the device has answered when other work waits. EXITGUEST goes
+-- after the device has answered when other work waits, or 300 ms after the last
+-- write when a route waits and the device has not answered. A route goes ahead
+-- of serial sends, and what waited through a stay runs before the next stay
+-- begins. EXITGUEST goes
 -- out alone, bytes ahead of its verdict still go to the receiver, and only
 -- behind the verdict does a bare CR bring the prompt back. With no verdict in a
 -- second, the CR goes out anyway and the session synchronizes as after a
@@ -65,6 +68,7 @@ local function ready()
           h.received[#h.received + 1] = received
         end,
         waitMs = opts.waitMs,
+        priority = opts.priority,
       })
       :next(function()
         result.ok = true
@@ -298,7 +302,7 @@ do
   Local.advance(1)
   T.eq("then EXITGUEST", h.wrote(), { "EXITGUEST" })
   leave(h)
-  T.eq("the waiting command goes first, by its priority", h.wrote()[2], "TOV SET DEC 003 SWITCH 002 VIDEO\r")
+  T.eq("the command that waited goes first", h.wrote()[2], "TOV SET DEC 003 SWITCH 002 VIDEO\r")
   h.session:feed(
     "TOV SET DEC 003 SWITCH 002 VIDEO\r\n[SUCCESS]Set decoder 003 video from encoder 002.\r\n\r\n" .. PROMPT
   )
@@ -327,6 +331,174 @@ do
   h.session:feed("VOL=22\r")
   Local.advance(200)
   T.eq("once it has, and gone quiet, the stay ends", h.wrote(), { "EXITGUEST" })
+end
+
+local URGENT, HIGH, LOW = Session.Priority.URGENT, Session.Priority.HIGH, Session.Priority.LOW
+local ROUTE = "TOV SET DEC 003 SWITCH 002 VIDEO"
+local GPIO_REPLY = "TOV GET GPIO 1 LEVEL\r\n[SUCCESS]Get GPIO 01 real input level 1.\r\n\r\n" .. PROMPT
+
+T.section("A route goes ahead of serial sends waiting for the line")
+do
+  local h = ready()
+  h.session:request("TOV GET GPIO 1 LEVEL")
+  h.send("PWR?\r", { priority = HIGH })
+  h.send("PWR?\r", { id = 4, priority = HIGH })
+  h.session:request("TOV SET DEC 003 CEC SEND 0436", { priority = HIGH })
+  h.session:request(ROUTE, { priority = URGENT })
+  h.session:request("TOV SET DEC 003 OUTPUT ON", { priority = URGENT })
+  h.wrote()
+  h.session:feed(GPIO_REPLY)
+  T.eq("the route goes next, ahead of what was queued before it", h.wrote(), { ROUTE .. "\r" })
+  h.session:feed(ROUTE .. "\r\n[SUCCESS]Set decoder 003 video from encoder 002.\r\n\r\n" .. PROMPT)
+  T.eq("urgent commands keep their order", h.wrote(), { "TOV SET DEC 003 OUTPUT ON\r" })
+  h.session:feed("TOV SET DEC 003 OUTPUT ON\r\n[SUCCESS]Set decoder 003 output on.\r\n\r\n" .. PROMPT)
+  T.eq("then the serial send, first of what is left", h.wrote(), { ENTRY .. "\r" })
+
+  h = ready()
+  h.session:request("TOV GET GPIO 1 LEVEL")
+  h.session:request("TOV GET STATUS", { priority = LOW })
+  h.send("PWR?\r", { priority = HIGH })
+  h.wrote()
+  h.session:feed(GPIO_REPLY)
+  T.eq("a serial send still goes ahead of a status poll queued before it", h.wrote(), { ENTRY .. "\r" })
+end
+
+T.section("A route ends the stay for a device that does not answer")
+do
+  local h = ready()
+  enter(h, "PWR?\r")
+  h.wrote()
+  Local.advance(100)
+  h.session:request(ROUTE, { priority = URGENT })
+  Local.advance(199)
+  T.eq("the device gets 300 ms from the write", h.wrote(), {})
+  Local.advance(1)
+  T.eq("then the stay ends for the route", h.wrote(), { "EXITGUEST" })
+  leave(h)
+  T.eq("which goes next", h.wrote(), { "\r", ROUTE .. "\r" })
+
+  h = ready()
+  enter(h, "PWR?\r")
+  h.wrote()
+  Local.advance(500)
+  h.session:request(ROUTE, { priority = URGENT })
+  T.eq("a route asked once the 300 ms are over ends it at once", h.wrote(), { "EXITGUEST" })
+
+  h = ready()
+  enter(h, "PWR?\r")
+  h.wrote()
+  Local.advance(200)
+  h.send("VOL?\r")
+  T.eq("a send that joins the stay", h.wrote(), { "VOL?\r" })
+  h.session:request(ROUTE, { priority = URGENT })
+  Local.advance(299)
+  T.eq("starts the 300 ms again", h.wrote(), {})
+  Local.advance(1)
+  T.eq("from its write", h.wrote(), { "EXITGUEST" })
+
+  h = ready()
+  enter(h, "PWR?\r")
+  h.wrote()
+  h.session:request(ROUTE, { priority = URGENT })
+  Local.advance(250)
+  h.session:feed("PWR=")
+  Local.advance(150)
+  T.eq("a device that has begun to answer is not cut off", h.wrote(), {})
+  h.session:feed("ON\r")
+  Local.advance(199)
+  T.eq("it has 200 ms of quiet to finish in", h.wrote(), {})
+  Local.advance(1)
+  T.eq("as with any work waiting", { h.wrote(), table.concat(h.received) }, { { "EXITGUEST" }, "PWR=ON\r" })
+
+  h = ready()
+  enter(h, "PWR?\r")
+  h.wrote()
+  h.session:request("TOV GET STATUS", { priority = LOW })
+  Local.advance(999)
+  T.eq("a status poll leaves a device that has not answered the whole wait", h.wrote(), {})
+  Local.advance(1)
+  T.eq("and the stay ends with it", h.wrote(), { "EXITGUEST" })
+
+  h = ready()
+  enter(h, "PWR?\r")
+  h.wrote()
+  Local.advance(800)
+  h.session:feed("PWR=ON\r")
+  T.eq("with nothing waiting, a reply late in the wait reaches the receiver", h.received, { "PWR=ON\r" })
+  Local.advance(199)
+  T.eq("and the stay goes on to its end", h.wrote(), {})
+  Local.advance(1)
+  T.eq("a second after the write", h.wrote(), { "EXITGUEST" })
+end
+
+T.section("What waited through a stay goes before the next one")
+do
+  -- A device driver that sends its next command 100 ms after each reply.
+  local h = ready()
+  enter(h, "ka 01 ff\r", { priority = HIGH })
+  h.wrote()
+  local polled = false
+  h.session:request("TOV GET STATUS", { priority = LOW }):next(function()
+    polled = true
+  end)
+  h.session:feed("a 01 OK01x")
+  Local.advance(100)
+  local nextSend = h.send("ka 01 ff\r", { priority = HIGH })
+  T.eq("a send for the port while a poll waits is queued", h.wrote(), {})
+  Local.advance(100)
+  T.eq("the stay ends for the poll", h.wrote(), { "EXITGUEST" })
+  leave(h)
+  T.eq("which goes before the send, whose priority is higher", h.wrote(), { "\r", "TOV GET STATUS\r" })
+  h.session:feed("TOV GET STATUS\r\nstatus\r\n\r\n" .. PROMPT)
+  T.eq("and is answered", polled, true)
+  T.eq("then the send enters again", h.wrote(), { ENTRY .. "\r" })
+  h.session:feed(ENTRY .. "\r\n")
+  Local.advance(550)
+  T.eq("and goes out", { nextSend.ok, h.wrote() }, { true, { "\r", "ka 01 ff\r" } })
+  for _ = 1, 5 do
+    h.session:feed("a 01 OK01x")
+    Local.advance(100)
+    h.send("ka 01 ff\r", { priority = HIGH })
+  end
+  T.eq("with nothing else waiting, the sends after it share its stay", #h.wrote(), 5)
+
+  h = ready()
+  enter(h, "PWR?\r")
+  h.wrote()
+  h.session:request("TOV GET STATUS", { priority = LOW })
+  h.send("PWR?\r", { id = 4, priority = HIGH })
+  h.session:feed("PWR=ON\r")
+  Local.advance(200)
+  T.eq("a stay that ends for another port's send", h.wrote(), { "EXITGUEST" })
+  leave(h)
+  T.eq("lets the poll that waited through it go first", h.wrote(), { "\r", "TOV GET STATUS\r" })
+
+  h = ready()
+  enter(h, "PWR?\r", { waitMs = 200 })
+  h.wrote()
+  h.session:request("TOV GET STATUS", { priority = LOW })
+  h.send("PWR?\r", { priority = HIGH })
+  Local.advance(200)
+  T.eq("at the end of the wait", h.wrote(), { "EXITGUEST" })
+  h.session:feed(EXITED)
+  h.session:request("TOV GET GPIO 1 LEVEL", { priority = LOW })
+  h.session:feed("\r\n" .. PROMPT)
+  Local.advance(400)
+  T.eq("the poll that waited goes first", h.wrote(), { "\r", "TOV GET STATUS\r" })
+  h.session:feed("TOV GET STATUS\r\nstatus\r\n\r\n" .. PROMPT)
+  T.eq("but a command asked after the stay ended waits by its priority", h.wrote(), { ENTRY .. "\r" })
+
+  h = ready()
+  enter(h, "PWR?\r", { waitMs = 200 })
+  h.wrote()
+  h.session:request("TOV GET STATUS", { priority = LOW })
+  h.send("PWR?\r", { priority = HIGH })
+  Local.advance(200)
+  h.session:feed(EXITED)
+  h.session:request(ROUTE, { priority = URGENT })
+  h.session:feed("\r\n" .. PROMPT)
+  Local.advance(400)
+  T.eq("and a route asked meanwhile still goes ahead of it", h.wrote(), { "EXITGUEST", "\r", ROUTE .. "\r" })
 end
 
 T.section("Output still arriving behind the entry holds the wait")

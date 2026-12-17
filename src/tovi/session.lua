@@ -75,8 +75,11 @@
 -- in guest mode goes to the exchange's receiver. Sends for the same port join
 -- the stay while nothing else waits, and the stay ends the reply wait after the
 -- last write, or once the device has answered and gone quiet while other work
--- waits. It ends as the connect does: EXITGUEST alone, its verdict, then a bare
--- CR and the prompt. Bytes that hold EXITGUEST are refused before anything is
+-- waits. While urgent work such as a route waits, a device that has not
+-- answered gets GUEST_SILENT_MS. It ends as the connect does: EXITGUEST alone,
+-- its verdict, then a bare CR and the prompt. The commands that waited through
+-- a stay run before the next stay begins, so a device driver that keeps sending
+-- cannot hold them off. Bytes that hold EXITGUEST are refused before anything is
 -- written, since the controller would leave guest mode at it and run the rest.
 --
 -- The transport is injected (write function + feed()), so the same session runs
@@ -185,6 +188,11 @@ local GUEST_WAIT_MS = ONE_SECOND
 --- guest mode ends early for other work that is waiting.
 local GUEST_ANSWER_QUIET_MS = 200
 
+--- How long a device that has not answered is listened to after a write before
+--- a stay in guest mode ends early for urgent work, such as a route, that is
+--- waiting. A device on a decoder's port answers within a tenth of a second.
+local GUEST_SILENT_MS = 300
+
 --- How long a device gets to object to the line that EXITGUEST left unfinished,
 --- before the bytes meant for it go out.
 local GUEST_LINE_END_MS = 250
@@ -199,11 +207,15 @@ local GUEST_EXIT_IN_DATA = "The bytes hold EXITGUEST"
 --- Why an entry was answered with a prompt and no [ERROR].
 local GUEST_NOT_ENTERED = "The controller did not enter guest mode"
 
+--- URGENT is for the matrix's own controls a person waits on, such as routes. It
+--- goes ahead of HIGH, which device pass-through uses: a serial send holds the
+--- command line for a second or more, and a device driver can keep several queued.
 --- @enum SessionPriority
 local Priority = {
-  HIGH = 1,
-  NORMAL = 2,
-  LOW = 3,
+  URGENT = 1,
+  HIGH = 2,
+  NORMAL = 3,
+  LOW = 4,
 }
 
 --- @class SessionRequest
@@ -216,6 +228,7 @@ local Priority = {
 --- @field queuedMs number|nil When it was queued.
 --- @field sentMs number|nil When it was written.
 --- @field exchange SessionExchange|nil For bytes sent in guest mode: the command is the entry.
+--- @field stayWaited boolean|nil Whether it waited through a stay in guest mode, so no stay begins before it is sent.
 
 --- @class SessionExchange
 --- @field kind EndpointKind The endpoint kind.
@@ -237,6 +250,7 @@ local Priority = {
 --- @field recent string The end of what was received in this stay, for a verdict or a reply split across reads.
 --- @field answered boolean Whether the device has sent anything since the last write.
 --- @field quiet boolean Whether it has been quiet since, for GUEST_ANSWER_QUIET_MS.
+--- @field listened boolean Whether GUEST_SILENT_MS have passed since the last write.
 --- @field leaving string What has arrived since EXITGUEST was written.
 
 --- Why an exchange did not go out in guest mode where sending the bytes another
@@ -600,8 +614,10 @@ end
 --- own if they end a line (_guestEndLine), and so do bytes for the same port that
 --- are queued then, or sent while nothing else waits. The stay ends `waitMs` after
 --- the last write, or sooner once the device has answered and gone quiet while
---- other work waits. Then EXITGUEST, alone, ends guest mode, and a bare CR and its
---- prompt bring the command line back.
+--- other work waits, or once it has had GUEST_SILENT_MS to answer while urgent
+--- work waits. Then EXITGUEST, alone, ends guest mode, and a bare CR and its
+--- prompt bring the command line back. The commands waiting then run before the
+--- next stay begins.
 --- @param kind EndpointKind The endpoint kind.
 --- @param id integer The endpoint id.
 --- @param bytes string What goes out of the port.
@@ -1030,9 +1046,17 @@ function Session:_pump()
   if self._state ~= "ready" or self._inFlight or #self._queue == 0 then
     return
   end
-  local nextIndex = 1
+  local stayHeld = false
+  for _, queued in ipairs(self._queue) do
+    if queued.stayWaited then
+      stayHeld = true
+      break
+    end
+  end
+  -- Only commands carry stayWaited, so while one waits there is a command to send.
+  local nextIndex = nil
   for i, queued in ipairs(self._queue) do
-    if queued.priority < self._queue[nextIndex].priority then
+    if not (stayHeld and queued.exchange) and (not nextIndex or queued.priority < self._queue[nextIndex].priority) then
       nextIndex = i
     end
   end
@@ -1060,6 +1084,7 @@ function Session:_pump()
       recent = "",
       answered = false,
       quiet = false,
+      listened = false,
       leaving = "",
     }
     self:_guestAwaitQuiet()
@@ -1290,6 +1315,7 @@ function Session:_guestWrite(exchange)
   guest.waitMs = exchange.waitMs
   guest.answered = false
   guest.quiet = false
+  guest.listened = false
   log:ultra("Session(%s) guest -> %s", self._name, Protocol.toHexBytes(exchange.bytes))
   if not self:_writeOrLose(exchange.bytes) then
     return "Write failed"
@@ -1298,6 +1324,12 @@ function Session:_guestWrite(exchange)
   SetTimer(self:_timerId("GuestWait"), guest.waitMs, function()
     if generation == self._generation and self._guest == guest and guest.phase == "open" then
       self:_guestLeave()
+    end
+  end)
+  SetTimer(self:_timerId("GuestSilent"), GUEST_SILENT_MS, function()
+    if generation == self._generation and self._guest == guest and guest.phase == "open" then
+      guest.listened = true
+      self:_guestCheckLeave()
     end
   end)
   return nil
@@ -1404,13 +1436,34 @@ function Session:_guestDeliver(bytes)
   end
 end
 
---- Ends the stay early for other work, once the device has answered and gone quiet.
+--- Ends the stay early for other work, once the device has answered and gone
+--- quiet, or while urgent work waits, once a device that has not answered has
+--- had GUEST_SILENT_MS.
 --- @private
 function Session:_guestCheckLeave()
   local guest = self._guest
-  if guest and guest.phase == "open" and guest.answered and guest.quiet and #self._queue > 0 then
+  if not guest or guest.phase ~= "open" or #self._queue == 0 then
+    return
+  end
+  if guest.answered then
+    if guest.quiet then
+      self:_guestLeave()
+    end
+  elseif guest.listened and self:_urgentWaits() then
     self:_guestLeave()
   end
+end
+
+--- Whether an urgent command is queued.
+--- @private
+--- @return boolean waits True if one is.
+function Session:_urgentWaits()
+  for _, queued in ipairs(self._queue) do
+    if queued.priority == Priority.URGENT then
+      return true
+    end
+  end
+  return false
 end
 
 --- Writes EXITGUEST, alone, and waits for its verdict.
@@ -1421,6 +1474,7 @@ function Session:_guestLeave()
   guest.leaving = ""
   CancelTimer(self:_timerId("GuestWait"))
   CancelTimer(self:_timerId("GuestQuiet"))
+  CancelTimer(self:_timerId("GuestSilent"))
   local generation = self._generation
   SetTimer(self:_timerId("Guest"), EXIT_VERDICT_MS, function()
     if generation == self._generation and self._guest == guest and guest.phase == "leave" then
@@ -1445,6 +1499,13 @@ function Session:_guestEnded()
   local unwritten = self._inFlight
   self._inFlight = nil
   self:_guestReset()
+  -- What waited through the stay goes before the next, or a device driver that
+  -- keeps sending holds it off for as long as it sends.
+  for _, queued in ipairs(self._queue) do
+    if not queued.exchange then
+      queued.stayWaited = true
+    end
+  end
   self._syncAttempts = 0
   self:_startSync()
   if unwritten then
@@ -1459,6 +1520,7 @@ function Session:_guestReset()
   CancelTimer(self:_timerId("Guest"))
   CancelTimer(self:_timerId("GuestWait"))
   CancelTimer(self:_timerId("GuestQuiet"))
+  CancelTimer(self:_timerId("GuestSilent"))
 end
 
 --------------------------------------------------------------------------------

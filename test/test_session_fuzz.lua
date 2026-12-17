@@ -41,6 +41,8 @@
 --     the command was written was the command;
 --   * every request is settled exactly once, and so is every exchange;
 --   * an exchange's EXITGUEST is that token alone;
+--   * a command does not wait through two stays in guest mode begun after it
+--     was queued, whatever its priority and however often exchanges are made;
 --   * on a connection that echoes, what an exchange hands its receiver is
 --     never a reply to one of this session's own commands, nor the command
 --     line's prompt behind one. Where nothing is echoed the session cannot pair
@@ -902,6 +904,8 @@ do
   }
   local THEIRS = { "TOV GET STATUS\r", "TOV FOO\r", "\r", "TOV SET DEC 002 SWITCH 001 AUDIO\r", "TOV GE" }
   local SERIAL = { "PWR?\r", "VOL 22\r", "\0\255x", "ab EXIT", "GUEST\r", "say exitguest\r", "INPUT HDMI1\r" }
+  local P = Session.Priority
+  local PRIORITIES = { P.URGENT, P.HIGH, P.NORMAL, P.LOW }
   local SEEDS = 100
   local found = collector()
   local stats = { exchanges = 0, written = 0, refused = 0, stays = 0, delivered = 0, requests = 0 }
@@ -940,6 +944,24 @@ do
       end
       return write(data)
     end
+    -- Stays begun so far, and for each command how many had begun when it was queued.
+    local entered, queuedAt = 0, {}
+    local guestEntered = session._guestEntered
+    session._guestEntered = function(self)
+      local before = self._state
+      guestEntered(self)
+      if before ~= "guest" and self._state == "guest" then
+        entered = entered + 1
+      end
+    end
+    local send = session._send
+    session._send = function(self, data)
+      local request = self._inFlight
+      if request and queuedAt[request] and entered - queuedAt[request] >= 2 then
+        found.add(seed, "a command waited through two stays begun after it was queued")
+      end
+      return send(self, data)
+    end
     controller:start()
 
     local other, records, requests = nil, {}, {}
@@ -955,6 +977,7 @@ do
               record.received[#record.received + 1] = bytes
             end,
             waitMs = pick({ 200, 1000, 3000 }),
+            priority = pick({ P.HIGH, P.HIGH, P.NORMAL }),
           })
           :next(function()
             record.settled = record.settled + 1
@@ -968,11 +991,17 @@ do
       elseif dice <= 75 and session:isOpen() then
         local record = { settled = 0 }
         requests[#requests + 1] = record
-        controller:request(pick(OURS), { timeoutMs = pick({ 1000, 5000 }) }):next(function()
-          record.settled = record.settled + 1
-        end, function()
-          record.settled = record.settled + 1
-        end)
+        local length = #session._queue
+        controller
+          :request(pick(OURS), { timeoutMs = pick({ 1000, 5000 }), priority = pick(PRIORITIES) })
+          :next(function()
+            record.settled = record.settled + 1
+          end, function()
+            record.settled = record.settled + 1
+          end)
+        if #session._queue > length then
+          queuedAt[session._queue[#session._queue]] = entered
+        end
       elseif dice <= 92 then
         if not other or not other.open or other.hungUp then
           other = net.connect()

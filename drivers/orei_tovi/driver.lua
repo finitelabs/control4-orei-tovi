@@ -55,6 +55,7 @@ gInitialized = false
 
 local ENC = Protocol.Kind.ENCODER
 local DEC = Protocol.Kind.DECODER
+local URGENT = Session.Priority.URGENT
 local HIGH = Session.Priority.HIGH
 local NORMAL = Session.Priority.NORMAL
 local LOW = Session.Priority.LOW
@@ -1324,7 +1325,7 @@ local function routeSignal(decoder, encoder, signal)
   for _, target in ipairs(targets) do
     plans[target] = planRoute(target, signal, encoder)
   end
-  return controller:request(command, { priority = HIGH, key = "Route:" .. routeKey }):next(function(lines)
+  return controller:request(command, { priority = URGENT, key = "Route:" .. routeKey }):next(function(lines)
     settlePlans(plans, false)
     -- A newer route for this leg replaced the queued command, and its reply
     -- resolves this call too; only the newest reports.
@@ -1545,7 +1546,7 @@ local function setDecoderOutput(decoder, on)
   system:noteOutput(decoder, on)
   outputTurnedOff[decoder] = (not on) or nil
   controller
-    :request(Protocol.decoderOutput(decoder, on), { priority = HIGH, key = "Output:" .. decoder })
+    :request(Protocol.decoderOutput(decoder, on), { priority = URGENT, key = "Output:" .. decoder })
     :next(nil, function(err)
       log:warn("Could not turn decoder %d output %s: %s", decoder, on and "on" or "off", err)
       -- The output's state is unknown; the next selection turns it on again.
@@ -2203,7 +2204,7 @@ end
 function EC.Decoder_Mute(tParams)
   local _, id = endpointParam(tParams, "Decoder", DEC)
   if id then
-    sendCommand(Protocol.decoderMute(id, Select(tParams, "State") == "On"), HIGH)
+    sendCommand(Protocol.decoderMute(id, Select(tParams, "State") == "On"), URGENT)
   end
 end
 

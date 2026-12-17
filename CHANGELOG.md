@@ -42,3 +42,11 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
 - Added a Support Code property, Cloud Monitoring and a Diagnostics Snapshot
   action
   <!-- #endif -->
+
+### Fixed
+
+- Fixed source changes waiting behind a serial device driver's commands: a
+  source change goes ahead of serial commands that are waiting, and waits at
+  most a third of a second for a device that does not answer
+- Fixed status polls waiting, and serial replies slowing down, while a serial
+  device driver sends one command after another

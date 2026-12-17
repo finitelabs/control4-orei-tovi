@@ -353,8 +353,10 @@ the controller's serial guest mode, and what the device sends back within
 reaches the device driver, so it can read the device's power state and other
 feedback. Commands sent close together share one turn in guest mode. While a
 turn lasts, about two seconds with the default wait, the controller executes no
-other command: routes and status polls wait, and a route waits only until the
-device has answered. Replies come back only after a command: a report the device
+other command. A source change goes ahead of serial commands that are waiting,
+and waits for a turn only until the device has answered, or a third of a second
+for a device that does not answer. A status poll that waited for a turn goes
+before the next one. Replies come back only after a command: a report the device
 sends on its own, such as a TV turned on with its own remote, is not returned.
 If the controller refuses guest mode for an endpoint, its commands go out with
 no reply, and the Lua output says so once.
@@ -598,7 +600,8 @@ less. Hidden on controller firmware 1.10.01, which has only `Two-Way`. See
 
 Shown only when serial is `Two-Way`. Sets how long the driver listens for a
 device's reply after each command. A longer wait catches slower replies, and
-holds other commands up for longer.
+holds status polls and other commands up for longer. A source change waits at
+most a third of a second for a device that has not answered.
 
 ### Driver Actions
 
