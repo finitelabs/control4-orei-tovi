@@ -548,27 +548,59 @@ do
   Local.advance(1000)
 end
 
-T.section("Serial, Two-Way: a route goes ahead of a serial send asked before it")
+T.section("Serial, Two-Way: routes, output and mute go ahead of a serial send asked before them")
 do
   emu.decoders[1].device = "echo"
-  ExecuteCommand("Send IR", { Endpoint = "Decoder 1 - RX1", ["Pronto Code"] = LONG })
-  Local.advance(500)
-  local from = #emu.log
-  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
-  ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
-  Local.advance(5000)
-  local order = {}
-  for index = from + 1, #emu.log do
-    local line = emu.log[index]
-    if line:find(" SWITCH ", 1, true) or line:match("^TOV SET %u+ %d+ GUEST%s*$") then
-      order[#order + 1] = line
+  local DECODER = "Decoder 1 - RX1"
+  for _, case in ipairs({
+    {
+      "a route",
+      function()
+        ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+      end,
+      "TOV SET DEC 001 SWITCH 002 VIDEO",
+      function()
+        ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1000", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+      end,
+    },
+    {
+      "the decoder's output",
+      function()
+        ExecuteCommand("Decoder Output", { Decoder = DECODER, State = "Off" })
+      end,
+      "TOV SET DEC 001 OUTPUT OFF",
+      function()
+        ExecuteCommand("Decoder Output", { Decoder = DECODER, State = "On" })
+      end,
+    },
+    {
+      "its mute",
+      function()
+        ExecuteCommand("Decoder Mute", { Decoder = DECODER, State = "On" })
+      end,
+      "TOV SET DEC 001 OUTPUT MUTE ON",
+      function()
+        ExecuteCommand("Decoder Mute", { Decoder = DECODER, State = "Off" })
+      end,
+    },
+  }) do
+    ExecuteCommand("Send IR", { Endpoint = DECODER, ["Pronto Code"] = LONG })
+    Local.advance(500)
+    local from = #emu.log
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+    case[2]()
+    Local.advance(5000)
+    local order = {}
+    for index = from + 1, #emu.log do
+      local line = emu.log[index]
+      if line == case[3] or line:match("^TOV SET %u+ %d+ GUEST%s*$") then
+        order[#order + 1] = line
+      end
     end
+    T.eq(case[1] .. ": once the IR code is answered, it goes first", order, { case[3], "TOV SET DEC 001 GUEST" })
+    case[4]()
+    Local.advance(1000)
   end
-  T.eq("once the IR code is answered, the route goes first", order[1], "TOV SET DEC 001 SWITCH 002 VIDEO")
-  T.eq("and the send after it", order[#order], "TOV SET DEC 001 GUEST")
-  T.eq("the route is made", emu.decoders[1].routes.video, 2)
-  ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1000", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
-  Local.advance(1000)
 end
 
 T.section("Serial, Two-Way: a device driver that sends again as soon as it has its reply")
