@@ -290,13 +290,14 @@ the controller's serial guest mode, and what the device sends back within
 reaches the device driver, so it can read the device's power state and other
 feedback. Commands sent close together share one turn in guest mode. While a
 turn lasts, about two seconds with the default wait, the controller executes no
-other command. A source change goes ahead of serial commands that are waiting,
-and waits for a turn only until the device has answered, or a third of a second
-for a device that does not answer. A status poll that waited for a turn goes
-before the next one. Replies come back only after a command: a report the device
-sends on its own, such as a TV turned on with its own remote, is not returned.
-If the controller refuses guest mode for an endpoint, its commands go out with
-no reply, and the Lua output says so once.
+other command. A source change goes ahead of serial commands that are waiting.
+One asked during a turn ends it once the device has answered, or a third of a
+second after the command for a device that does not answer, and is usually made
+within a second. A status poll that waited for a turn goes before the next one.
+Replies come back only after a command: a report the device sends on its own,
+such as a TV turned on with its own remote, is not returned. If the controller
+refuses guest mode for an endpoint, its commands go out with no reply, and the
+Lua output says so once.
 
 With `Two-Way`, the word `EXITGUEST` also comes out of the port after the device
 driver's commands, on a line of its own. A device whose commands end in neither
@@ -484,8 +485,9 @@ less. Hidden on controller firmware 1.10.01, which has only `Two-Way`. See
 
 Shown only when serial is `Two-Way`. Sets how long the driver listens for a
 device's reply after each command. A longer wait catches slower replies, and
-holds status polls and other commands up for longer. A source change waits at
-most a third of a second for a device that has not answered.
+holds status polls and other commands up for longer. While a source change
+waits, the driver listens only a third of a second for a device that has not
+answered, whatever this is set to, and a later reply is lost.
 
 ### Driver Actions
 
@@ -792,7 +794,7 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
 - Added seven driver sizes from 4x4 to 128x128
 - Added IR and RS-232 connections for every encoder and decoder, so Control4 IR
   and serial drivers control equipment through them and serial drivers get the
-  device's replies
+  device's replies, with source changes going ahead of their commands
 - Added endpoint health monitoring, with Endpoint Offline, Endpoint Online and
   Endpoint Offline Alert events, signal and display events, and conditionals
   that name the endpoint
@@ -800,11 +802,3 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
   CEC, IR and serial, relays and IO, identify, reboot, EDID copy, and video wall
   and routing presets
 - Added automatic driver updates
-
-### Fixed
-
-- Fixed source changes waiting behind a serial device driver's commands: a
-  source change goes ahead of serial commands that are waiting, and waits at
-  most a third of a second for a device that does not answer
-- Fixed status polls waiting, and serial replies slowing down, while a serial
-  device driver sends one command after another
