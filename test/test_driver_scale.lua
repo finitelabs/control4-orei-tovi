@@ -20,7 +20,8 @@
 --     every endpoint within ten seconds of discovery, and are rebuilt no more
 --     than once every ten seconds while the names come in;
 --   * No Source on every decoder is sent one decoder at a time, so the command
---     queue does not overflow.
+--     queue does not overflow, and IR and serial asked meanwhile wait for no more
+--     than eight of its commands.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_scale.lua)
 
@@ -304,6 +305,33 @@ do
     end
   end
   T.eq("every decoder's video has no source, and the rest stay", wrong, {})
+end
+
+T.section("Routing every decoder leaves IR and serial asked meanwhile their turn")
+do
+  ExecuteCommand("Route", { Decoder = "All Decoders", Encoder = "Encoder 1 - TX1", Signal = "Video" })
+  Local.advance(MINUTE_MS)
+  local from = #emu.log
+  ExecuteCommand("Route", { Decoder = "All Decoders", Encoder = "No Source", Signal = "Video" })
+  Local.advance(20)
+  local asked = #emu.log
+  ExecuteCommand("Send IR", { Endpoint = "Decoder 2 - RX2", ["Pronto Code"] = "0000 006D 0000 0001 0157 00AC" })
+  ExecuteCommand("Send Serial", { Endpoint = "Decoder 3 - RX3", Format = "Text", Data = "PWR?\\r" })
+  Local.advance(MINUTE_MS)
+  local switches, irAt, serialAt = 0, nil, nil
+  for index = from + 1, #emu.log do
+    local line = emu.log[index]
+    if line:find(" SWITCH ", 1, true) then
+      switches = switches + (index > asked and 1 or 0)
+    elseif line:find(" IR SEND ", 1, true) then
+      irAt = irAt or switches
+    elseif line:match("^TOV SET DEC 003 GUEST$") then
+      serialAt = serialAt or switches
+    end
+  end
+  T.check("the job sends a command for each decoder", #emu.log - from >= 64, #emu.log - from)
+  T.check("IR waits for eight of them at most", irAt and irAt <= 8, irAt)
+  T.check("and so does serial", serialAt and serialAt <= 8, serialAt)
 end
 
 T.finish()

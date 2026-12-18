@@ -30,7 +30,7 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
 - Added seven driver sizes from 4x4 to 128x128
 - Added IR and RS-232 connections for every encoder and decoder, so Control4 IR
   and serial drivers control equipment through them and serial drivers get the
-  device's replies
+  device's replies, with source changes going ahead of their commands
 - Added endpoint health monitoring, with Endpoint Offline, Endpoint Online and
   Endpoint Offline Alert events, signal and display events, and conditionals
   that name the endpoint

@@ -7,15 +7,17 @@
 --   * serial arrives as SEND with base64 data. Two-Way, it goes out in guest
 --     mode on the driver's one connection, and what the port sends back reaches
 --     the bound driver as SERIAL_DATA; sends queued meanwhile share the stay, a
---     route waits only until the device has answered, and the command line is
---     given back. Where guest mode is refused, or the bytes hold EXITGUEST, they
+--     route goes ahead of sends asked before it and waits only until the device
+--     has answered, or a third of a second for one that does not, and the
+--     command line is given back. Where guest mode is refused, or the bytes hold EXITGUEST, they
 --     go out as SENDGUEST HEX. Send Only, they always do, and the controller is
 --     never put in guest mode; the driver takes it back out if another client
 --     does, from a new connection. The bound driver's <serialsettings> configure
 --     the port either way, once the endpoint is there to take them. On controller
 --     firmware 1.10.01 serial is always Two-Way, with the property hidden; on any
 --     other firmware the property decides. Send Serial goes out the same way,
---     through the endpoint's port. A status poll waits for its turn behind a stay, and is not skipped;
+--     through the endpoint's port. A status poll waits for its turn behind a stay, and is not skipped,
+--     however soon a device driver sends again;
 --   * RS-232 Follows Video skips a decoder whose port is set up for a bound
 --     driver, which the controller would refuse, and says so once;
 --   * what a controller refuses is logged and costs nothing else: SENDGUEST on
@@ -524,6 +526,135 @@ do
   T.check("before the reply wait is over", Local.now() - issued < 1000, Local.now() - issued .. " ms")
   ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1000", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
   Local.advance(1000)
+end
+
+T.section("Serial, Two-Way: a route cuts short the turn of a device that does not answer")
+do
+  emu.decoders[1].device = nil
+  ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+  Local.advance(400)
+  T.truthy("in guest mode", emu.console.guest)
+  local issued = Local.now()
+  ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+  for _ = 1, 300 do
+    if emu.decoders[1].routes.video == 2 then
+      break
+    end
+    Local.advance(10)
+  end
+  T.eq("the route is made", emu.decoders[1].routes.video, 2)
+  T.check("long before the reply wait is over", Local.now() - issued < 1000, Local.now() - issued .. " ms")
+  ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1000", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+  Local.advance(1000)
+end
+
+T.section("Serial, Two-Way: routes, output, mute and display power go ahead of a serial send asked before them")
+do
+  emu.decoders[1].device = "echo"
+  local DECODER = "Decoder 1 - RX1"
+  for _, case in ipairs({
+    {
+      "a route",
+      function()
+        ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+      end,
+      "TOV SET DEC 001 SWITCH 002 VIDEO",
+      function()
+        ReceivedFromProxy(5001, "SET_INPUT", { INPUT = "1000", OUTPUT = "2000", VIDEO = "True", AUDIO = "False" })
+      end,
+    },
+    {
+      "the decoder's output",
+      function()
+        ExecuteCommand("Decoder Output", { Decoder = DECODER, State = "Off" })
+      end,
+      "TOV SET DEC 001 OUTPUT OFF",
+      function()
+        ExecuteCommand("Decoder Output", { Decoder = DECODER, State = "On" })
+      end,
+    },
+    {
+      "its mute",
+      function()
+        ExecuteCommand("Decoder Mute", { Decoder = DECODER, State = "On" })
+      end,
+      "TOV SET DEC 001 OUTPUT MUTE ON",
+      function()
+        ExecuteCommand("Decoder Mute", { Decoder = DECODER, State = "Off" })
+      end,
+    },
+    {
+      "display power",
+      function()
+        ExecuteCommand("Display Power", { Decoder = DECODER, State = "Off" })
+      end,
+      "TOV SET DEC 001 CEC SEND 40 36",
+      function() end,
+    },
+  }) do
+    ExecuteCommand("Send IR", { Endpoint = DECODER, ["Pronto Code"] = LONG })
+    Local.advance(500)
+    local from = #emu.log
+    ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode("PWR?\r") })
+    case[2]()
+    Local.advance(5000)
+    local order = {}
+    for index = from + 1, #emu.log do
+      local line = emu.log[index]
+      if line == case[3] or line:match("^TOV SET %u+ %d+ GUEST%s*$") then
+        order[#order + 1] = line
+      end
+    end
+    T.eq(case[1] .. ": once the IR code is answered, it goes first", order, { case[3], "TOV SET DEC 001 GUEST" })
+    case[4]()
+    Local.advance(1000)
+  end
+end
+
+T.section("Serial, Two-Way: a device driver that sends again as soon as it has its reply")
+do
+  -- One command at a time: the next 100 ms after the reply, or 2 s after the
+  -- send when none comes.
+  local QUERY, REPLY = "ka 01 ff\r", "a 01 OK01x"
+  emu.decoders[1].device = function(bytes)
+    return bytes == QUERY and REPLY or nil
+  end
+  Local.resetRecords()
+  local from, before = #emu.log, entries()
+  local sends, replies, latencies = 0, 0, {}
+  --- @type number|nil
+  local sentAt = nil
+  --- @type number|nil
+  local nextAt = Local.now()
+  local stop = Local.now() + 30 * 1000
+  while Local.now() < stop do
+    if nextAt and Local.now() >= nextAt then
+      ReceivedFromProxy(decoderSerial, "SEND", { data = C4:Base64Encode(QUERY) })
+      sends, sentAt, nextAt = sends + 1, Local.now(), nil
+    end
+    Local.advance(10)
+    local got = select(2, returned():gsub("x", ""))
+    if sentAt and got > replies then
+      replies = got
+      latencies[#latencies + 1] = Local.now() - sentAt
+      sentAt, nextAt = nil, Local.now() + 100
+    elseif sentAt and Local.now() - sentAt >= 2000 then
+      sentAt, nextAt = nil, Local.now() + 100
+    end
+  end
+  Local.advance(3000)
+  table.sort(latencies)
+  local polls = 0
+  for index = from + 1, #emu.log do
+    polls = polls + (emu.log[index] == "TOV GET STATUS" and 1 or 0)
+  end
+  T.eq("every send is answered", replies, sends)
+  T.check("many sends", sends > 50, sends)
+  T.check("each reply within the driver's 2 s", latencies[#latencies] < 2000, latencies[#latencies] .. " ms")
+  local ninth = latencies[math.ceil(#latencies * 0.9)]
+  T.check("nine in ten at once", ninth < 300, ninth .. " ms")
+  T.check("the polls go on, every 10 s", polls >= 3, polls)
+  T.check("and the sends share a stay between them", entries() - before <= 10, entries() - before)
 end
 
 T.section("Serial, Two-Way: a send behind an IR send waits only for the IR answer")
