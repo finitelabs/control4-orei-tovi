@@ -208,10 +208,6 @@ local GUEST_EXIT_IN_DATA = "The bytes hold EXITGUEST"
 --- Why an entry was answered with a prompt and no [ERROR].
 local GUEST_NOT_ENTERED = "The controller did not enter guest mode"
 
---- URGENT is for what a person waits on at a decoder: routes, its output, mute and
---- display power. It goes ahead of HIGH, which device pass-through uses: a serial
---- send holds the command line for a second or more, and a device driver can keep
---- several queued.
 --- How many urgent commands queued after a pass-through command may go ahead of
 --- it before it goes next: more than a room selection sends, so a source change
 --- goes ahead whole, but routing many decoders cannot hold IR and serial off.
@@ -219,6 +215,10 @@ local URGENT_AHEAD = 8
 
 --- @enum SessionPriority
 local Priority = {
+  --- What a person waits on at a decoder: routes, its output, mute and display
+  --- power. It goes ahead of HIGH, which device pass-through uses: a serial send
+  --- holds the command line for a second or more, and a device driver can keep
+  --- several queued.
   URGENT = 1,
   HIGH = 2,
   NORMAL = 3,
