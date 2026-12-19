@@ -330,8 +330,9 @@ do
     end
   end
   T.check("the job sends a command for each decoder", #emu.log - from >= 64, #emu.log - from)
-  T.check("IR waits for eight of them at most", irAt and irAt <= 8, irAt)
-  T.check("and so does serial", serialAt and serialAt <= 8, serialAt)
+  -- Eight queued after them, and the rest of the decoder's own two, already in the queue.
+  T.check("IR waits for eight more of them at most", irAt and irAt <= 9, irAt)
+  T.check("and so does serial", serialAt and serialAt <= 9, serialAt)
 end
 
 T.finish()
