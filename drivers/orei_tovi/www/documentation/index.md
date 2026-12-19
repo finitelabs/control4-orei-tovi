@@ -342,6 +342,10 @@ that repeat, and runs no other command meanwhile. The code itself leaves the
 emitter right away. A held button on such a code repeats about every three
 seconds, and a source change or another code asked meanwhile waits its turn.
 
+An encoder's or decoder's RS-232 terminals are `TX`, ground and `RX`, from left
+to right. Ground is the middle one, not the last. Wire the device's receive to
+`TX` and its transmit to `RX`.
+
 For serial, the driver applies the device driver's serial settings (baud rate,
 data bits, parity, and stop bits) to the endpoint's RS-232 port when you bind
 it, or once the endpoint is back online if it was offline then.
