@@ -39,6 +39,10 @@ local OFFLINE_POLLS = 2
 --- Firmware 1.10.01 had found its endpoints 15 s after its network was back.
 local ALL_DROPPED_HOLD_S = 15
 
+--- How long after a route the controller can list the decoder's old sources again.
+--- 11 s was the longest seen.
+local ROUTE_SETTLE_S = 15
+
 --- Persist key for endpoint health and identity.
 local ENDPOINTS_PERSIST_KEY = "Endpoints"
 
@@ -60,7 +64,9 @@ local ENDPOINTS_PERSIST_KEY = "Endpoints"
 --- @field hdmi boolean|nil Decoder: display connected.
 --- @field route integer|nil Decoder: its whole route, the From column, which a signal with no pin of its own follows (0 = none).
 --- @field pins EndpointRoutes|nil Decoder: the encoder each signal is pinned to, its >>Fix row (0 = none).
---- @field selected EndpointRoutes|nil Decoder: the encoder each signal comes from, its >>Sel row (0 = none).
+--- @field selected EndpointRoutes|nil Decoder: the encoder each signal comes from (0 = none).
+--- @field settlesAt integer|nil Decoder: os.time() when its >>Sel row can be trusted after the driver's last route.
+--- @field unsettled boolean|nil Decoder: a >>Sel row was not believed, so the detail is wanted once it settles.
 --- @field source integer|nil Decoder: encoder id the video comes from (0 = none).
 --- @field audioSource integer|nil Decoder: encoder id the audio comes from (0 = none).
 --- @field mode string|nil Decoder: "MX" or "VW".
@@ -403,8 +409,12 @@ function System:applyStatus(status, now, extra)
           track(changes, endpoint, "hdmi", row.hdmi, "display", endpoint.hdmi == nil)
         end
         -- Not the video source: a signal pinned on its own does not follow it. A change calls for the
-        -- decoder's detail, whose >>Sel row has the sources in effect.
+        -- decoder's detail, which has the sources in effect.
         track(changes, endpoint, "route", row.source, "route", quiet)
+        if endpoint.unsettled and now >= endpoint.settlesAt then
+          endpoint.unsettled = nil
+          changes[#changes + 1] = { type = "route", kind = group.kind, id = id, value = row.source }
+        end
         track(changes, endpoint, "mode", row.mode, "mode", quiet)
       end
     end
@@ -424,11 +434,42 @@ function System:applyStatus(status, now, extra)
   return changes
 end
 
+--- Works out the encoder each of a decoder's signals comes from. For some seconds
+--- after a route the controller can put the old source back in >>Sel, but not in
+--- >>Fix. So a pinned signal is read from its pin, and one that still has no pin
+--- keeps the source the driver's own route gave it until the row settles. In a
+--- video wall pins do not count: every signal comes from the wall's source.
+--- @param endpoint Endpoint The decoder.
+--- @param detail EndpointDetail Its parsed detail, with a >>Sel row.
+--- @param now integer Current os.time().
+--- @return EndpointRoutes sources The encoder each signal comes from (0 = none).
+local function sourcesInEffect(endpoint, detail, now)
+  if detail.mode == "VW" or not detail.fixed then
+    return detail.selected
+  end
+  local settling = endpoint.settlesAt ~= nil and now < endpoint.settlesAt
+  local pins, selected = endpoint.pins or {}, endpoint.selected or {}
+  local sources = {}
+  for field, listed in pairs(detail.selected) do
+    local pin = detail.fixed[field] or 0
+    if pin ~= 0 then
+      sources[field] = pin
+    elseif settling and pins[field] == 0 and selected[field] and selected[field] ~= listed then
+      sources[field] = selected[field]
+      endpoint.unsettled = true
+    else
+      sources[field] = listed
+    end
+  end
+  return sources
+end
+
 --- Applies a TOV GET ENC|DEC n STATUS block.
 --- @param kind EndpointKind The endpoint kind the block describes.
 --- @param details table<integer, EndpointDetail> The parsed block.
+--- @param now integer Current os.time().
 --- @return SystemChange[] changes What changed.
-function System:applyDetail(kind, details)
+function System:applyDetail(kind, details, now)
   local changes = {}
   for id, detail in pairs(details) do
     local endpoint = self:get(kind, id)
@@ -439,14 +480,14 @@ function System:applyDetail(kind, details)
         endpoint.guestEnabled = detail.guestEnabled
       end
       if kind == Protocol.Kind.DECODER then
-        endpoint.pins = detail.fixed or endpoint.pins
-        endpoint.selected = detail.selected or endpoint.selected
         if detail.selected then
+          endpoint.selected = sourcesInEffect(endpoint, detail, now)
+          endpoint.pins = detail.fixed or endpoint.pins
           -- Routes are always reported, after a reload too. The AV switch proxy keeps each output's input and
           -- fires its route event only on a change, so an unchanged report is silent; if a controller boot
           -- clears the proxy, this is how it learns the routes again.
-          track(changes, endpoint, "source", detail.selected.video, "source", false)
-          track(changes, endpoint, "audioSource", detail.selected.audio, "audio", false)
+          track(changes, endpoint, "source", endpoint.selected.video, "source", false)
+          track(changes, endpoint, "audioSource", endpoint.selected.audio, "audio", false)
         end
         endpoint.videoOutput = detail.videoOutput
       end
@@ -495,10 +536,12 @@ end
 --- @param decoder integer The decoder id.
 --- @param signal Signal The routed signal.
 --- @param encoder integer The encoder id (0 = none).
-function System:noteRoute(decoder, signal, encoder)
+--- @param now integer Current os.time().
+function System:noteRoute(decoder, signal, encoder, now)
   local endpoint = self:get(Protocol.Kind.DECODER, decoder)
   if endpoint then
     System.applyRoute(endpoint, signal, encoder)
+    endpoint.settlesAt = now + ROUTE_SETTLE_S
   end
 end
 

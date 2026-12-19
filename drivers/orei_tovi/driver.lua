@@ -1077,7 +1077,7 @@ local function fetchWantedDetails()
   local queued = false
   controller:request(Protocol.getEndpointStatus(kind, id), { priority = LOW }):next(function(lines)
     detailFetching = false
-    handleChanges(system:applyDetail(kind, Protocol.parseEndpointStatus(kind, lines)))
+    handleChanges(system:applyDetail(kind, Protocol.parseEndpointStatus(kind, lines), os.time()))
     local endpoint = system:get(kind, id)
     local port = endpoint and endpoint.guestEnabled == false and serialPortOf(kind, id)
     if port then
@@ -1342,7 +1342,7 @@ local function routeSignal(decoder, encoder, signal)
     local video = signal == Protocol.Signal.VIDEO or signal == Protocol.Signal.ALL
     local audio = signal == Protocol.Signal.AUDIO or signal == Protocol.Signal.ALL
     for _, target in ipairs(targets) do
-      system:noteRoute(target, signal, encoder)
+      system:noteRoute(target, signal, encoder, os.time())
       local endpoint = system:get(DEC, target)
       if video then
         notifyRoute(target, endpoint and endpoint.source or encoder, "VIDEO")
@@ -1392,9 +1392,11 @@ end
 --- Sends the commands for some of a decoder's signals, each to an encoder or to none
 --- (0). A signal routed to an encoder is pinned to it. One routed to none is unpinned,
 --- which leaves it on the decoder's whole route, so the whole route is cleared
---- too, once each other signal that follows it is pinned to it. A signal with no
---- pin follows the whole route unless its detail showed it at 000, as a
---- controller has. ALL sets the whole route and unpins every signal.
+--- too, once each other signal with no pin is pinned to the source it has. The
+--- whole route is cleared even when it last read none, and is not what the others
+--- are pinned to: a controller moves it to a pinned source some seconds after the
+--- route, and they stay where they were. ALL sets the whole route and unpins every
+--- signal.
 --- @param decoder integer The decoder id, or 0 for every decoder, which takes no 0 routes.
 --- @param routes table<Signal, integer> The encoder for each signal to route.
 --- @return Deferred last The reply to the last command sent.
@@ -1409,11 +1411,15 @@ local function sendRoutes(decoder, routes)
   end
   -- Read before this request's own routes change it.
   local planned = plannedRoutes(decoder)
-  local route, following = planned and planned.route or 0, {}
-  if route ~= 0 and planned.pins and planned.selected then
+  -- Not before the decoder's routes have been read: what the whole route carries is not known.
+  local known = planned ~= nil and planned.pins ~= nil and planned.selected ~= nil
+  local following = {}
+  if known then
     for _, signal in ipairs(SIGNALS) do
       local field = Protocol.SignalField[signal]
-      following[signal] = planned.pins[field] == 0 and (planned.selected[field] or 0) ~= 0
+      if planned.pins[field] == 0 and (planned.selected[field] or 0) ~= 0 then
+        following[signal] = planned.selected[field]
+      end
     end
   end
   local last = resolve()
@@ -1428,12 +1434,11 @@ local function sendRoutes(decoder, routes)
   if #unrouted == 0 then
     return last
   end
-  -- Not before the decoder's routes have been read: what the whole route carries is not known.
-  if next(following) ~= nil then
+  if known then
     local endpoint = system:get(DEC, decoder)
     for _, signal in ipairs(SIGNALS) do
       if routes[signal] == nil and following[signal] and not routeRefused(endpoint, signal) then
-        routeSignal(decoder, route, signal)
+        routeSignal(decoder, following[signal], signal)
       end
     end
     routeSignal(decoder, 0, Protocol.Signal.ALL)

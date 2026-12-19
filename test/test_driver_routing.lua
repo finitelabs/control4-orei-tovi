@@ -19,7 +19,8 @@
 --     there has the decoder's detail read;
 --   * a route to every decoder that an offline one refuses is made for the others;
 --   * No Source clears the whole route too, once the signals that stay are pinned
---     where the detail block has them, and All Signals routes the whole decoder;
+--     where they are, and All Signals routes the whole decoder;
+--   * an old source the controller lists again after a route is not reported;
 --   * an endpoint's detail is read whatever its name is.
 --
 -- Run from the driver root: make test (or ./test/run_test.sh test_driver_routing.lua)
@@ -67,6 +68,8 @@ local function wholeRoute(id, encoder)
     emu:switch(id, 0, signal)
   end
   emu:switch(id, encoder, "ALL")
+  -- For some seconds after a route of its own the driver keeps the sources it knows.
+  Local.advance(16000)
   ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
   Local.advance(2000)
 end
@@ -658,6 +661,110 @@ do
   T.excludes("and the polls do not report the whole route back", ioc(), "1000>2000")
 end
 
+--- Has the controller list a decoder on another encoder than its routes say, as one
+--- did for 2 to 5 s from about 4.5 s after a route: in From, and in the >>Sel row for
+--- video and audio. The pins stay right.
+local function listOld(id, encoder)
+  emu.decoders[id].route = encoder
+  emu.decoders[id].routes.video = encoder
+  emu.decoders[id].routes.audio = encoder
+end
+
+--- Has the driver read every decoder now.
+local function refresh()
+  ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
+  Local.advance(1000)
+end
+
+T.section("The old source listed again after a selection")
+do
+  wholeRoute(1, 1)
+  setInput({ INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(4000)
+  Local.resetRecords()
+  listOld(1, 1)
+  refresh()
+  T.eq("the proxy is not told of it", ioc(), "")
+  T.eq("the source is the pinned one", Local.source(1), "2")
+  Local.advance(60 * 1000)
+  listOld(1, 3)
+  refresh()
+  T.eq("nor however late it is", ioc(), "")
+  emu:switch(1, 3, "VIDEO")
+  refresh()
+  T.eq("a pin made elsewhere is told at once", ioc(), "1002>2000 V")
+end
+
+T.section("The old source listed again after All Signals and No Source")
+do
+  wholeRoute(1, 1)
+  ExecuteCommand(
+    "Route",
+    { Decoder = "Decoder 1 - Living Room", Encoder = "Encoder 2 - Cable", Signal = "All Signals" }
+  )
+  Local.advance(4000)
+  Local.resetRecords()
+  listOld(1, 1)
+  refresh()
+  T.eq("the proxy is not told of it after All Signals", ioc(), "")
+  listOld(1, 2)
+  Local.advance(30 * 1000)
+  T.eq("nor of the right one, which it has", ioc(), "")
+
+  ExecuteCommand("Route", { Decoder = "Decoder 1 - Living Room", Encoder = "No Source", Signal = "Video and Audio" })
+  Local.advance(4000)
+  Local.resetRecords()
+  listOld(1, 2)
+  refresh()
+  T.eq("nor after No Source", ioc(), "")
+  T.eq("where there is no source", Local.source(1), "0")
+  -- Still listed long after: not the old source, but a switch made elsewhere.
+  Local.advance(30 * 1000)
+  T.eq("a source that stays is told", ioc(), "1001>2000 V, 1001>2000 A")
+end
+
+T.section("A signal unpinned elsewhere right after a route")
+do
+  wholeRoute(1, 3)
+  setInput({ INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(1000)
+  Local.resetRecords()
+  emu:switch(1, 0, "VIDEO")
+  refresh()
+  T.eq("is told at once", ioc(), "1002>2000 V")
+end
+
+T.section("No Source after the whole route moved to the pinned source")
+do
+  -- A controller did this some seconds after the pins were made, and left the
+  -- signals with no pin where they were.
+  wholeRoute(1, 1)
+  setInput({ INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(1000)
+  listOld(1, 2)
+  Local.advance(30 * 1000)
+  ExecuteCommand("Route", { Decoder = "Decoder 1 - Living Room", Encoder = "No Source", Signal = "Video and Audio" })
+  Local.advance(1000)
+  T.eq("the other signals stay on their own source", selected(1), { 0, 0, 1, 1, 1, 1 })
+
+  setInput({ INPUT = "1001", OUTPUT = "2000", VIDEO = "True", AUDIO = "True", CLASS = "HDMI" })
+  Local.advance(1000)
+  listOld(1, 2)
+  ExecuteCommand("Route", { Decoder = "Decoder 1 - Living Room", Encoder = "No Source", Signal = "Video and Audio" })
+  Local.advance(1000)
+  T.eq("it is cleared though no poll has read it", emu.decoders[1].route, 0)
+  T.eq("so video and audio have no source", selected(1), { 0, 0, 1, 1, 1, 1 })
+end
+
+T.section("A decoder in a video wall that still lists its pins")
+do
+  -- One did after it joined: the wall's source is in effect.
+  emu.decoders[4].fixed.video, emu.decoders[4].fixed.audio = 2, 2
+  listOld(4, 3)
+  refresh()
+  T.eq("is on the wall's source", Local.source(4), "3")
+end
+
 T.section("No Source on a decoder whose port is set up for serial pass-through")
 do
   emu.decoders[1].guest.enabled = true
@@ -701,7 +808,10 @@ do
   before = #emu.log
   ExecuteCommand("Route", { Decoder = "Decoder 1 - Living Room", Encoder = "No Source", Signal = "Audio" })
   Local.advance(1000)
-  T.eq("with no whole route left, unpinning is enough", switchesSince(before), { "TOV SET DEC 001 SWITCH 000 AUDIO" })
+  T.eq("and the next clears it again, in case it has moved", switchesSince(before), {
+    "TOV SET DEC 001 SWITCH 000 ALL",
+    "TOV SET DEC 001 SWITCH 000 AUDIO",
+  })
   T.eq("for audio too", selected(1), { 0, 0, 3, 3, 3, 3 })
 end
 

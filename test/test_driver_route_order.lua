@@ -42,6 +42,8 @@ local function start(encoder)
     end
     emu:switch(id, encoder, "ALL")
   end
+  -- For some seconds after a route of its own the driver keeps the sources it knows.
+  Local.advance(16000)
   ExecuteCommand("LUA_ACTION", { ACTION = "Refresh_Status" })
   Local.advance(5000)
 end
