@@ -21,11 +21,11 @@ Control4's IR and serial drivers reach the equipment behind it.
   it connected, as you choose
 - IR and RS-232 connections for every encoder and decoder, with a serial
   device's replies returned to its driver
-- Endpoint health monitoring with offline, online and alert events
-- Events when a source's signal or a display comes or goes
-- Programming commands for routing, display power, CEC, relays, and routing and
-  video wall presets
-- Route changes made in OREI's app or web interface shown in Control4
+- Endpoint health monitoring, with events when an encoder or decoder goes
+  offline and when a source's signal or a display comes or goes
+- Programming commands for routing, CEC, relays, and routing and video wall
+  presets
+- Route changes made outside Control4 shown in Control4
 
 ## System requirements
 
@@ -46,3 +46,5 @@ The driver works with the OREI ToVi X4UH models below and comes in sizes from
 | X4UH-CB      | ToVi controller |
 | X4UH-KVM-ETX | ToVi encoder    |
 | X4UH-KVM-ERX | ToVi decoder    |
+
+The X4UH-UC-ETX encoder has not been tried with the driver yet.
