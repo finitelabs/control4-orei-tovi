@@ -18,7 +18,7 @@ Template for a new release entry (copy below the heading, fill in, uncomment):
 - Removed
 -->
 
-## v20261216 - 2026-12-16
+## v20261219 - 2026-12-19
 
 ### Added
 
